@@ -22,10 +22,16 @@ defmodule QuillEx.RootScene.State do
             active_buf: nil,
             # Editor settings (synced with View menu toggles)
             show_line_numbers: true,
+            show_matching_brace: true,
+            highlight_current_line: false,
+            highlight_current_column: false,
             word_wrap: false,
             tab_width: 4,
             text_size: 24,
+            fold_level: 1,
             show_action_feedback: true,
+            show_menu_shortcuts: true,
+            chrome_zoom: 100,
             # File navigator sidebar
             show_file_nav: false,
             file_nav_path: nil,
@@ -34,6 +40,10 @@ defmodule QuillEx.RootScene.State do
             file_nav_resize_hovered: false,
             file_nav_resizing: false,
             file_nav_resize_hide?: false,
+            # Project search: layout flag mirrors ViewStore; the snapshot
+            # (query, scope, results) mirrors ProjectSearchStore.
+            show_project_search: false,
+            project_search: nil,
             # Modal dialogs
             show_file_picker: false,
             show_unsaved_prompt: false,

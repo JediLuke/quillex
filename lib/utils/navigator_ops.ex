@@ -16,6 +16,22 @@ defmodule Quillex.Files.NavigatorOps do
 
   @type move_result :: {:ok, [{binary(), binary()}]} | {:error, term()}
 
+  @doc "Rename one file or directory within its current parent directory."
+  @spec rename(binary(), binary()) :: {:ok, {binary(), binary()}} | {:error, term()}
+  def rename(path, new_name) when is_binary(path) and is_binary(new_name) do
+    source = Path.expand(path)
+    name = String.trim(new_name)
+    destination = Path.join(Path.dirname(source), name)
+
+    with :ok <- validate_sources([source]),
+         :ok <- validate_name(name),
+         :ok <- validate_rename_destination(source, destination),
+         :ok <- perform_rename(source, destination) do
+      repoint_open_buffers([{source, destination}])
+      {:ok, {source, destination}}
+    end
+  end
+
   @doc "Move every selected path into an existing directory."
   @spec move([binary()], binary()) :: move_result()
   def move(paths, target_directory) when is_list(paths) and is_binary(target_directory) do
@@ -53,6 +69,31 @@ defmodule Quillex.Files.NavigatorOps do
     case Enum.find(sources, &(not File.exists?(&1))) do
       nil -> :ok
       path -> {:error, {:missing_source, path}}
+    end
+  end
+
+  defp validate_name(""), do: {:error, :empty_name}
+  defp validate_name("."), do: {:error, :invalid_name}
+  defp validate_name(".."), do: {:error, :invalid_name}
+
+  defp validate_name(name) do
+    if Path.basename(name) == name and not String.contains?(name, ["/", "\\", <<0>>]),
+      do: :ok,
+      else: {:error, :invalid_name}
+  end
+
+  defp validate_rename_destination(source, source), do: {:error, :unchanged_name}
+
+  defp validate_rename_destination(_source, destination) do
+    if File.exists?(destination),
+      do: {:error, {:destination_exists, destination}},
+      else: :ok
+  end
+
+  defp perform_rename(source, destination) do
+    case File.rename(source, destination) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:rename_failed, source, destination, reason}}
     end
   end
 

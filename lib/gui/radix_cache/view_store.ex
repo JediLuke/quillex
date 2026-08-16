@@ -36,14 +36,23 @@ defmodule Quillex.RadixCache.ViewStore do
   @initial %{
     # Editor settings (View menu toggles)
     show_line_numbers: true,
+    show_matching_brace: true,
+    highlight_current_line: false,
+    highlight_current_column: false,
     word_wrap: false,
     tab_width: 4,
     text_size: 24,
+    fold_level: 1,
+    show_menu_shortcuts: true,
+    chrome_zoom: 100,
     # File navigator sidebar
     show_file_nav: false,
     file_nav_path: nil,
     file_nav_width: 250,
     file_nav_revision: 0,
+    # Project-search results pane. Shares the sidebar slot (and width) with the
+    # file navigator and takes precedence over it while open.
+    show_project_search: false,
     # Search bar (flags owned here from Phase 6b)
     show_search_bar: false,
     show_replace: false,
@@ -70,15 +79,30 @@ defmodule Quillex.RadixCache.ViewStore do
   # ── Actions (casts — never block the GUI) ──
 
   def toggle_line_numbers, do: GenServer.cast(__MODULE__, :toggle_line_numbers)
+  def toggle_matching_brace, do: GenServer.cast(__MODULE__, :toggle_matching_brace)
+
+  def toggle_current_line_highlight,
+    do: GenServer.cast(__MODULE__, :toggle_current_line_highlight)
+
+  def toggle_current_column_highlight,
+    do: GenServer.cast(__MODULE__, :toggle_current_column_highlight)
+
   def toggle_word_wrap, do: GenServer.cast(__MODULE__, :toggle_word_wrap)
   def toggle_file_nav, do: GenServer.cast(__MODULE__, :toggle_file_nav)
   def toggle_action_feedback, do: GenServer.cast(__MODULE__, :toggle_action_feedback)
+  def toggle_menu_shortcuts, do: GenServer.cast(__MODULE__, :toggle_menu_shortcuts)
 
   @doc "Show the file-navigator sidebar. Idempotent, unlike `toggle_file_nav/0`."
   def open_file_nav, do: GenServer.cast(__MODULE__, :open_file_nav)
 
   @doc "Close the file navigator. The counterpart to open_file_nav/0 — toggling is not the same thing when you need a known state."
   def close_file_nav, do: GenServer.cast(__MODULE__, :close_file_nav)
+
+  @doc "Show the project-search results pane in the sidebar slot. Idempotent."
+  def open_project_search, do: GenServer.cast(__MODULE__, :open_project_search)
+
+  @doc "Hide the project-search pane; the file navigator (if on) shows again."
+  def close_project_search, do: GenServer.cast(__MODULE__, :close_project_search)
 
   @doc "Set the remembered file-navigator width in pixels."
   def set_file_nav_width(width) when is_integer(width) and width in @file_nav_width_range do
@@ -93,13 +117,20 @@ defmodule Quillex.RadixCache.ViewStore do
     GenServer.cast(__MODULE__, {:set_file_nav_path, Path.expand(path)})
   end
 
-  def set_tab_width(n) when n in [2, 3, 4, 8] do
+  def set_tab_width(n) when is_integer(n) and n in 2..12 do
     GenServer.cast(__MODULE__, {:set_tab_width, n})
   end
 
   def set_text_size(n) when is_integer(n) and n in 12..32 do
     GenServer.cast(__MODULE__, {:set_text_size, n})
   end
+
+  def set_fold_level(n) when is_integer(n) and n in 1..4 do
+    GenServer.cast(__MODULE__, {:set_fold_level, n})
+  end
+
+  def set_chrome_zoom(n) when is_integer(n) and n in 50..200,
+    do: GenServer.cast(__MODULE__, {:set_chrome_zoom, n})
 
   @doc "Show a transient status-bar message; the store clears it after eight seconds."
   def show_status(message, severity)
@@ -136,6 +167,24 @@ defmodule Quillex.RadixCache.ViewStore do
      publish(state, %{state.view | show_line_numbers: not state.view.show_line_numbers})}
   end
 
+  def handle_cast(:toggle_matching_brace, state) do
+    {:noreply,
+     publish(state, %{state.view | show_matching_brace: not state.view.show_matching_brace})}
+  end
+
+  def handle_cast(:toggle_current_line_highlight, state) do
+    {:noreply,
+     publish(state, %{state.view | highlight_current_line: not state.view.highlight_current_line})}
+  end
+
+  def handle_cast(:toggle_current_column_highlight, state) do
+    {:noreply,
+     publish(state, %{
+       state.view
+       | highlight_current_column: not state.view.highlight_current_column
+     })}
+  end
+
   def handle_cast(:toggle_word_wrap, state) do
     {:noreply, publish(state, %{state.view | word_wrap: not state.view.word_wrap})}
   end
@@ -149,12 +198,30 @@ defmodule Quillex.RadixCache.ViewStore do
      publish(state, %{state.view | show_action_feedback: not state.view.show_action_feedback})}
   end
 
+  def handle_cast(:toggle_menu_shortcuts, state) do
+    {:noreply,
+     publish(state, %{state.view | show_menu_shortcuts: not state.view.show_menu_shortcuts})}
+  end
+
   def handle_cast(:close_file_nav, state) do
     {:noreply, publish(state, %{state.view | show_file_nav: false})}
   end
 
   def handle_cast(:open_file_nav, state) do
     {:noreply, publish(state, %{state.view | show_file_nav: true})}
+  end
+
+  # Results rows are wider than file names: give the pane room the first time,
+  # but never shrink a width the user chose.
+  @project_search_min_width 360
+
+  def handle_cast(:open_project_search, state) do
+    width = max(state.view.file_nav_width, @project_search_min_width)
+    {:noreply, publish(state, %{state.view | show_project_search: true, file_nav_width: width})}
+  end
+
+  def handle_cast(:close_project_search, state) do
+    {:noreply, publish(state, %{state.view | show_project_search: false})}
   end
 
   def handle_cast({:set_file_nav_width, width}, state) do
@@ -182,6 +249,14 @@ defmodule Quillex.RadixCache.ViewStore do
 
   def handle_cast({:set_text_size, n}, state) do
     {:noreply, publish(state, %{state.view | text_size: n})}
+  end
+
+  def handle_cast({:set_fold_level, n}, state) do
+    {:noreply, publish(state, %{state.view | fold_level: n})}
+  end
+
+  def handle_cast({:set_chrome_zoom, n}, state) do
+    {:noreply, publish(state, %{state.view | chrome_zoom: n})}
   end
 
   def handle_cast({:show_status, message, severity}, state) do

@@ -13,6 +13,9 @@ defmodule Quillex.RadixCache.Sources do
   @doc "UI chrome store source (ViewStore state map)"
   def view, do: :radix_view
 
+  @doc "Project-wide search: query, scope, results (`Quillex.RadixCache.ProjectSearchStore`)."
+  def project_search, do: :radix_project_search
+
   @doc "Per-buffer store source: the full BufState snapshot for one buffer"
   def buffer(uuid) when is_binary(uuid), do: :"radix_buf_#{uuid}"
 

@@ -30,7 +30,10 @@ defmodule Quillex.RadixCache.Supervisor do
     # which live under the Buffers supervision tree.
     children = [
       {Quillex.RadixCache.ViewStore, []},
-      {Quillex.RadixCache.PaneStore, []}
+      {Quillex.RadixCache.PaneStore, []},
+      # Project searches run off-process so typing never waits on ripgrep.
+      {Task.Supervisor, name: Quillex.Search.TaskSupervisor},
+      {Quillex.RadixCache.ProjectSearchStore, []}
     ]
 
     Supervisor.init(children, strategy: :one_for_one)
