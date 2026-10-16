@@ -33,17 +33,46 @@ defmodule Quillex.CommandKeySpex do
 
   defp root_state, do: :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
 
-  # What a menu row will actually say — read from the built menus rather than
-  # the registry, because the registry stores "Mod+S" and the whole question
-  # is what that turns into on the way to the screen.
+  # What a menu row actually says: the shortcut drawn beside it, read off the
+  # screen with its menu open. The registry stores "Mod+S", and the whole
+  # question is what that turns into on the way to the screen.
   defp menu_shortcut(menu_id, row_id) do
-    root_state()
-    |> Quillex.RootScene.Renderizer.build_menus()
-    |> Enum.find(&(&1.id == menu_id))
-    |> Map.fetch!(:items)
-    |> List.flatten()
-    |> Enum.find(&(Map.get(&1, :id) == row_id))
-    |> Map.fetch!(:shortcut)
+    Probes.click_element("icon_menu_#{menu_id}")
+    Process.sleep(350)
+
+    {:ok, %{value: drawn}} =
+      Scenic.ViewPort.Semantic.find_element(:main_viewport, {:item_shortcut, row_id})
+
+    Probes.send_keys("escape", [])
+    Process.sleep(200)
+    drawn
+  end
+
+  # Help → Keyboard Shortcuts as it is drawn, joined into one string: the
+  # lines of the dialog's own script, the one that opens with its title and
+  # closes with its button. Opened from the Help menu, read, and closed again.
+  defp reference_text do
+    Probes.click_element("icon_menu_help")
+    Process.sleep(250)
+    Probes.click_element("icon_menu_help_shortcuts")
+    assert wait_until(fn -> reference_lines() != nil end), "the reference never appeared"
+    lines = reference_lines()
+
+    Probes.send_keys("escape", [])
+    Process.sleep(300)
+    Enum.join(lines, "\n")
+  end
+
+  defp reference_lines do
+    {:ok, %{script_table: table}} = ScenicMcp.Tools.viewport_state()
+
+    found =
+      for {_name, ops, _owner} <- :ets.tab2list(table),
+          is_list(ops),
+          ["Keyboard Shortcuts" | drawn] <- [for({:draw_text, text} <- ops, do: text)],
+          do: Enum.drop(drawn, -1)
+
+    List.first(found)
   end
 
   defp set_modifier(modifier) do
@@ -94,7 +123,7 @@ defmodule Quillex.CommandKeySpex do
       end
 
       then_ "and the shortcut reference agrees with the menus", context do
-        reference = Quillex.Commands.shortcut_lines() |> Enum.join("\\n")
+        reference = reference_text()
 
         assert String.contains?(reference, "Cmd+S"),
                "Help → Keyboard Shortcuts is still printing the other platform's keys"
@@ -135,7 +164,7 @@ defmodule Quillex.CommandKeySpex do
         set_modifier(:ctrl)
 
         assert menu_shortcut(:file, "save") == "Ctrl+S"
-        assert Quillex.Commands.shortcut_lines() |> Enum.join("\\n") |> String.contains?("Ctrl+S")
+        assert reference_text() |> String.contains?("Ctrl+S")
 
         {:ok, context}
       end

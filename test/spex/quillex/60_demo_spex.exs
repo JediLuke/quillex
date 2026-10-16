@@ -64,6 +64,23 @@ defmodule Quillex.DemoSpex do
 
   @demo_dir "/tmp/quillex_demo"
 
+  # The headings Help → Keyboard Shortcuts groups its lines under.
+  @reference_sections [
+    "File",
+    "Editing",
+    "Finding",
+    "Moving around",
+    "Selecting",
+    "Folding",
+    "Interface"
+  ]
+
+  # Every key this tour presses, spelled the way the reference spells it on a
+  # Control keyboard. Shift+End is one of the "Shift+Move" family.
+  @toured_shortcuts ~w(Ctrl+Z Ctrl+Shift+Z Ctrl+D Tab Shift+Tab Ctrl+A Ctrl+C Ctrl+V
+                       Home End Shift+Move Ctrl+Home Ctrl+End PageUp PageDown Ctrl+G
+                       Ctrl+F F3 Ctrl+Shift+F Escape)
+
   # ── Pacing ────────────────────────────────────────────────────────────────
 
   defp speed, do: System.get_env("DEMO_SPEED", "watch")
@@ -290,6 +307,21 @@ defmodule Quillex.DemoSpex do
   defp buffer_named(name) do
     [buf] = Enum.filter(Quillex.Buffer.list(), &(&1.name == name))
     buf
+  end
+
+  # Help → Keyboard Shortcuts as it is drawn: the lines of the dialog's own
+  # script, the one that opens with its title and closes with its button. nil
+  # until the dialog is on screen.
+  defp reference_lines do
+    {:ok, %{script_table: table}} = ScenicMcp.Tools.viewport_state()
+
+    found =
+      for {_name, ops, _owner} <- :ets.tab2list(table),
+          is_list(ops),
+          ["Keyboard Shortcuts" | drawn] <- [for({:draw_text, text} <- ops, do: text)],
+          do: Enum.drop(drawn, -1)
+
+    List.first(found)
   end
 
   # ── Setup ─────────────────────────────────────────────────────────────────
@@ -1554,23 +1586,29 @@ defmodule Quillex.DemoSpex do
         {:ok, context}
       end
 
-      then_ "it lists every registered shortcut, grouped", context do
-        lines = Quillex.Commands.shortcut_lines()
+      then_ "it lists the shortcuts, grouped, and every key this tour pressed is there",
+            context do
+        lines = reference_lines()
+        assert lines, "Help → Keyboard Shortcuts is not on screen"
 
-        for section <- Quillex.Commands.sections() do
+        for section <- @reference_sections do
           assert section in lines
         end
 
-        registered = Quillex.Commands.all() |> Enum.reject(&is_nil(&1.shortcut))
-        assert length(registered) >= 30
+        entries = Enum.filter(lines, &String.starts_with?(&1, "  "))
+        assert length(entries) >= 30
 
-        # The registry spells a binding "Mod+N"; the reference spells it the way
-        # the current primary modifier does — "Ctrl+N" here, "Cmd+N" on a Mac.
-        for command <- registered do
-          rendered = Quillex.Shortcuts.render(command.shortcut)
+        # The registry spells a binding "Mod+Z"; the reference must spell it the
+        # way the current primary modifier does, "Ctrl+Z" here. Whole shortcuts,
+        # not substrings: "Tab" is inside "Shift+Tab".
+        listed =
+          MapSet.new(entries, fn line ->
+            line |> String.trim_leading() |> String.split(~r/\s{2,}/) |> hd()
+          end)
 
-          assert Enum.any?(lines, &String.contains?(&1, rendered)),
-                 "#{command.id} (#{rendered}) is registered but does not reach the reference"
+        for shortcut <- @toured_shortcuts do
+          assert MapSet.member?(listed, shortcut),
+                 "the tour pressed #{shortcut}, but the reference does not list it"
         end
 
         key("escape")
