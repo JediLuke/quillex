@@ -266,18 +266,22 @@ defmodule Quillex.SearchPaneChromeSpex do
         # pane used to size its own text — 13pt against the navigator's 17 —
         # and the two read as different applications in the same strip.
         pane = pane_state().theme
-        nav = Quillex.Utils.SideNavThemes.for_editor(24, Quillex.GUI.Palette.get(:dark))
 
-        assert pane.font_size == nav.font_size,
+        # At the default 24pt text the navigator draws its labels at 17pt in
+        # rows 27 tall (spex 27 measures that on the navigator itself).
+        nav_font_size = 17
+        nav_row_height = 27
+
+        assert pane.font_size == nav_font_size,
                """
                a result's file name is #{pane.font_size}pt where the navigator
-               would draw it #{nav.font_size}pt.
+               would draw it #{nav_font_size}pt.
                """
 
-        assert pane.row_height == nav.item_height,
+        assert pane.row_height == nav_row_height,
                """
                and its rows are #{pane.row_height} tall against the
-               navigator's #{nav.item_height}.
+               navigator's #{nav_row_height}.
                """
 
         {:ok, context}

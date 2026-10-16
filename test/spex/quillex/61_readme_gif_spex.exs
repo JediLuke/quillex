@@ -21,7 +21,6 @@ defmodule Quillex.ReadmeGifSpex do
 
   alias ScenicMcp.Probes
   alias Quillex.TestHelpers.AppReset
-  alias Quillex.GUI.Palette
   alias Quillex.RadixCache.ViewStore
   import Quillex.TestHelpers.Integration, only: [ensure_editor_focused: 0]
 
@@ -32,6 +31,9 @@ defmodule Quillex.ReadmeGifSpex do
   # Scaled for a 960px-wide gif made from a 2000px window.
   @text_size 24
   @chrome_zoom 150
+
+  # Quillex's default theme: the tour starts in it and leaves it behind.
+  @default_theme :alchemical_dark
 
   # ── Reading the editor ────────────────────────────────────────────────────
 
@@ -208,7 +210,7 @@ defmodule Quillex.ReadmeGifSpex do
       "defmodule Demo.MixProject do\n  use Mix.Project\nend\n"
     )
 
-    ViewStore.set_theme(Palette.default())
+    ViewStore.set_theme(@default_theme)
     ViewStore.set_text_size(@text_size)
     ViewStore.set_chrome_zoom(@chrome_zoom)
     ViewStore.set_file_nav_path(@demo_dir)
@@ -216,7 +218,7 @@ defmodule Quillex.ReadmeGifSpex do
     Process.sleep(800)
 
     on_exit(fn ->
-      ViewStore.set_theme(Palette.default())
+      ViewStore.set_theme(@default_theme)
       ViewStore.set_text_size(14)
       ViewStore.set_chrome_zoom(100)
       ViewStore.set_file_nav_path(File.cwd!())
@@ -380,8 +382,8 @@ defmodule Quillex.ReadmeGifSpex do
         end
 
         close_menus()
-        ViewStore.set_theme(Palette.default())
-        assert wait_until(fn -> root_state().theme == Palette.default() end)
+        ViewStore.set_theme(@default_theme)
+        assert wait_until(fn -> root_state().theme == @default_theme end)
         dwell(1_800)
 
         stop_recorder(context.recorder)
