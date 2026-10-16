@@ -33,6 +33,12 @@ defmodule Quillex.SavedSettingsSpex do
 
   defp root_state, do: :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
 
+  # Where the saved defaults go, by the rule Quillex documents: XDG_CONFIG_HOME
+  # wins wherever it is set, and the file is quillex/settings.json inside it.
+  # setup_all set it, so this can only ever name the disposable copy.
+  defp settings_file,
+    do: Path.join([System.fetch_env!("XDG_CONFIG_HOME"), "quillex", "settings.json"])
+
   defp menu(menu_id, item_id) do
     Probes.click_element("icon_menu_#{menu_id}")
     Process.sleep(500)
@@ -52,7 +58,7 @@ defmodule Quillex.SavedSettingsSpex do
         Quillex.TestHelpers.Integration.close_search_bar_if_open()
         Process.sleep(400)
 
-        refute Quillex.SettingsFile.exists?(),
+        refute File.exists?(settings_file()),
                "nothing should have been written just by changing settings"
 
         ViewStore.set_tab_width(8)
@@ -61,7 +67,7 @@ defmodule Quillex.SavedSettingsSpex do
 
         assert ViewStore.get_state().tab_width == 8
 
-        refute Quillex.SettingsFile.exists?(),
+        refute File.exists?(settings_file()),
                "changing a setting must not write anything to disk"
 
         {:ok, context}
@@ -85,18 +91,18 @@ defmodule Quillex.SavedSettingsSpex do
 
         refute root_state().show_save_settings_prompt
 
-        assert Quillex.SettingsFile.exists?(),
-               "confirming should have written #{Quillex.SettingsFile.path()}"
+        assert File.exists?(settings_file()),
+               "confirming should have written #{settings_file()}"
 
-        saved = Quillex.SettingsFile.load()
-        assert saved.tab_width == 8, "the saved defaults should be what was on screen"
-        assert saved.theme == ViewStore.get_state().theme
+        saved = settings_file() |> File.read!() |> Jason.decode!()
+        assert saved["tab_width"] == 8, "the saved defaults should be what was on screen"
+        assert saved["theme"] == Atom.to_string(ViewStore.get_state().theme)
 
         {:ok, context}
       end
 
       then_ "what is saved is settings, never which files were open", context do
-        body = File.read!(Quillex.SettingsFile.path())
+        body = File.read!(settings_file())
 
         refute body =~ "active_buf"
         refute body =~ "buffers"
