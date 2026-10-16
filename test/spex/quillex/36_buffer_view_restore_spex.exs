@@ -84,8 +84,10 @@ defmodule Quillex.BufferViewRestoreSpex do
         assert pane_store.buffer_uuid == context.first.uuid
         assert pane_store.views[context.first.uuid].offset_y == context.first_offset
 
-        assert Scenic.PubSub.get(Quillex.RadixCache.PaneStore.source()).pane_view.offset_y ==
-                 context.first_offset
+        # And it is what the editor draws: the document's own semantic record
+        # of how far down it is scrolled.
+        assert {_x, offset_y} = SemanticHelpers.get_scroll_offset()
+        assert offset_y == context.first_offset
 
         assert pane_state().scroll.offset_y == context.first_offset
 
