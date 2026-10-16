@@ -35,6 +35,21 @@ defmodule Quillex.SearchFromSelectionSpex do
   defp pane_open?, do: pane_scene() != nil
   defp pane_query, do: pane_scene().assigns.state.query
 
+  # The pane's status line, as drawn: the project it is about to search while
+  # the box is empty, "typing…" or "searching…" while a search is pending or
+  # running, and "N of M" or "no matches" once one has finished.
+  defp pane_status do
+    Enum.find(
+      Query.rendered_text_list(),
+      &(&1 =~ ~r/^(\d+ of \d+|no matches|searching…|typing…|Search [~\/…])/)
+    )
+  end
+
+  defp pane_status_matches?(pattern) do
+    status = pane_status()
+    is_binary(status) and status =~ pattern
+  end
+
   defp search_bar_query do
     root = :sys.get_state(Process.whereis(Quillex.RootScene))
 
@@ -173,9 +188,20 @@ defmodule Quillex.SearchFromSelectionSpex do
         :ok = Quillex.TestHelpers.FileOpener.open_file(Path.join(context.root, "lib/subject.ex"))
         Process.sleep(500)
 
-        # The case that used to fail: something already in the box.
-        Quillex.RadixCache.ProjectSearchStore.set_query(@other)
-        Quillex.RadixCache.ProjectSearchStore.sync()
+        # The case that used to fail: something already in the box. Left there
+        # the way a person leaves it: searched for, and the pane closed.
+        Probes.send_keys("f", [:ctrl, :shift])
+        assert wait_until(fn -> pane_status() != nil end), "Ctrl+Shift+F did not open the pane"
+
+        Probes.click_element("search_pane_clear")
+        Process.sleep(200)
+        Probes.send_text(@other)
+
+        assert wait_until(fn -> pane_status() == "1 of 1" end),
+               "the earlier search for #{@other} never finished: #{inspect(pane_status())}"
+
+        Probes.send_keys("escape", [])
+        assert wait_until(fn -> pane_status() == nil end), "Escape did not close the pane"
 
         {:ok, context}
       end
@@ -206,13 +232,10 @@ defmodule Quillex.SearchFromSelectionSpex do
       end
 
       then_ "and found it in the project", context do
-        assert wait_until(fn ->
-                 match?(
-                   {:done, n, _f, _ms} when n > 0,
-                   Quillex.RadixCache.ProjectSearchStore.get_state().status
-                 )
-               end),
-               "the seeded query never ran"
+        # Three: the word alone on line 1 and the def of subject.ex, and the
+        # comment in elsewhere.ex. The remembered search found one.
+        assert wait_until(fn -> pane_status_matches?(~r/^\d+ of 3$/) end),
+               "the seeded query never ran: #{inspect(pane_status())}"
 
         {:ok, context}
       end

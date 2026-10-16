@@ -185,31 +185,11 @@ defmodule Quillex.SearchStreamingSpex do
         :ok = open_empty_pane(context.root)
 
         # This whole spex is about the gap between the first result and the
-        # last, so a fixture without one proves nothing. Measured here, before
-        # anything is asserted about it.
-        {us, {:ok, matches}} =
-          :timer.tc(fn ->
-            Quillex.Search.Backend.Elixir.search(context.root, "needle",
-              excludes: [],
-              exclude_globs: [],
-              unignore_globs: [],
-              max_results: 5_000
-            )
-          end)
-
-        ms = us / 1000
-
-        assert ms > 100,
-               """
-               the backend answers this fixture in #{Float.round(ms, 1)}ms —
-               too fast for a partial result to exist, let alone be seen.
-               """
-
-        assert length(matches) == @files,
-               "expected one match per file, got #{length(matches)}"
-
-        IO.puts("\n  [streaming] the walk takes #{Float.round(ms, 1)} ms for #{@files} files")
-
+        # last, so a fixture without one proves nothing. Whether this one has
+        # it is read off the screen, by the first `then_` below: the pane must
+        # be seen "searching…" for a good while, or nothing after it means
+        # anything. And every file has one match, which the last `then_`
+        # holds the finished pane's count to.
         {:ok, context}
       end
 

@@ -128,6 +128,14 @@ defmodule Quillex.DemoSpex do
     end
   end
 
+  # The project search pane's status line says "N of M" or "no matches" once a
+  # search has finished, and "typing…" or "searching…" while one is pending or
+  # running. So the results on screen answer the query in the box exactly when
+  # it says one of the first two.
+  defp project_search_finished? do
+    Enum.any?(ScenicMcp.Query.rendered_text_list(), &(&1 =~ ~r/^(\d+ of \d+|no matches)$/))
+  end
+
   # ── Driving the editor ────────────────────────────────────────────────────
 
   # Typed a character at a time, because a demo that pastes is a screenshot.
@@ -954,10 +962,11 @@ defmodule Quillex.DemoSpex do
 
         type("hello")
 
-        # Typing schedules one debounced search per character; await_idle is
-        # the only moment the results are known to belong to the whole query
-        # rather than a prefix of it.
-        :ok = Quillex.RadixCache.ProjectSearchStore.await_idle()
+        # Typing schedules one debounced search per character; the status line
+        # giving a count again is the only moment the results are known to
+        # belong to the whole query rather than a prefix of it.
+        assert wait_until(&project_search_finished?/0, 10_000),
+               "the project search never finished"
 
         assert wait_until(fn ->
                  match?(%{status: {:done, _, _, _}}, root_state().project_search)
@@ -991,11 +1000,13 @@ defmodule Quillex.DemoSpex do
           "not thirty."
         ])
 
-        # Read the results AFTER the narration, and after the store settles.
+        # Read the results AFTER the narration, and after the search settles.
         # Narration types into a buffer, and the pane is live for open buffers,
         # so a match id captured beforehand can be stale by the time it is
         # clicked.
-        :ok = Quillex.RadixCache.ProjectSearchStore.await_idle()
+        assert wait_until(&project_search_finished?/0, 10_000),
+               "the project search never settled after the narration"
+
         %{files: files} = root_state().project_search
 
         found = Enum.find(files, fn {p, _} -> Path.basename(p) == "kernel.ex" end)
@@ -1046,7 +1057,9 @@ defmodule Quillex.DemoSpex do
           "rather than an act of faith."
         ])
 
-        :ok = Quillex.RadixCache.ProjectSearchStore.await_idle()
+        assert wait_until(&project_search_finished?/0, 10_000),
+               "the project search never settled after the narration"
+
         %{files: files} = root_state().project_search
         {path, [match | _]} = Enum.find(files, fn {p, _} -> Path.basename(p) == "notes.txt" end)
 

@@ -26,6 +26,7 @@ defmodule Quillex.DropdownMannersSpex do
   @moduletag timeout: 300_000
 
   alias ScenicMcp.Probes
+  alias ScenicMcp.Query
   alias Quillex.TestHelpers.AppReset
 
   defp pane_scene do
@@ -153,16 +154,10 @@ defmodule Quillex.DropdownMannersSpex do
         Process.sleep(200)
 
         # And wait for the RESULTS to come back, which is the redraw that used
-        # to bury it — not for the click, which is not the problem.
-        assert wait_until(
-                 fn ->
-                   match?(
-                     {:done, _, _, _},
-                     Quillex.RadixCache.ProjectSearchStore.get_state().status
-                   )
-                 end,
-                 10_000
-               ),
+        # to bury it — not for the click, which is not the problem. Only open
+        # buffers are searched now, and no fixture file is open, so the
+        # finished search says so.
+        assert wait_until(fn -> Query.text_visible?("no matches") end, 10_000),
                "the toggle never produced a finished search"
 
         Process.sleep(300)

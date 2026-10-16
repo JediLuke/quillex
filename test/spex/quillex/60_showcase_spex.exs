@@ -83,6 +83,14 @@ defmodule Quillex.ShowcaseSpex do
     end
   end
 
+  # The project search pane's status line says "N of M" or "no matches" once a
+  # search has finished, and "typing…" or "searching…" while one is pending or
+  # running. So the results on screen answer the query in the box exactly when
+  # it says one of the first two.
+  defp project_search_finished? do
+    Enum.any?(ScenicMcp.Query.rendered_text_list(), &(&1 =~ ~r/^(\d+ of \d+|no matches)$/))
+  end
+
   # ── Driving the editor ────────────────────────────────────────────────────
 
   # A character at a time, because a demo that pastes is a screenshot.
@@ -292,7 +300,9 @@ defmodule Quillex.ShowcaseSpex do
         assert wait_until(fn -> root_state().show_project_search end)
         dwell(400)
         type("hello")
-        :ok = Quillex.RadixCache.ProjectSearchStore.await_idle()
+
+        assert wait_until(&project_search_finished?/0, 10_000),
+               "the project search never showed its results"
 
         assert wait_until(fn ->
                  match?(%{status: {:done, _, _, _}}, root_state().project_search)
