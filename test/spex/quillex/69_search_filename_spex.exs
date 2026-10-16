@@ -20,9 +20,8 @@ defmodule Quillex.SearchFilenameSpex do
   @moduletag timeout: 300_000
 
   alias ScenicMcp.Probes
+  alias ScenicMcp.Tools
   alias Quillex.TestHelpers.AppReset
-  alias Quillex.RadixCache.ProjectSearchStore
-  alias Quillex.GUI.SearchPaneModel
   import Quillex.TestHelpers.Integration, only: [ensure_editor_focused: 0]
 
   defp root_state, do: :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
@@ -366,25 +365,33 @@ defmodule Quillex.SearchFilenameSpex do
         close_fixture_buffers(context.root)
         Quillex.RadixCache.ViewStore.set_file_nav_path(context.root)
         Process.sleep(200)
-        ProjectSearchStore.set_option(:case_sensitive, false)
-        ProjectSearchStore.set_option(:regex, false)
-        ProjectSearchStore.set_root(context.root)
-        ProjectSearchStore.set_query("")
-        Quillex.RadixCache.ViewStore.open_project_search()
-        Process.sleep(400)
+
+        # Ctrl+Shift+F, as a person opens it: the pane takes its project from
+        # the file navigator. It opens holding its last query, selected, so
+        # Backspace takes it out and leaves the pane at rest, naming the
+        # project it is about to search.
+        ensure_editor_focused()
+        Probes.send_keys("f", [:ctrl, :shift])
+        true = wait_until(fn -> "SEARCH" in ScenicMcp.Query.rendered_text_list() end)
+
+        # The fields take keys directly, while the pane is still being told
+        # which one to focus — a focus that lands after the first keystroke
+        # selects it, and the next one replaces it. So it gets a moment.
+        Process.sleep(500)
+        Probes.send_keys("backspace", [])
+        true = wait_until(fn -> idle?(status_line()) end)
         {:ok, context}
       end
 
       when_ "a query that is a word in one file and the NAME of it is run", context do
-        ProjectSearchStore.set_query("quill")
+        Probes.send_text("quill")
 
-        Scenic.Scene.put_child(
-          :sys.get_state(Process.whereis(Quillex.RootScene)),
-          :project_search_pane,
-          {:set_query, "quill"}
-        )
-
-        :ok = ProjectSearchStore.await_idle()
+        # One quill in the text of notes/quill.md, and the pane at rest before
+        # it was typed: "of 1" can only be this search, run to the end. (The
+        # position before it counts the name row too, so it reads "2 of 1".)
+        assert wait_until(fn -> status_line() =~ ~r/^\d+ of 1$/ end),
+               "the search should settle on one text match, but the status reads " <>
+                 inspect(status_line())
 
         assert wait_until(fn ->
                  Enum.any?(pane_state().model.files, &(&1.path == filename_group_path()))
@@ -403,14 +410,13 @@ defmodule Quillex.SearchFilenameSpex do
         assert Enum.map(first.matches, & &1.line) == [1],
                "a filename row carries an index, not a line number"
 
-        # The half that matters: `files` is what Replace All acts on, and a
-        # filename is not a thing a text replacement can touch.
-        store_paths = Enum.map(ProjectSearchStore.get_state().files, &elem(&1, 0))
-        refute filename_group_path() in store_paths
+        # The half that matters: the total counts the text results, which
+        # are what Replace All acts on, and a filename is not a thing a text
+        # replacement can touch. A name row among them would make it "of 2".
+        assert status_line() =~ ~r/^\d+ of 1$/
 
-        assert Enum.map(ProjectSearchStore.get_state().filename_matches, & &1.label) == [
-                 "notes/quill.md"
-               ]
+        # And the group's one row names the file, as the pane publishes it.
+        assert filename_rows() == ["1  notes/quill.md"]
 
         {:ok, context}
       end
@@ -426,23 +432,26 @@ defmodule Quillex.SearchFilenameSpex do
       end
 
       then_ "and a query that names nothing leaves the group out", context do
-        ProjectSearchStore.set_query("mercury")
+        # Opening the file gave the document the keyboard: the pane's clear
+        # button empties the query, and a click puts the caret back in it.
+        Probes.click_element("search_pane_clear")
 
-        Scenic.Scene.put_child(
-          :sys.get_state(Process.whereis(Quillex.RootScene)),
-          :project_search_pane,
-          {:set_query, "mercury"}
-        )
+        assert wait_until(fn -> idle?(status_line()) end),
+               "the clear button should empty the pane"
 
-        :ok = ProjectSearchStore.await_idle()
+        Probes.click_element("search_pane_field_query")
+        Process.sleep(200)
+        Probes.send_text("mercury")
+
+        # Mercury is a word in lib/quicksilver.ex, so the text results are
+        # still there: one of them, from a pane that was at rest before.
+        assert wait_until(fn -> status_line() == "1 of 1" end),
+               "the word is in a file, but the status reads #{inspect(status_line())}"
 
         assert wait_until(fn ->
                  not Enum.any?(pane_state().model.files, &(&1.path == filename_group_path()))
                end),
                "no file is CALLED mercury, so there should be no name group at all"
-
-        # But the word is in a file, so the text results are still there.
-        assert wait_until(fn -> ProjectSearchStore.get_state().files != [] end)
 
         Quillex.RadixCache.ViewStore.close_project_search()
         Process.sleep(300)
@@ -451,5 +460,28 @@ defmodule Quillex.SearchFilenameSpex do
     end
   end
 
-  defp filename_group_path, do: SearchPaneModel.filename_matches_path()
+  # The pseudo-path the pane files the "Files matching by name" group under:
+  # its rows publish their ids with it, and it is not a file on disk.
+  defp filename_group_path, do: "qlx://filename-matches"
+
+  # The status line as drawn: "1 of 1", "typing…" while the debounce runs,
+  # "searching…", or the empty pane naming its project ("Search /tmp/…").
+  defp status_line do
+    Enum.find(
+      ScenicMcp.Query.rendered_text_list(),
+      &(&1 =~ ~r/^(\d+ of \d+|no matches|searching…|typing…|Type to search|Search [~\/…])/)
+    )
+  end
+
+  defp idle?(nil), do: false
+  defp idle?(text), do: text =~ ~r/^Search [~\/…]/ or text =~ "Type to search"
+
+  # The name group's rows, as the pane publishes them: "index  path".
+  defp filename_rows do
+    {:ok, %{elements: elements}} = Tools.find_clickable_elements(%{})
+
+    for %{"raw_id" => "search_pane_match_" <> id, "label" => label} <- elements,
+        String.ends_with?(id, filename_group_path()),
+        do: label
+  end
 end
