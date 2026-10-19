@@ -906,8 +906,9 @@ defmodule Quillex.DemoSpex do
         beat(700)
         refute buffer_named("kernel.ex").dirty?, "kernel.ex should still be clean here"
 
+        # Nobody tells the editor to look: it polls open files every half
+        # second, and the wait below outlasts that many times over.
         File.write!(path, File.read!(path) <> "\n# changed on disk by someone else\n")
-        Quillex.Files.ExternalFileSync.poll_now()
 
         assert wait_until(fn -> text() =~ "changed on disk by someone else" end, 8_000),
                "an external edit to a clean buffer should be picked up"
@@ -936,7 +937,6 @@ defmodule Quillex.DemoSpex do
                "notes.txt should still hold the unsaved edit from a moment ago"
 
         File.write!(path, File.read!(path) <> "\nand someone edited this one too\n")
-        Quillex.Files.ExternalFileSync.poll_now()
 
         assert wait_until(
                  fn ->

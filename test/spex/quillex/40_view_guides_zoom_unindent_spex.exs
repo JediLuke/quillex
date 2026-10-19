@@ -2,7 +2,7 @@ defmodule Quillex.ViewGuidesZoomUnindentSpex do
   @moduledoc "Exercises Shift+Tab, editor guides, and application-chrome zoom end to end."
   use SexySpex
 
-  alias Quillex.TestHelpers.{AppReset, SemanticProbe}
+  alias Quillex.TestHelpers.{AppReset, SemanticHelpers, SemanticProbe}
   alias ScenicMcp.Probes
 
   setup_all do
@@ -14,7 +14,21 @@ defmodule Quillex.ViewGuidesZoomUnindentSpex do
     {:ok, %{}}
   end
 
-  defp pane_snapshot, do: Scenic.PubSub.get(Quillex.RadixCache.PaneStore.source())
+  # A fresh document holding `lines`, active and in front, made through the
+  # public buffer API rather than by writing into the editor's store.
+  defp new_document(name, lines) do
+    {:ok, buffer} = Quillex.Buffer.new(%{name: name, data: lines})
+    assert {:ok, _} = SemanticHelpers.wait_for_tab(name)
+    Quillex.Buffer.activate(buffer)
+    Process.sleep(150)
+    buffer
+  end
+
+  # What the editor shows, read off its semantic record of the document.
+  defp shows?(text) do
+    {:ok, viewport} = SemanticHelpers.get_viewport()
+    match?({:ok, _}, SemanticHelpers.wait_for_buffer_content(viewport, text))
+  end
 
   defp pane_component do
     root = :sys.get_state(Process.whereis(Quillex.RootScene))
@@ -41,22 +55,19 @@ defmodule Quillex.ViewGuidesZoomUnindentSpex do
         Probes.send_keys("escape", [])
         Process.sleep(100)
 
-        GenServer.cast(Quillex.RadixCache.PaneStore, {
-          :action,
-          [{:set_data, ["    value"]}, {:set_cursor, {1, 10}}]
-        })
-
-        Process.sleep(150)
+        new_document("unindent.txt", [""])
         root = :sys.get_state(Process.whereis(Quillex.RootScene))
         Scenic.Scene.put_child(root, :buffer_pane, :focus)
         Process.sleep(100)
+        Probes.send_text("    value")
+        Process.sleep(150)
         Probes.send_keys("tab", [:shift])
         Process.sleep(200)
         {:ok, context}
       end
 
       then_ "one indentation unit is removed", context do
-        assert pane_snapshot().data == ["value"]
+        assert shows?("value"), "Shift+Tab should leave just \"value\""
         {:ok, context}
       end
     end
@@ -108,11 +119,7 @@ defmodule Quillex.ViewGuidesZoomUnindentSpex do
       when_ "the navigator is hidden, a guide is toggled, and the editor is clicked", context do
         Quillex.RadixCache.ViewStore.close_file_nav()
 
-        GenServer.cast(Quillex.RadixCache.PaneStore, {
-          :action,
-          [{:set_data, ["first", "second"]}, {:set_cursor, {1, 1}}]
-        })
-
+        new_document("guides.txt", ["first", "second"])
         Quillex.RadixCache.ViewStore.sync()
         Process.sleep(200)
         open_view()
@@ -132,7 +139,7 @@ defmodule Quillex.ViewGuidesZoomUnindentSpex do
       end
 
       then_ "the click dismisses the overlay and typing works immediately", context do
-        assert Enum.at(pane_snapshot().data, 1) == "secondZ"
+        assert shows?("first\nsecondZ"), "the Z typed after the click should end line two"
         Quillex.RadixCache.ViewStore.open_file_nav()
         Quillex.RadixCache.ViewStore.sync()
         {:ok, context}

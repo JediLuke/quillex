@@ -13,7 +13,6 @@ defmodule Quillex.FileNavOperationsSpex do
   """
   use SexySpex
 
-  alias Quillex.Files.NavigatorTreeSync
   alias Quillex.RadixCache.ViewStore
   alias Quillex.TestHelpers.SemanticProbe
 
@@ -208,10 +207,37 @@ defmodule Quillex.FileNavOperationsSpex do
     {state.frame.pin.x + 40, state.frame.pin.y + y}
   end
 
-  defp refresh_tree do
-    NavigatorTreeSync.poll_now()
-    ViewStore.sync()
-    Process.sleep(500)
+  # The tree follows the disk by itself, polling it every half second. A row
+  # that should appear or go is waited for by its name being drawn. After the
+  # tree's own moves, drops and renames there is nothing new to look for, so
+  # that wait just outlasts a couple of polls and the redraw after them.
+  defp wait_for_row(path) do
+    name = Path.basename(path)
+
+    assert wait_until(fn -> name in ScenicMcp.Query.rendered_text_list() end),
+           "the tree should draw #{name} once it is on disk"
+  end
+
+  defp wait_for_no_row(path) do
+    name = Path.basename(path)
+
+    assert wait_until(fn -> name not in ScenicMcp.Query.rendered_text_list() end),
+           "the tree should stop drawing #{name} once it is gone from disk"
+  end
+
+  defp let_tree_poll, do: Process.sleep(1_200)
+
+  defp wait_until(predicate, timeout \\ 3_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+    do_wait(predicate, deadline)
+  end
+
+  defp do_wait(predicate, deadline) do
+    cond do
+      predicate.() -> true
+      System.monotonic_time(:millisecond) >= deadline -> false
+      true -> Process.sleep(25) && do_wait(predicate, deadline)
+    end
   end
 
   spex "Navigator selection and filesystem operations",
@@ -276,7 +302,7 @@ defmodule Quillex.FileNavOperationsSpex do
       when_ "a new file appears on disk", context do
         fresh = Path.join(context.opened, "fresh.txt")
         File.write!(fresh, "fresh")
-        refresh_tree()
+        wait_for_row(fresh)
         {:ok, Map.put(context, :fresh, fresh)}
       end
 
@@ -338,7 +364,7 @@ defmodule Quillex.FileNavOperationsSpex do
       given_ "an executable-like file is visible", context do
         binary = Path.join(context.root, "window_pinner")
         File.write!(binary, <<0x7F, "ELF", 2, 1, 1, 0, 0, 0xFF, 0xFE>>)
-        refresh_tree()
+        wait_for_row(binary)
 
         {:ok,
          Map.merge(context, %{
@@ -375,7 +401,7 @@ defmodule Quillex.FileNavOperationsSpex do
 
       when_ "the selection is dragged onto a directory", context do
         drag(context.alpha, context.destination)
-        refresh_tree()
+        let_tree_poll()
         {:ok, context}
       end
 
@@ -400,7 +426,7 @@ defmodule Quillex.FileNavOperationsSpex do
       given_ "a collapsed directory and something to drag", context do
         nest = Path.join(context.root, "nest")
         gamma = Path.join(context.root, "gamma.txt")
-        refresh_tree()
+        let_tree_poll()
 
         if MapSet.member?(nav_state().expanded, nest), do: click(nest)
         refute MapSet.member?(nav_state().expanded, nest)
@@ -441,7 +467,7 @@ defmodule Quillex.FileNavOperationsSpex do
         inner = Path.join(nest, "inner")
         deep = Path.join(inner, "deep.txt")
 
-        refresh_tree()
+        let_tree_poll()
         unless MapSet.member?(nav_state().expanded, nest), do: click(nest)
         unless MapSet.member?(nav_state().expanded, inner), do: click(inner)
         assert Map.has_key?(nav_state().item_bounds, deep)
@@ -462,7 +488,7 @@ defmodule Quillex.FileNavOperationsSpex do
                  Scenic.Graph.get(nav_scene().assigns.graph, :side_nav_root_drop_target)
 
         drag_release(empty)
-        refresh_tree()
+        let_tree_poll()
         {:ok, context}
       end
 
@@ -477,7 +503,7 @@ defmodule Quillex.FileNavOperationsSpex do
       given_ "a disposable file is visible", context do
         doomed = Path.join(context.root, "doomed.txt")
         File.write!(doomed, "doomed")
-        refresh_tree()
+        wait_for_row(doomed)
         {:ok, Map.put(context, :doomed, doomed)}
       end
 
@@ -508,7 +534,7 @@ defmodule Quillex.FileNavOperationsSpex do
       when_ "the destructive action is confirmed", context do
         ScenicMcp.Probes.send_keys("d", [])
         Process.sleep(500)
-        refresh_tree()
+        wait_for_no_row(context.doomed)
         {:ok, context}
       end
 
@@ -527,7 +553,7 @@ defmodule Quillex.FileNavOperationsSpex do
       given_ "a file whose name is worth keeping", context do
         file = Path.join(context.root, "edit-me.txt")
         File.write!(file, "contents")
-        refresh_tree()
+        wait_for_row(file)
         {:ok, Map.put(context, :edit_file, file)}
       end
 
@@ -565,7 +591,7 @@ defmodule Quillex.FileNavOperationsSpex do
       when_ "the edit is committed", context do
         ScenicMcp.Probes.send_keys("enter", [])
         Process.sleep(700)
-        refresh_tree()
+        let_tree_poll()
         {:ok, context}
       end
 
@@ -584,7 +610,7 @@ defmodule Quillex.FileNavOperationsSpex do
         directory = Path.join(context.root, "rename-me")
         File.mkdir_p!(directory)
         File.write!(Path.join(directory, "child.txt"), "child")
-        refresh_tree()
+        wait_for_row(directory)
         {:ok, Map.put(context, :rename_directory, directory)}
       end
 
@@ -620,7 +646,7 @@ defmodule Quillex.FileNavOperationsSpex do
         bulk = Path.join(context.root, "bulk")
         File.mkdir_p!(bulk)
         for n <- 1..80, do: File.write!(Path.join(bulk, "file_#{n}.txt"), "x")
-        refresh_tree()
+        wait_for_row(bulk)
 
         unless MapSet.member?(nav_state().expanded, bulk), do: click(bulk)
 
@@ -657,7 +683,7 @@ defmodule Quillex.FileNavOperationsSpex do
         assert nav_state().scroll.offset_y == settled
 
         File.rm_rf!(context.bulk)
-        refresh_tree()
+        wait_for_no_row(context.bulk)
         {:ok, context}
       end
     end
