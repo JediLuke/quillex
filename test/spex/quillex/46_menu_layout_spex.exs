@@ -128,7 +128,8 @@ defmodule Quillex.MenuLayoutSpex do
         assert theme.closed_caret == :left
         assert theme.options_full_width?
         assert %ScenicWidgets.Menu.Model.Select{} = command
-        assert command.options == Quillex.Shortcuts.choices()
+        # The two keyboards a person can say they have, as the menu offers them.
+        assert command.options == [{:ctrl, "Control (Ctrl)"}, {:meta, "Command (Cmd)"}]
         assert command.closed_caret == :left
         assert String.contains?(command.tooltip, "Mac")
         assert fold_level.closed_caret == :left
