@@ -59,6 +59,40 @@ defmodule Quillex.SideNavScrollSpex do
     end)
   end
 
+  # The size the navigator actually draws a row's label in, read off the
+  # script Scenic renders rather than off the theme that asked for it.
+  # `scripts` is a top-level directory of this repo, so it is a row at the
+  # tree's root.
+  defp nav_label_font_size do
+    {:ok, %{script_table: table}} = ScenicMcp.Tools.viewport_state()
+
+    [size] =
+      for {_id, ops, _owner} <- :ets.tab2list(table),
+          is_list(ops),
+          {"scripts", size} <- text_sizes(ops),
+          uniq: true,
+          do: size
+
+    size
+  end
+
+  # {text, font size} for each piece of text a script draws, following the
+  # script's own saving and restoring of its drawing state.
+  defp text_sizes(ops) do
+    {drawn, _size, _saved} =
+      Enum.reduce(ops, {[], nil, []}, fn
+        :push_state, {drawn, size, saved} -> {drawn, size, [size | saved]}
+        :pop_state, {drawn, _size, [size | saved]} -> {drawn, size, saved}
+        :pop_push_state, {drawn, _size, [size | _] = saved} -> {drawn, size, saved}
+        {:font_size, size}, {drawn, _size, saved} -> {drawn, size, saved}
+        {:draw_text, text}, {drawn, size, saved} -> {[{text, size} | drawn], size, saved}
+        {:draw_text, text, _}, {drawn, size, saved} -> {[{text, size} | drawn], size, saved}
+        _op, state -> state
+      end)
+
+    drawn
+  end
+
   # A sidebar taller than its contents has nothing to scroll, and `handle_scroll`
   # correctly clamps to a no-op — indistinguishable, from outside, from the bug
   # this file exists to catch. At the spex window size this repo's ~36 top-level
@@ -490,11 +524,16 @@ defmodule Quillex.SideNavScrollSpex do
         {:ok, Map.put(context, :text_size, text_size)}
       end
 
-      then_ "the navigator theme derives a strictly smaller font", context do
-        theme = SideNavThemes.for_editor(context.text_size)
+      then_ "the navigator draws its labels in a strictly smaller font", context do
+        open_nav()
+        nav_font = nav_label_font_size()
 
-        assert theme.font_size < context.text_size,
-               "nav font #{theme.font_size} should be smaller than editor text #{context.text_size}"
+        assert nav_font < context.text_size,
+               "nav font #{nav_font} should be smaller than editor text #{context.text_size}"
+
+        # The app sizes the navigator from the chrome zoom, not from the
+        # editor's text size, so changing the text size cannot show these
+        # two on screen. They still ask SideNavThemes directly.
 
         # It scales with the editor rather than being pinned to one value...
         assert SideNavThemes.for_editor(32).font_size >

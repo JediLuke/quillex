@@ -59,10 +59,23 @@ defmodule Quillex.DemoSpex do
   alias ScenicMcp.Probes
   alias Quillex.TestHelpers.AppReset
   alias Quillex.TestHelpers.SemanticHelpers
-  alias Quillex.GUI.Palette
   import Quillex.TestHelpers.Integration, only: [ensure_editor_focused: 0, buffer_pane_frame: 0]
 
   @demo_dir "/tmp/quillex_demo"
+
+  # Quillex's default theme, and every theme in View → Theme's order with the
+  # editor background it paints. Written out rather than read from the app's
+  # palette, so the act checks the colours against what each theme is meant
+  # to be rather than against the app itself.
+  @default_theme :alchemical_dark
+  @editor_backgrounds [
+    alchemical_dark: {123, 104, 238},
+    alchemical_light: {238, 234, 252},
+    solarized_dark: {0, 43, 54},
+    solarized_light: {253, 246, 227},
+    high_contrast: {0, 0, 0},
+    typewriter: {255, 255, 255}
+  ]
 
   # ── Pacing ────────────────────────────────────────────────────────────────
 
@@ -300,6 +313,52 @@ defmodule Quillex.DemoSpex do
     buf
   end
 
+  # What the editor actually draws for kernel.ex, read off the script Scenic
+  # renders: each run of text with the face and colour it is drawn in, and a
+  # :line for each stroke, in drawing order. The editor's is the script that
+  # draws `defmodule` and `greet` as runs of their own.
+  defp drawn_code do
+    {:ok, %{script_table: table}} = ScenicMcp.Tools.viewport_state()
+
+    [drawn] =
+      for {_id, ops, _owner} <- :ets.tab2list(table),
+          is_list(ops),
+          drawn <- [drawing(ops)],
+          List.keymember?(drawn, "defmodule", 0) and List.keymember?(drawn, "greet", 0),
+          do: drawn
+
+    drawn
+  end
+
+  # Follows the script's own saving and restoring of its drawing state.
+  defp drawing(ops) do
+    {drawn, _state, _saved} =
+      Enum.reduce(ops, {[], %{}, []}, fn
+        :push_state, {drawn, state, saved} -> {drawn, state, [state | saved]}
+        :pop_state, {drawn, _state, [state | saved]} -> {drawn, state, saved}
+        :pop_push_state, {drawn, _state, [state | _] = saved} -> {drawn, state, saved}
+        {:font, font}, {drawn, state, saved} -> {drawn, Map.put(state, :font, font), saved}
+        {:fill_color, fill}, {drawn, state, saved} -> {drawn, Map.put(state, :fill, fill), saved}
+        {:draw_text, text}, {drawn, state, saved} -> {[{text, state} | drawn], state, saved}
+        {:draw_text, text, _}, {drawn, state, saved} -> {[{text, state} | drawn], state, saved}
+        {:draw_line, _}, {drawn, state, saved} -> {[:line | drawn], state, saved}
+        _op, acc -> acc
+      end)
+
+    Enum.reverse(drawn)
+  end
+
+  defp face_of(drawn, text) do
+    {^text, %{font: font}} = List.keyfind(drawn, text, 0)
+    font
+  end
+
+  # Scripts name a font by its asset hash.
+  defp face(font_alias) do
+    {:ok, hash} = Scenic.Assets.Static.to_hash(font_alias)
+    hash
+  end
+
   # ── Setup ─────────────────────────────────────────────────────────────────
 
   setup_all do
@@ -339,7 +398,7 @@ defmodule Quillex.DemoSpex do
     Process.sleep(300)
 
     on_exit(fn ->
-      Quillex.RadixCache.ViewStore.set_theme(Palette.default())
+      Quillex.RadixCache.ViewStore.set_theme(@default_theme)
       Quillex.RadixCache.ViewStore.set_file_nav_path(File.cwd!())
       Process.sleep(200)
       File.rm_rf!(@demo_dir)
@@ -1172,15 +1231,34 @@ defmodule Quillex.DemoSpex do
       end
 
       then_ "highlighting marks the classes by weight and slant, never colour", context do
-        styles = Quillex.GUI.Theme.highlight_styles()
+        drawn = drawn_code()
+        # The comment the clean-buffer act appended to kernel.ex on disk.
+        comment = "# changed on disk by someone else"
 
-        assert styles.keyword.font == :ibm_plex_mono_bold
-        assert styles.definition.font == :ibm_plex_mono_semibold
-        assert styles.comment.font == :ibm_plex_mono_light_italic
-        assert styles.string.underline
+        assert face_of(drawn, "defmodule") == face(:ibm_plex_mono_bold), "keywords in bold"
+        assert face_of(drawn, "greet") == face(:ibm_plex_mono_semibold), "names in semibold"
 
-        refute Enum.any?(Map.values(styles), &Map.has_key?(&1, :fill)),
-               "structural highlighting must not reach for colour"
+        assert face_of(drawn, comment) == face(:ibm_plex_mono_light_italic),
+               "comments in light italic"
+
+        # A string's underline is the stroke drawn straight after it.
+        strings = for {{"\"" <> _, _}, index} <- Enum.with_index(drawn), do: index
+        assert strings != [], "kernel.ex has strings on screen"
+
+        for index <- strings do
+          assert Enum.at(drawn, index + 1) == :line,
+                 "#{inspect(elem(Enum.at(drawn, index), 0))} should be underlined"
+        end
+
+        fills =
+          for {text, %{fill: fill}} <- drawn,
+              text in ["defmodule", "greet", "(name) ", comment] or
+                String.starts_with?(text, "\""),
+              uniq: true,
+              do: fill
+
+        assert length(fills) == 1,
+               "structural highlighting must not reach for colour: #{inspect(fills)}"
 
         assert child_state(:buffer_pane).highlight_styles != %{},
                "the pane should be highlighting"
@@ -1498,13 +1576,13 @@ defmodule Quillex.DemoSpex do
         assert wait_until(fn -> root_state().show_file_nav end)
         beat(1_000)
 
-        for {id, _label} <- Palette.themes() do
+        for {id, editor_bg} <- @editor_backgrounds do
           Quillex.RadixCache.ViewStore.set_theme(id)
 
           assert wait_until(fn -> root_state().theme == id end)
 
           assert wait_until(fn ->
-                   child_state(:buffer_pane).colors.background == Palette.get(id).editor_bg
+                   child_state(:buffer_pane).colors.background == editor_bg
                  end),
                  "#{id} never reached the editor"
 
@@ -1512,13 +1590,13 @@ defmodule Quillex.DemoSpex do
           Probes.take_screenshot("60_demo_18_theme_#{id}")
         end
 
-        Quillex.RadixCache.ViewStore.set_theme(Palette.default())
-        assert wait_until(fn -> root_state().theme == Palette.default() end)
+        Quillex.RadixCache.ViewStore.set_theme(@default_theme)
+        assert wait_until(fn -> root_state().theme == @default_theme end)
 
-        palette = Palette.get(Palette.default())
-        assert child_state(:tab_bar).theme.background == palette.chrome_bg
-        assert child_state(:icon_menu).theme.background == palette.chrome_bg
-        assert child_state(:file_nav).theme.background == palette.pane_bg
+        # The default theme's chrome (tab bar, menubar) and sidebar colours.
+        assert child_state(:tab_bar).theme.background == {45, 45, 45}
+        assert child_state(:icon_menu).theme.background == {45, 45, 45}
+        assert child_state(:file_nav).theme.background == {35, 37, 47}
         dwell(2_500)
         {:ok, context}
       end
