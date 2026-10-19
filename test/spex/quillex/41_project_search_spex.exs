@@ -144,6 +144,42 @@ defmodule Quillex.ProjectSearchSpex do
     {path, match}
   end
 
+  # View → Save Settings as Default, confirmed: what a person does to keep a
+  # setting. It writes into a throwaway config dir, because whoever runs this
+  # has a settings file of their own, and returns what landed on disk. The
+  # path is the one Quillex documents: XDG_CONFIG_HOME wins wherever it is
+  # set, and the file is quillex/settings.json inside it.
+  defp save_settings_as_default do
+    dir = Path.join(System.tmp_dir!(), "qlx_spex_settings_#{System.unique_integer([:positive])}")
+    file = Path.join([dir, "quillex", "settings.json"])
+    previous = System.get_env("XDG_CONFIG_HOME")
+
+    on_exit(fn ->
+      if previous,
+        do: System.put_env("XDG_CONFIG_HOME", previous),
+        else: System.delete_env("XDG_CONFIG_HOME")
+
+      File.rm_rf(dir)
+    end)
+
+    System.put_env("XDG_CONFIG_HOME", dir)
+
+    Probes.click_element("icon_menu_view")
+    Process.sleep(500)
+    Probes.click_element("icon_menu_view_save_default_settings")
+
+    assert wait_until(fn ->
+             ScenicMcp.Query.text_visible?("Save these settings as the default?")
+           end),
+           "Save Settings as Default should explain itself before writing"
+
+    # "d" is the key this dialog gives its "Save as Default" button.
+    Probes.send_keys("d", [])
+    assert wait_until(fn -> File.exists?(file) end), "confirming should have written #{file}"
+
+    file |> File.read!() |> Jason.decode!()
+  end
+
   defp wait_until(predicate, timeout \\ 4_000) do
     deadline = System.monotonic_time(:millisecond) + timeout
     do_wait(predicate, deadline)
@@ -894,7 +930,7 @@ defmodule Quillex.ProjectSearchSpex do
         # every time the pane opens.
         assert Quillex.RadixCache.ViewStore.get_state().search_results_view == :list
 
-        assert :search_results_view in Quillex.SettingsFile.persisted_keys(),
+        assert save_settings_as_default()["search_results_view"] == "list",
                "the view is one of the settings that can be saved"
 
         {:ok, context}
