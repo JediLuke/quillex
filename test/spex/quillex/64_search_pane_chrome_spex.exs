@@ -22,6 +22,7 @@ defmodule Quillex.SearchPaneChromeSpex do
   @moduletag timeout: 300_000
 
   alias ScenicMcp.Probes
+  alias ScenicMcp.Query
   alias ScenicWidgets.SearchPane.State
   alias Quillex.TestHelpers.AppReset
 
@@ -54,6 +55,18 @@ defmodule Quillex.SearchPaneChromeSpex do
       &(&1 =~ ~r/^(\d+ of \d+|no matches|searching…|typing…|Type to search|Search [~\/…])/)
     )
   end
+
+  # The same status line, read off the screen rather than out of the pane.
+  defp drawn_status do
+    Enum.find(
+      Query.rendered_text_list(),
+      &(&1 =~ ~r/^(\d+ of \d+|no matches|searching…|typing…|Type to search|Search [~\/…])/)
+    )
+  end
+
+  # The pane is narrow, so a long path is clipped from the FRONT — the end of
+  # it is the half that says which project this is.
+  defp root_tail(root), do: root |> Path.basename() |> String.slice(-12..-1//1)
 
   # Shapes drawn inside a rectangle — how a control made of primitives is
   # checked, since it has no text to read.
@@ -225,18 +238,20 @@ defmodule Quillex.SearchPaneChromeSpex do
         Quillex.RadixCache.ViewStore.set_file_nav_path(context.root)
         Process.sleep(400)
 
-        # Opening the pane is what points the search at the navigator's
-        # directory, so the root can only be checked afterwards.
         Probes.send_keys("f", [:ctrl, :shift])
         assert wait_until(fn -> pane_open?() end)
-
-        assert wait_until(fn ->
-                 Quillex.RadixCache.ProjectSearchStore.get_state().root == context.root
-               end),
-               "opening the pane did not point the search at this project"
+        assert wait_until(fn -> drawn_status() != nil end), "the pane drew no status line"
 
         Probes.click_element("search_pane_clear")
-        Process.sleep(300)
+
+        # Opening the pane is what points the search at the navigator's
+        # directory, so the root can only be checked afterwards. An empty pane
+        # names the directory it will search, so that is where it is read.
+        assert wait_until(fn ->
+                 status = drawn_status()
+                 is_binary(status) and String.contains?(status, root_tail(context.root))
+               end),
+               "opening the pane did not point the search at this project: #{inspect(drawn_status())}"
 
         {:ok, context}
       end
@@ -251,11 +266,7 @@ defmodule Quillex.SearchPaneChromeSpex do
                you: #{inspect(status)}
                """
 
-        # The pane is narrow, so a long path is clipped from the FRONT — the
-        # end of it is the half that says which project this is.
-        tail = context.root |> Path.basename() |> String.slice(-12..-1//1)
-
-        assert String.contains?(status, tail),
+        assert String.contains?(status, root_tail(context.root)),
                "and it should be THIS project: #{inspect(status)}"
 
         {:ok, context}
