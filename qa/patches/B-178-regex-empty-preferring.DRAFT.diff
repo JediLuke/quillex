@@ -1,0 +1,74 @@
+diff -ru a/lib/buffers/core/search.ex b/lib/buffers/core/search.ex
+--- a/lib/buffers/core/search.ex	2026-10-17 06:08:45.380100208 +0800
++++ b/lib/buffers/core/search.ex	2026-10-17 06:08:45.380308716 +0800
+@@ -199,7 +199,7 @@
+     at = byte_size(String.slice(text, 0, col - 1))
+     length = byte_size(matched)
+ 
+-    match?([{^at, ^length} | _], Regex.run(regex, text, offset: at, return: :index))
++    match?([{^at, ^length} | _], run_at(regex, text, at, length))
+   end
+ 
+   # The captures come from running the regex AT the match, in its own line,
+@@ -211,8 +211,7 @@
+     at = byte_size(String.slice(text, 0, col - 1))
+     length = byte_size(matched)
+ 
+-    [{^at, ^length} | _] =
+-      groups = Regex.run(regex, text, offset: at, return: :index, capture: :all)
++    [{^at, ^length} | _] = groups = run_at(regex, text, at, length)
+ 
+     captures =
+       Enum.map(groups, fn {start, n} ->
+@@ -222,6 +221,26 @@
+     render(template, captures, [])
+   end
+ 
++  # The run at a match's own offset, which must find that match again. After an
++  # empty match a scan retries the same offset with `notempty_atstart`, so a
++  # pattern that prefers to match nothing (`x*?`, `|x`) yields its real matches
++  # only on that retry; a plain run there finds the empty one again (QA B-178).
++  # For a non-empty match a plain run would find, ruling out an empty match at
++  # the start changes nothing.
++  defp run_at(regex, text, at, 0),
++    do: Regex.run(regex, text, offset: at, return: :index, capture: :all)
++
++  defp run_at(regex, text, at, _length) do
++    case :re.run(text, regex.re_pattern, [
++           {:offset, at},
++           :notempty_atstart,
++           {:capture, :all, :index}
++         ]) do
++      {:match, groups} -> groups
++      :nomatch -> nil
++    end
++  end
++
+   # Byte by byte is safe: `$`, `\` and the digits are ASCII, and no byte of a
+   # multibyte UTF-8 character is ever an ASCII byte.
+   defp render("", _captures, acc), do: acc |> Enum.reverse() |> IO.iodata_to_binary()
+diff -ru a/test/buffers/search_test.exs b/test/buffers/search_test.exs
+--- a/test/buffers/search_test.exs	2026-10-17 06:08:45.380172537 +0800
++++ b/test/buffers/search_test.exs	2026-10-17 06:08:45.380373756 +0800
+@@ -290,5 +290,21 @@
+                "k1 2"
+              ]
+     end
++
++    # QA B-178: a pattern that prefers to match nothing finds its real matches
++    # only on the scan's retry after the empty one at the same place.
++    test "a pattern that prefers an empty match replaces its real matches too" do
++      b = buf(["axxb"]) |> Search.set("x*?", regex: true)
++      assert Search.replace_all(b, "-").data == [Regex.replace(~r/x*?/u, "axxb", "-")]
++
++      b = buf(["axxb"]) |> Search.set("|x", regex: true)
++      assert Search.replace_all(b, "[$0]").data == [Regex.replace(~r/|x/u, "axxb", "[\\0]")]
++    end
++
++    test "found_at? holds for a match found on the retry after an empty one" do
++      assert Search.found_at?(["axxb"], {1, 2, "x"}, "x*?", regex: true)
++      assert Search.found_at?(["axxb"], {1, 2, ""}, "x*?", regex: true)
++      refute Search.found_at?(["abxb"], {1, 2, "x"}, "x*?", regex: true)
++    end
+   end
+ end

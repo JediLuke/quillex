@@ -231,9 +231,12 @@ defmodule Quillex.ClickCursorSpex do
         {:ok, context}
       end
 
-      then_ "the cursor lands on the last line", context do
-        assert {2, _col} = our_buffer_cursor(),
-               "clicking below the text should land on the last line, got #{inspect(our_buffer_cursor())}"
+      then_ "the cursor lands on the last line, at the clicked X: past its end", context do
+        # 40% across is far right of "beta", so the caret goes to its end, as
+        # a click to the right of any line does. It used to go to column 1:
+        # X was measured against the empty row below the text (QA B-048).
+        assert our_buffer_cursor() == {2, 5},
+               "clicking below the text right of \"beta\" should land at its end, got #{inspect(our_buffer_cursor())}"
 
         {:ok, context}
       end
@@ -244,8 +247,8 @@ defmodule Quillex.ClickCursorSpex do
 
         {:ok, snapshot} = Quillex.Buffer.fetch(active_buf())
 
-        assert Enum.join(snapshot.lines, "\n") =~ "!",
-               "typing after clicking empty space should reach the document, got #{inspect(snapshot.lines)}"
+        assert snapshot.lines == ["alpha", "beta!"],
+               "typing after clicking empty space should land after \"beta\", got #{inspect(snapshot.lines)}"
 
         {:ok, context}
       end

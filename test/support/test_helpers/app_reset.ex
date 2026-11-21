@@ -54,6 +54,20 @@ defmodule Quillex.TestHelpers.AppReset do
   end
 
   @doc """
+  Point the project (the file navigator's root, which project search uses)
+  back at the working directory.
+
+  A spex that searches its own temporary tree leaves the project rooted
+  there, so the next file's project search finds nothing it wrote under
+  `File.cwd!()`.
+  """
+  def reset_project_root! do
+    Quillex.RadixCache.ViewStore.set_file_nav_path(File.cwd!())
+    Process.sleep(100)
+    :ok
+  end
+
+  @doc """
   Put the display settings back to their defaults.
 
   A spex that scales the chrome up to check that a menu still fits will set it
@@ -65,11 +79,43 @@ defmodule Quillex.TestHelpers.AppReset do
   The same goes for the modifier key: a spex that switches the editor to a Mac
   keyboard and fails partway leaves every later spex pressing keys the editor
   no longer answers to, which is a spectacularly confusing way to fail.
+
+  And Action Feedback: a spex that turns it off and fails before turning it
+  back on leaves every later spex waiting for "Copied" or "Applied undo"
+  toasts that will never come.
+
+  And the find bar's Match Case and Regex, which outlive the bar: left on,
+  the next file's plain find matches a pattern.
+
+  And Word Wrap, off by default. A spex that turns it on and never off left
+  every later file wrapped: a long line that should scroll sideways wrapped
+  instead, and a drag past the view's left edge had nothing to scroll.
+
+  And the current line and column highlights, off by default: 40_view_guides
+  turns both on from the View menu and leaves them on.
+
+  And the sidebar's width, 250 by default: 31 and 60 drag it, and opening
+  the project search pane widens it to at least 360, the pane's minimum. A
+  file that measures rows against the sidebar (27's sideways wheel needs a
+  row wider than it) then ran against whatever width the last file left.
   """
   def reset_display! do
     Quillex.RadixCache.ViewStore.set_chrome_zoom(100)
     Quillex.RadixCache.ViewStore.set_text_size(24)
     Quillex.RadixCache.ViewStore.set_primary_modifier(:ctrl)
+    Quillex.RadixCache.ViewStore.reset_search_opts()
+
+    # Only a toggle exists, so read first: toggling blind would turn it off.
+    unless Quillex.RadixCache.ViewStore.get_state().show_action_feedback,
+      do: Quillex.RadixCache.ViewStore.toggle_action_feedback()
+
+    if Quillex.RadixCache.ViewStore.get_state().word_wrap,
+      do: Quillex.RadixCache.ViewStore.toggle_word_wrap()
+
+    Quillex.RadixCache.ViewStore.set_current_line_highlight(false)
+    Quillex.RadixCache.ViewStore.set_current_column_highlight(false)
+    Quillex.RadixCache.ViewStore.set_file_nav_width(250)
+
     :ok
   end
 

@@ -123,6 +123,66 @@ defmodule Quillex.Buffer.UtilsTest do
       b = buf(["foo bar"], 1, 5)
       assert {1, 1} == Utils.prev_word_coords(b)
     end
+
+    # The caret at the END of a line sits one column past the last
+    # character. Clamping it onto the last character skipped a one-character
+    # last word: Ctrl+Backspace at the end of `a b` took the whole line, and
+    # Ctrl+Left at the end of `if x {` landed before `x` (QA B-062).
+    test "from the end of the line, a one-character last word is the word" do
+      assert {1, 3} == Utils.prev_word_coords(buf(["a b"], 1, 4))
+      assert {1, 6} == Utils.prev_word_coords(buf(["if x {"], 1, 7))
+    end
+
+    test "from the end of the line, a longer last word goes to its start" do
+      assert {1, 5} == Utils.prev_word_coords(buf(["foo bar"], 1, 8))
+    end
+
+    test "a caret past the end of the line counts from the end" do
+      assert {1, 3} == Utils.prev_word_coords(buf(["a b"], 1, 9))
+    end
+  end
+
+  # ─── tabs are whitespace ──────────────────────────────────────────────────
+
+  # Only " " used to break words: Ctrl+Left at the end of `foo<TAB>bar` went
+  # to col 1, and Ctrl+Backspace there emptied the line (QA B-066).
+  describe "a tab separates words like a space" do
+    test "prev word from the end of foo<TAB>bar is bar" do
+      assert {1, 5} == Utils.prev_word_coords(buf(["foo\tbar"], 1, 8))
+    end
+
+    test "prev word stops after a tab indent" do
+      assert {1, 3} == Utils.prev_word_coords(buf(["\t\tfoo"], 1, 6))
+    end
+
+    test "next word from foo<TAB>bar's start is bar" do
+      assert {1, 5} == Utils.next_word_coords(buf(["foo\tbar"], 1, 1))
+    end
+
+    test "next word skips a mixed run of tabs and spaces" do
+      assert {1, 7} == Utils.next_word_coords(buf(["foo \t bar"], 1, 1))
+    end
+  end
+
+  # ─── line breaks ──────────────────────────────────────────────────────────
+
+  describe "word moves cross a line break (QA B-175)" do
+    test "prev word from column 1 goes to the end of the line above" do
+      assert {1, 4} == Utils.prev_word_coords(buf(["foo", "bar"], 2, 1))
+    end
+
+    test "prev word from column 1 under an empty line goes to that line" do
+      assert {1, 1} == Utils.prev_word_coords(buf(["", "bar"], 2, 1))
+    end
+
+    test "next word from a line's end goes to the start of the line below" do
+      assert {2, 1} == Utils.next_word_coords(buf(["foo", "bar"], 1, 4))
+    end
+
+    test "the buffer's first and last positions still stay put" do
+      assert {1, 1} == Utils.prev_word_coords(buf(["foo", "bar"], 1, 1))
+      assert {2, 4} == Utils.next_word_coords(buf(["foo", "bar"], 2, 4))
+    end
   end
 
   # ─── round-trip symmetry ──────────────────────────────────────────────────

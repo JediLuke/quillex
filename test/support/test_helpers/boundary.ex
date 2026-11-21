@@ -31,6 +31,7 @@ defmodule Quillex.TestHelpers do
       Perf,
       Invariants,
       SemanticProbe,
-      Oracle
+      Oracle,
+      RealKeys
     ]
 end

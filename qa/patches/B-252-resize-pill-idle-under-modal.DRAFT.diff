@@ -1,0 +1,56 @@
+--- a/lib/gui/scenes/root/qlx_root_scene_renderizer.ex	2026-10-17 20:26:59.136567665 +0800
++++ b/lib/gui/scenes/root/qlx_root_scene_renderizer.ex	2026-10-17 20:26:59.136900743 +0800
+@@ -209,7 +209,7 @@
+       |> then(fn graph ->
+         if raise_top_bar?,
+           do: maybe_create_file_nav_resize_handle(graph, state, file_nav_frame),
+-          else: graph
++          else: idle_file_nav_resize_handle(graph, state)
+       end)
+       |> render_top_bar(scene, old_state, state, top_bar_frame)
+     else
+@@ -845,7 +845,7 @@
+   # land above the modal's backdrop and take drags under it (QA B-127).
+   defp maybe_update_file_nav_resize_handle(graph, state, frame) do
+     if modal_open?(state) do
+-      graph
++      idle_file_nav_resize_handle(graph, state)
+     else
+       graph
+       |> Scenic.Graph.delete(:file_nav_resize_handle_group)
+@@ -853,6 +853,35 @@
+     end
+   end
+ 
++  # A modal leaves the pill where it is in the graph (above), so one lit by
++  # a pointer resting on it when a modal opened from the keyboard stayed lit
++  # under the backdrop (QA B-252). It is recoloured idle in place; the state
++  # keeps the hover, so the pill lights again when the modal closes.
++  defp idle_file_nav_resize_handle(graph, state) do
++    {fill, stroke, arrow} = Quillex.GUI.Palette.handle_colors(palette(state), :idle)
++
++    graph =
++      Scenic.Graph.modify(graph, :file_nav_resize_bubble, fn primitive ->
++        primitive
++        |> Scenic.Primitive.put_style(:fill, fill)
++        |> Scenic.Primitive.put_style(:stroke, {1, stroke})
++      end)
++
++    Enum.reduce(
++      [
++        :file_nav_resize_arrow_shaft,
++        :file_nav_resize_arrow_left_up,
++        :file_nav_resize_arrow_left_down,
++        :file_nav_resize_arrow_right_up,
++        :file_nav_resize_arrow_right_down
++      ],
++      graph,
++      fn id, graph ->
++        Scenic.Graph.modify(graph, id, &Scenic.Primitive.put_style(&1, :stroke, {2, arrow}))
++      end
++    )
++  end
++
+   # Create status bar (transient notification strip at bottom of content area)
+   defp maybe_create_status_bar(graph, _state, nil), do: graph
+ 

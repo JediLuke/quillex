@@ -59,7 +59,7 @@ defmodule Quillex.TestHelpers.Integration do
     Process.sleep(400)
     # If the buffer was dirty, a dialog appeared — discard changes and close.
     if ScenicMcp.Query.text_visible?("Unsaved Changes") do
-      Probes.send_keys("d", [])
+      Probes.click_element("unsaved_prompt_btn_discard")
       Process.sleep(400)
     end
   end
@@ -82,6 +82,11 @@ defmodule Quillex.TestHelpers.Integration do
     Process.sleep(200)
     Probes.click_element("icon_menu_view_word_wrap")
     Process.sleep(300)
+    # The View menu stays open after a tick box and holds the keyboard. Left
+    # open, the next call's View click CLOSED it and its item click landed in
+    # the document, moving the caret (QA B-290). Close it, as a person would.
+    Probes.send_keys("escape", [])
+    Process.sleep(200)
   end
 
   def trigger_action(:new_buffer) do

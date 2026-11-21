@@ -1,0 +1,79 @@
+diff -ru a/lib/utils/search/project.ex b/lib/utils/search/project.ex
+--- a/lib/utils/search/project.ex	2026-10-18 02:10:37.589599569 +0800
++++ b/lib/utils/search/project.ex	2026-10-18 02:10:37.592798869 +0800
+@@ -123,9 +123,10 @@
+   defp overlay_dirty_buffers(matches, root, query, opts) do
+     excludes = Keyword.get(opts, :excludes, [])
+     globs = opts |> Keyword.get(:exclude_globs, []) |> Quillex.Search.Glob.compile_list()
++    unignore = opts |> Keyword.get(:unignore_globs, []) |> Quillex.Search.Glob.compile_list()
+     canonical_root = Quillex.Buffer.PathIdentity.canonical(root)
+ 
+-    dirty = dirty_buffers_under(canonical_root, excludes, globs)
++    dirty = dirty_buffers_under(canonical_root, excludes, globs, unignore)
+ 
+     if dirty == [] do
+       matches
+@@ -143,12 +144,15 @@
+     end
+   end
+ 
+-  defp dirty_buffers_under(canonical_root, excludes, globs) do
++  # The same exclusion the disk walk applied, negations included: without
++  # them a `!keep.log` file was searched from disk while it had unsaved edits
++  # (QA B-269).
++  defp dirty_buffers_under(canonical_root, excludes, globs, unignore) do
+     Quillex.Buffer.list()
+     |> Enum.filter(fn ref ->
+       ref.dirty? and is_binary(ref.path) and
+         String.starts_with?(ref.path, canonical_root <> "/") and
+-        not Backend.excluded?(ref.path, canonical_root, excludes, globs)
++        not Backend.excluded?(ref.path, canonical_root, excludes, globs, unignore)
+     end)
+   end
+ 
+@@ -170,8 +174,9 @@
+   def refresh_dirty(files, root, query, opts) do
+     excludes = Keyword.get(opts, :excludes, [])
+     globs = opts |> Keyword.get(:exclude_globs, []) |> Quillex.Search.Glob.compile_list()
++    unignore = opts |> Keyword.get(:unignore_globs, []) |> Quillex.Search.Glob.compile_list()
+     canonical_root = Quillex.Buffer.PathIdentity.canonical(root)
+-    dirty = dirty_buffers_under(canonical_root, excludes, globs)
++    dirty = dirty_buffers_under(canonical_root, excludes, globs, unignore)
+ 
+     if dirty == [] do
+       files
+diff -ru a/test/search/project_search_test.exs b/test/search/project_search_test.exs
+--- a/test/search/project_search_test.exs	2026-10-18 02:10:37.589730239 +0800
++++ b/test/search/project_search_test.exs	2026-10-18 02:10:37.592891829 +0800
+@@ -694,6 +694,31 @@
+     assert snapshot.lines == ["Xand yet the"]
+   end
+ 
++  # QA B-269: the unsaved-buffer pass dropped the ignore file's negations, so
++  # a rescued file (`*.log` + `!keep.log`) was searched from DISK while it had
++  # unsaved edits, by a fresh search and by the live refresh alike.
++  test "an unsaved negation-rescued file is searched as the editor holds it", %{root: root} do
++    keep = Path.join(root, "keep.log")
++    File.write!(keep, "disk only\n")
++    {:ok, %{buffer_ref: ref}} = Quillex.API.FileAPI.open(keep)
++
++    on_exit(fn ->
++      Quillex.Buffer.close(ref, :discard)
++      wait_for_closed(ref)
++    end)
++
++    {:ok, _} = Quillex.Buffer.dispatch(ref, [{:insert, "the unsaved ", :at_cursor}])
++    opts = [exclude_globs: ["*.log"], unignore_globs: ["keep.log"]]
++
++    {:ok, files} = Project.search(root, "the", opts)
++
++    assert {^keep, [%Match{text: "the unsaved disk only"}]} = List.keyfind(files, keep, 0),
++           "keep.log's unsaved text is not in the results: #{inspect(Enum.map(files, &elem(&1, 0)))}"
++
++    refreshed = Project.refresh_dirty(files, root, "unsaved", opts)
++    assert {^keep, [%Match{matched: "unsaved"}]} = List.keyfind(refreshed, keep, 0)
++  end
++
+   # Scenic.PubSub.publish is a send; the retained ETS value lands a moment
+   # after the store's reply. Poll for the snapshot we expect.
+   defp eventually(predicate, attempts \\ 100) do

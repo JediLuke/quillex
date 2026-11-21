@@ -1,0 +1,101 @@
+# B-163 DRAFT (shift 20261017-025501, written while the full spex run held the app; NOT applied,
+# NOT compiled). Hunks are described by function, not line numbers: apply by targeted edits.
+# Spex first: a scenario in 140_find_bar_zoom_keeps_caret_in_view_spex.exs (zooms by
+# `RealKeys.chord(:key_equal, [:ctrl])`), BUGS.md B-163's repro through RealKeys:
+# Ctrl+H, type abc, Tab, type XYZ, Home, Right, type S, Ctrl+=, type Q → replacement "XSQYZ".
+
+--- a/../scenic-widget-contrib/lib/components/search_bar/search_bar.ex
++++ b/../scenic-widget-contrib/lib/components/search_bar/search_bar.ex
+@@ (after the last handle_put clause)
++  # The parent re-creates the bar on a chrome zoom and over a re-created
++  # pane. Asked first, the bar says where each field's caret and selection
++  # are, so the new bar can put them back instead of jumping to the end of
++  # the text (QA B-163). A field that is not on screen (no replace row)
++  # has nothing to say.
++  @impl Scenic.Scene
++  def handle_fetch(_from, scene) do
++    {:reply, {:ok, %{carets: field_carets(scene)}}, scene}
++  end
++
++  defp field_carets(scene) do
++    Map.new([:search, :replace], fn field ->
++      case Scenic.Scene.fetch_child(scene, Renderer.field_id(field)) do
++        {:ok, [%ScenicWidgets.TextField.State{cursor: cursor, selection: selection}]} ->
++          {field, {cursor, selection}}
++
++        {:ok, []} ->
++          {field, nil}
++      end
++    end)
++  end
+@@ init/3, the State.new map
+         focused_field: data[:focused_field],
+-        query_selected: Map.get(data, :query_selected, true)
++        query_selected: Map.get(data, :query_selected, true),
++        carets: Map.get(data, :carets, %{})
+       })
+
+--- a/../scenic-widget-contrib/lib/components/search_bar/state.ex
++++ b/../scenic-widget-contrib/lib/components/search_bar/state.ex
+@@ defstruct, after query_selected
++    # Where each field's caret and selection were in the bar this one
++    # replaces: %{search: {cursor, selection}, replace: …}. Empty for a bar
++    # opened fresh.
++    carets: %{},
+@@ new/1
++      carets: Access.get(opts, :carets, %{}),
+
+--- a/../scenic-widget-contrib/lib/components/search_bar/renderer.ex
++++ b/../scenic-widget-contrib/lib/components/search_bar/renderer.ex
+@@ field_data/3
+-      initial_cursor: {1, String.length(text) + 1},
+-      initial_selection:
+-        if(field == :search and text != "" and state.query_selected, do: :all, else: nil),
++      initial_cursor: initial_cursor(state.carets[field], text),
++      initial_selection: initial_selection(state.carets[field], field, text, state),
+@@ new helpers
++  # A caret carried over from the bar this one replaces, clamped: the root's
++  # copy of the text can lag a keystroke the old field already took.
++  defp initial_cursor({{1, col}, _sel}, text), do: {1, min(col, String.length(text) + 1)}
++  defp initial_cursor(nil, text), do: {1, String.length(text) + 1}
++
++  defp initial_selection({_cursor, {{1, a}, {1, h}} = sel}, _field, text, _state) do
++    if max(a, h) <= String.length(text) + 1, do: sel, else: nil
++  end
++
++  defp initial_selection({_cursor, nil}, _field, _text, _state), do: nil
++  defp initial_selection(nil, field, text, state),
++    do: if(field == :search and text != "" and state.query_selected, do: :all, else: nil)
+
+--- a/lib/gui/scenes/root/qlx_root_scene_renderizer.ex
++++ b/lib/gui/scenes/root/qlx_root_scene_renderizer.ex
+@@ the z-order branch: read the carets BEFORE Graph.delete(graph, :search_bar)
++      # The bar about to be re-created says where its carets are, so a zoom
++      # step moves nothing but sizes (QA B-163). Not the hot path: a zoom or
++      # a pane geometry change, never a keystroke.
++      search_bar_carets =
++        if recreate_search_bar? and search_bar_open?(old_state),
++          do: fetch_search_bar_carets(scene),
++          else: %{}
+@@ the maybe_create_search_bar call
+             maybe_create_search_bar(graph, state, search_bar_frame,
+-              query_selected: not search_bar_open?(old_state)
++              query_selected: not search_bar_open?(old_state),
++              carets: search_bar_carets
+             ),
+@@ maybe_create_search_bar/4's search_bar_data
+       query_selected: Keyword.get(opts, :query_selected, true),
++      carets: Keyword.get(opts, :carets, %{}),
+@@ new helper
++  # Two rebuilds in one breath (a zoom key held down) can leave the outgoing
++  # bar in scene.children while it is already stopping: a call to it exits.
++  # Losing the carets then (caret at the end, today's behaviour) beats taking
++  # the root scene down over them. Same guard as get_first_visible_line/1.
++  defp fetch_search_bar_carets(scene) do
++    case Scenic.Scene.fetch_child(scene, :search_bar) do
++      {:ok, [%{carets: carets}]} -> carets
++      {:ok, _none_or_several} -> %{}
++    end
++  catch
++    :exit, _stopping -> %{}
++  end

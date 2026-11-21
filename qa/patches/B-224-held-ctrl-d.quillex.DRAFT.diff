@@ -1,0 +1,13 @@
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ -437,8 +437,8 @@
+   # Deletes the entire line under the cursor and moves the cursor to column 1
+   # on the same line number (or the new last line if the bottom line was deleted).
+   # When only one line remains the buffer is cleared to a single empty line.
+-  # Supports undo via Ctrl+Z.
+-  defp route_input({:key, {:key_d, 1, [:ctrl]}}, _context, scene) do
++  # Supports undo via Ctrl+Z. A held Ctrl+D keeps deleting lines (QA B-224).
++  defp route_input({:key, {:key_d, action, [:ctrl]}}, _context, scene) when action in [1, 2] do
+     dispatch_to_active_buffer(scene, :delete_line)
+   end
+ 

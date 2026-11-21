@@ -9,12 +9,46 @@ defmodule Quillex.ScrollingIntegrationSpex do
 
   alias ScenicMcp.Probes
   alias Quillex.TestHelpers.SemanticHelpers
+  alias Quillex.TestHelpers.SemanticProbe
   import Quillex.TestHelpers.Integration
 
   setup_all do
     fresh_editor!()
     assert File.exists?(spinoza_path()), "fixture missing: #{spinoza_path()}"
     :ok
+  end
+
+  # These scenarios used to assert nothing ("if no crash occurred, scrolling
+  # works"; QA B-282). What a person sees is whether the view followed the
+  # caret: the caret as DRAWN must sit inside the text area on screen.
+  defp caret_in_view? do
+    %{y: fy, height: fh} = SemanticHelpers.get_buffer_frame()
+    %{entry: %{screen_bounds: %{top: top, height: h}}} = SemanticProbe.dump(:cursor)
+    top >= fy and top + h <= fy + fh
+  end
+
+  defp wait_until(fun, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    cond do
+      fun.() ->
+        true
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        false
+
+      true ->
+        Process.sleep(50)
+        wait_until(fun, deadline)
+    end
+  end
+
+  defp line_count_with(line) do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+    Enum.count(snapshot.lines, &(&1 == line))
+  end
+
+  defp cursor do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+    snapshot.cursor
   end
 
   # SPEX 10: SCROLLING
@@ -29,13 +63,18 @@ defmodule Quillex.ScrollingIntegrationSpex do
         Process.sleep(500)
         switch_to_buffer("spinozas_ethics_p1.txt")
         Process.sleep(300)
+        Probes.send_keys("home", [:ctrl])
+
+        assert wait_until(fn -> SemanticHelpers.get_scroll_offset() == {0, 0} end),
+               "Ctrl+Home should show the top"
+
         {:ok, context}
       end
 
       when_ "we scroll down using arrow keys", context do
-        # Use Page Down or arrow keys to scroll
-        # Arrow down moves cursor, which causes viewport to follow
-        Enum.each(1..30, fn _ ->
+        # Arrow down moves the caret and the view follows it. 30 presses
+        # never left the first screen (about 45 rows at 1200 px), so 80.
+        Enum.each(1..80, fn _ ->
           Probes.send_keys("down", [])
           Process.sleep(30)
         end)
@@ -45,9 +84,13 @@ defmodule Quillex.ScrollingIntegrationSpex do
       end
 
       then_ "viewport should have scrolled", context do
-        # If no crash occurred, scrolling works
-        # The scroll state is internal to TextField
-        assert true, "Scrolling completed without error"
+        assert wait_until(fn -> match?({81, _}, cursor()) end),
+               "80 Downs from line 1 (wrap off) should reach line 81, the caret is at #{inspect(cursor())}"
+
+        assert wait_until(fn -> elem(SemanticHelpers.get_scroll_offset(), 1) > 0 end),
+               "the view did not scroll: offset #{inspect(SemanticHelpers.get_scroll_offset())}"
+
+        assert caret_in_view?(), "the caret on line 81 is drawn outside the text area"
         {:ok, context}
       end
     end
@@ -82,14 +125,8 @@ defmodule Quillex.ScrollingIntegrationSpex do
         Process.sleep(200)
         Probes.send_keys("w", [:ctrl, :shift])
         Process.sleep(200)
-        # Now it's back to initial state - toggle once more if needed
-        # Just use trigger_action directly for known state
-        # Toggle to known state
-        trigger_action(:toggle_word_wrap)
-        Process.sleep(200)
-        # Toggle back - now OFF for sure if we toggle an even number
-        trigger_action(:toggle_word_wrap)
-        Process.sleep(200)
+        # (Two trigger_action toggles here cancelled out; dropped. Wrap is
+        # OFF: every scenario that turns it on turns it off again.)
 
         {:ok, context}
       end
@@ -121,8 +158,8 @@ defmodule Quillex.ScrollingIntegrationSpex do
 
         Process.sleep(300)
 
-        # If no crash and we can still interact, scroll limits were properly updated
-        assert true, "Word wrap scroll limits properly recalculated"
+        assert wait_until(&caret_in_view?/0),
+               "with wrap on, the caret at the end is drawn outside the text area"
 
         # Toggle word wrap back OFF for cleanup
         trigger_action(:toggle_word_wrap)
@@ -139,12 +176,14 @@ defmodule Quillex.ScrollingIntegrationSpex do
         # Create content with multiple very long lines
         # ~250 chars per line
         long_line = String.duplicate("word ", 50)
-        Probes.send_text(long_line)
-        Probes.send_keys("enter", [])
-        Probes.send_text(long_line)
-        Probes.send_keys("enter", [])
-        Probes.send_text(long_line)
-        Process.sleep(300)
+
+        # Each line lands before the next Enter: sent back to back, they
+        # did not always give three lines (QA B-282).
+        for n <- 1..3 do
+          if n > 1, do: Probes.send_keys("enter", [])
+          Probes.send_text(long_line)
+          assert wait_until(fn -> line_count_with(long_line) == n end), "line #{n} never landed"
+        end
 
         # Ensure word wrap is in known state (toggle twice to get back to original)
         trigger_action(:toggle_word_wrap)
@@ -175,6 +214,13 @@ defmodule Quillex.ScrollingIntegrationSpex do
           Process.sleep(30)
         end)
 
+        assert {3, _} = cursor()
+
+        assert wait_until(&caret_in_view?/0),
+               "the caret on the last wrapped row is drawn outside the text area"
+
+        # Wrap back OFF: spex order is random, and scenario 1 counts lines.
+        trigger_action(:toggle_word_wrap)
         {:ok, context}
       end
     end

@@ -1,0 +1,41 @@
+# DRAFT (shift 20261017-025501, code read; NOT applied, NOT compiled, NOT reproduced yet).
+# Lead: two open files with one basename (fixture twins/left|right/same_name.txt) get two
+# identical tabs ("same_name.txt"); nothing on screen tells them apart. Reproduce first, then
+# ask (product behaviour). VS Code / Sublime add the parent folder to duplicate names only.
+# Unit test: derive_tabs/1 is public (@doc false) for exactly this.
+
+--- a/lib/gui/scenes/root/qlx_root_scene_renderizer.ex
++++ b/lib/gui/scenes/root/qlx_root_scene_renderizer.ex
+@@ derive_tabs/1
+   def derive_tabs(state) do
++    shared = shared_names(state.buffers)
++
+     tabs =
+       Enum.map(state.buffers, fn buf ->
+-        label = tab_label(buf)
++        label = tab_label(buf, MapSet.member?(shared, buf.name))
+@@ tab_label/1 → tab_label/2
+-  defp tab_label(buf) do
++  defp tab_label(buf, shared_name?) do
+     if(buf.external_change, do: "! ", else: "") <>
+-      buf.name <>
++      buf.name <>
++      if(shared_name? and is_binary(buf.path),
++        do: " — " <> (buf.path |> Path.dirname() |> Path.basename()),
++        else: ""
++      ) <>
+       if(buf.dirty?, do: " *", else: "")
+   end
++
++  # Names two or more open FILES share. Only those tabs carry their folder:
++  # the folder on every tab costs width when many are open, and width is
++  # what the TabBar truncates first.
++  defp shared_names(buffers) do
++    buffers
++    |> Enum.filter(&is_binary(&1.path))
++    |> Enum.frequencies_by(& &1.name)
++    |> Enum.filter(fn {_name, n} -> n > 1 end)
++    |> MapSet.new(fn {name, _n} -> name end)
++  end
+# Also: the quit prompt's list (`qlx_root_scene.ex` ~:1554 `"• #{name}"`) has the same
+# ambiguity; give it the same suffix (or the path relative to the project root).

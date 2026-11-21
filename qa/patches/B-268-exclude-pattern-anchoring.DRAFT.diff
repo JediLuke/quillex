@@ -1,0 +1,230 @@
+diff -ru a/lib/utils/search/excludes.ex b/lib/utils/search/excludes.ex
+--- a/lib/utils/search/excludes.ex	2026-10-18 02:08:24.994693277 +0800
++++ b/lib/utils/search/excludes.ex	2026-10-18 02:08:40.032660439 +0800
+@@ -99,10 +99,9 @@
+ 
+   # A bare directory name has to catch the directory AND its contents: the
+   # walk prunes on the directory, but a match reported inside one has to be
+-  # rejected too.
++  # rejected too, at whatever depth the directory was (QA B-268).
+   defp expand(pattern) do
+-    pattern = String.trim_trailing(pattern, "/")
+-    [pattern, pattern <> "/**"]
++    pattern |> String.trim_trailing("/") |> Glob.and_contents()
+   end
+ 
+   defp seed(file) do
+diff -ru a/lib/utils/search/glob.ex b/lib/utils/search/glob.ex
+--- a/lib/utils/search/glob.ex	2026-10-18 02:08:24.994592367 +0800
++++ b/lib/utils/search/glob.ex	2026-10-18 02:08:40.032547909 +0800
+@@ -16,6 +16,7 @@
+ 
+   A pattern with no separator matches at any depth (`*.lock` hides
+   `deps/foo/mix.lock`), which is the gitignore rule and the one people expect.
++  A leading `/` is gitignore's anchor: `/build` is the root's `build` only.
+   A malformed pattern is a boundary — the user is typing it — so `compile/1`
+   returns `{:error, message}` rather than raising.
+   """
+@@ -35,8 +36,8 @@
+   """
+   def compile(pattern) when is_binary(pattern) do
+     source =
+-      if String.contains?(pattern, "/"),
+-        do: "^" <> translate(pattern) <> "$",
++      if anchored?(pattern),
++        do: "^" <> translate(String.trim_leading(pattern, "/")) <> "$",
+         else: "^(?:.*/)?" <> translate(pattern) <> "$"
+ 
+     case Regex.compile(source) do
+@@ -59,6 +60,20 @@
+     end)
+   end
+ 
++  @doc """
++  A pattern and everything under whatever it matches, as two patterns.
++
++  The walk prunes a matching directory, but a path checked on its own (a file
++  open in a tab) has to be caught by its contents pattern, and that pattern
++  must float exactly as the original does: `build` is any `build` folder, so
++  its contents are `**/build/**`, not the root-anchored `build/**` (QA B-268).
++  """
++  def and_contents(pattern) when is_binary(pattern) do
++    if anchored?(pattern),
++      do: [pattern, pattern <> "/**"],
++      else: [pattern, "**/" <> pattern <> "/**"]
++  end
++
+   @doc "Split and compile a whole exclude field in one step."
+   def compile_all(field) when is_binary(field), do: field |> split() |> compile_list()
+ 
+@@ -68,6 +83,11 @@
+   def any_match?(relative_path, regexes),
+     do: Enum.any?(regexes, &Regex.match?(&1, relative_path))
+ 
++  # gitignore: a separator at the start or in the middle anchors the pattern
++  # to the root; one at the end only says "a directory" and is trimmed by the
++  # callers before it gets here.
++  defp anchored?(pattern), do: String.contains?(pattern, "/")
++
+   # `**` has to be consumed before `*`, so the walk is over graphemes rather
+   # than a chain of String.replace/3 calls that would each see the previous
+   # one's output.
+diff -ru a/lib/utils/search/ignore_file.ex b/lib/utils/search/ignore_file.ex
+--- a/lib/utils/search/ignore_file.ex	2026-10-18 02:08:24.994653957 +0800
++++ b/lib/utils/search/ignore_file.ex	2026-10-18 02:09:00.827833211 +0800
+@@ -82,20 +82,14 @@
+     end
+   end
+ 
+-  # A directory rule has to catch the directory itself and everything in it,
+-  # and a leading slash is gitignore's way of anchoring to the root — which is
+-  # what Glob already does for any pattern containing a separator, so the
+-  # slash is simply removed.
+-  defp expand(""), do: []
+-
++  # A directory rule has to catch the directory itself and everything in it.
++  # A leading slash is gitignore's anchor and Glob reads it as one, so it is
++  # kept: stripping it turned `/build` into `build`, every `build` folder at
++  # any depth (QA B-268).
+   defp expand(pattern) do
+-    pattern = String.trim_leading(pattern, "/")
+-
+-    if String.ends_with?(pattern, "/") do
+-      base = String.trim_trailing(pattern, "/")
+-      [base, base <> "/**"]
+-    else
+-      [pattern, pattern <> "/**"]
++    case String.trim_trailing(pattern, "/") do
++      "" -> []
++      base -> Glob.and_contents(base)
+     end
+   end
+ end
+diff -ru a/test/search/excludes_test.exs b/test/search/excludes_test.exs
+--- a/test/search/excludes_test.exs	2026-10-18 02:08:24.994754876 +0800
++++ b/test/search/excludes_test.exs	2026-10-18 02:09:34.889411550 +0800
+@@ -36,7 +36,7 @@
+       # The walk prunes on the directory itself, but a path reported from
+       # inside one has to be rejected too.
+       assert "deps" in patterns
+-      assert "deps/**" in patterns
++      assert "**/deps/**" in patterns
+     end
+ 
+     test "what the person writes is what the search uses" do
+@@ -51,7 +51,31 @@
+     end
+ 
+     test "comments and blank lines are not patterns" do
+-      assert Excludes.parse("# a comment\n\n  \nreal\n") == ["real", "real/**"]
++      assert Excludes.parse("# a comment\n\n  \nreal\n") == ["real", "**/real/**"]
++    end
++
++    # QA B-268: the file says its syntax is .gitignore's, where a leading
++    # slash anchors. It compiled to `^/target$`, which no relative path is.
++    test "a leading slash anchors to the project root" do
++      File.mkdir_p!(Path.dirname(Excludes.path()))
++      File.write!(Excludes.path(), "/target\n")
++      globs = Excludes.compiled()
++
++      assert Quillex.Search.Glob.any_match?("target", globs)
++      assert Quillex.Search.Glob.any_match?("target/debug/x.rs", globs)
++      refute Quillex.Search.Glob.any_match?("crates/a/target/x.rs", globs)
++    end
++
++    # QA B-268: a file open in a tab is checked by its own path, never via its
++    # directory, so the contents pattern has to float as the name does.
++    test "a bare name hides a nested folder's files, not only the root's" do
++      File.mkdir_p!(Path.dirname(Excludes.path()))
++      File.write!(Excludes.path(), "target\n")
++      globs = Excludes.compiled()
++
++      assert Quillex.Search.Glob.any_match?("crates/a/target/x.rs", globs)
++      assert Quillex.Search.Glob.any_match?("target/x.rs", globs)
++      refute Quillex.Search.Glob.any_match?("crates/a/targets.rs", globs)
+     end
+   end
+ 
+@@ -70,13 +94,13 @@
+ 
+       assert "*.log" in ignore
+       assert "build" in ignore
+-      assert "build/**" in ignore
++      assert "**/build/**" in ignore
+     end
+ 
+     test "comments and blanks are dropped", %{root: root} do
+       File.write!(Path.join(root, ".gitignore"), "# generated\n\n*.beam\n")
+ 
+-      assert IgnoreFile.rules(root).ignore == ["*.beam", "*.beam/**"]
++      assert IgnoreFile.rules(root).ignore == ["*.beam", "**/*.beam/**"]
+     end
+ 
+     test "a negation un-ignores", %{root: root} do
+@@ -88,12 +112,39 @@
+       assert "keep.log" in unignore
+     end
+ 
++    # QA B-268: this used to assert `"build" in rules`, the pattern that
++    # matches at ANY depth, so it passed while `/build` hid `src/build/` too.
+     test "a leading slash anchors to the root rather than matching at depth", %{root: root} do
+       File.write!(Path.join(root, ".gitignore"), "/build\n")
++      {ignore, _unignore} = IgnoreFile.compiled(root)
+ 
+-      # Glob anchors any pattern containing a separator, so the slash is
+-      # removed rather than translated.
+-      assert "build" in IgnoreFile.rules(root).ignore
++      assert Quillex.Search.Glob.any_match?("build", ignore)
++      assert Quillex.Search.Glob.any_match?("build/out.txt", ignore)
++      refute Quillex.Search.Glob.any_match?("src/build", ignore)
++      refute Quillex.Search.Glob.any_match?("src/build/out.txt", ignore)
++    end
++
++    test "a directory rule hides a nested folder's files checked one by one", %{root: root} do
++      File.write!(Path.join(root, ".gitignore"), "build/\n")
++      {ignore, unignore} = IgnoreFile.compiled(root)
++
++      # The walk prunes `src/build` itself; an open tab is checked by its
++      # file path alone (QA B-268).
++      assert Quillex.Search.Backend.excluded?(
++               Path.join(root, "src/build/out.txt"),
++               root,
++               [],
++               ignore,
++               unignore
++             )
++
++      refute Quillex.Search.Backend.excluded?(
++               Path.join(root, "src/builder.ex"),
++               root,
++               [],
++               ignore,
++               unignore
++             )
+     end
+ 
+     test "no ignore file is not an error", %{root: root} do
+diff -ru a/test/search/glob_test.exs b/test/search/glob_test.exs
+--- a/test/search/glob_test.exs	2026-10-18 02:08:24.994788126 +0800
++++ b/test/search/glob_test.exs	2026-10-18 02:09:27.345140187 +0800
+@@ -16,6 +16,20 @@
+     refute excluded?("lib/test/thing.ex", "test/**")
+   end
+ 
++  # QA B-268: gitignore's anchor. `/build` compiled to `^/build$`, which no
++  # root-relative path ever is.
++  test "a leading slash anchors a one-segment pattern to the root" do
++    assert excluded?("build", "/build")
++    assert excluded?("build/x.txt", "/build/**")
++    refute excluded?("src/build", "/build")
++  end
++
++  test "and_contents floats the contents pattern exactly as the name floats" do
++    assert Glob.and_contents("build") == ["build", "**/build/**"]
++    assert Glob.and_contents("/build") == ["/build", "/build/**"]
++    assert Glob.and_contents("lib/gen") == ["lib/gen", "lib/gen/**"]
++  end
++
+   test "** spans separators, * does not" do
+     assert excluded?("a/b/c/vendor/x.js", "**/vendor/**")
+     assert excluded?("vendor/x.js", "**/vendor/**")

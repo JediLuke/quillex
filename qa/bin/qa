@@ -1,0 +1,578 @@
+#!/usr/bin/env bash
+# qa — drive a Quillex *test* instance inside a sandbox, on a private display.
+#
+# Everything that runs Quillex code (the QA app, the spex, the unit tests)
+# runs under bwrap, where /home/jedi is an empty, read-only tmpfs. The user's
+# files, ~/.config/quillex and every other checkout do not exist in there.
+# Writable: /tmp/quillex_qa (the fixture tree, the QA home and config), this
+# worktree's _build, tmp/ (ExUnit's @tag :tmp_dir) and qa/.runtime, and a
+# private /tmp. Nothing else.
+#
+#   lifecycle   up | down | restart | status | time | fresh
+#   input       type TEXT | key CHORD... | click X Y [right|middle] [MODS]
+#               dclick X Y | tclick X Y | move X Y | drag X1 Y1 X2 Y2 [STEPS] [MODS]
+#               scroll DX DY X Y
+#   observe     shot [LABEL] | buffers | buf [FROM [COUNT]] | view | text
+#               clickables | errors [--all] | log [N] | isolation
+#   files       files | disk PATH            (the fixture tree, read from the host)
+#   state       reset | hostile | bigfile LINES | resize W H
+#   clipboard   clip-set TEXT | clip-get     (the QA display's, never the user's)
+#   escape      eval 'ELIXIR'                (QaDriver is loaded; runs in the sandbox)
+#   verify      format [FILES] | compile | test [ARGS] | spex [FILES]
+#   changes     checkpoint LABEL | changes [REF]
+#
+# Coordinates are window pixels, the same space as `qa shot` images.
+# Chords: esc enter tab shift+tab ctrl+v ctrl+shift+z home ctrl+end f3 …
+# MODS for click/drag: shift, ctrl, alt, or shift+ctrl.
+set -euo pipefail
+
+QA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PROJECT="$(dirname "$QA_DIR")"                # the quillex worktree
+QA_ROOT="$(dirname "$PROJECT")"               # quillex-qa/: every checkout the loop builds
+CONTRIB="$QA_ROOT/scenic-widget-contrib"      # the loop's own contrib worktree
+RT="$QA_DIR/.runtime"
+mkdir -p "$RT/shots" "$RT/tools"
+
+QA_DISPLAY="${QA_DISPLAY:-:78}"   # TodoMe's loop has :77
+QA_PORT=9977                      # scenic_mcp of the QA app, and of the spex it runs
+REAL_PORT=9997                    # scenic_mcp of the user's dev Quillex
+REAL_HOME="/home/jedi"
+QA_TMP="/tmp/quillex_qa"          # everything the QA app may write
+FIXTURE="$QA_TMP/files"           # the app's working directory and file tree
+QA_HOME="$QA_TMP/home"            # $HOME inside the sandbox
+NODE="quillex_qa@127.0.0.1"       # long name on loopback: this host's name resolves to IPv6 link-local
+APP_PID="$RT/app.pid"
+XVFB_PID="$RT/xvfb.pid"
+APP_LOG="$RT/app.log"
+DRIVER="$QA_DIR/lib/qa_driver.exs"
+ERL_LOCAL='-kernel inet_dist_use_interface {127,0,0,1}'
+
+ERLANG_VSN="$(awk '$1 == "erlang" {print $2}' "$PROJECT/.tool-versions")"
+ELIXIR_VSN="$(awk '$1 == "elixir" {print $2}' "$PROJECT/.tool-versions")"
+ERL_BIN="$REAL_HOME/.asdf/installs/erlang/$ERLANG_VSN/bin"
+EX_BIN="$REAL_HOME/.asdf/installs/elixir/$ELIXIR_VSN/bin"
+
+export PATH="$RT/tools/usr/bin:$EX_BIN:$ERL_BIN:$PATH"
+export ERL_EPMD_ADDRESS=127.0.0.1
+cd "$PROJECT"
+
+die() { echo "qa: $*" >&2; exit 1; }
+
+cookie() {
+  if [ ! -s "$RT/cookie" ]; then
+    (umask 077 && head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > "$RT/cookie")
+  fi
+  cat "$RT/cookie"
+}
+
+# A pid file is only trusted while the process it names still looks like ours,
+# so a recycled pid can never get a stranger killed.
+alive() { # pidfile needle
+  local pid
+  [ -s "$1" ] || return 1
+  pid="$(cat "$1")"
+  [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q -- "$2"
+}
+
+port_open() { (echo > "/dev/tcp/127.0.0.1/$1") > /dev/null 2>&1; }
+
+# ── the sandbox ─────────────────────────────────────────────────────────────
+# Mounts are applied in order: the whole filesystem read-only, then the real
+# home, the user's runtime dir (Wayland, D-Bus) and /tmp hidden behind empty
+# tmpfs, then the few things the app needs bound back in. The home and
+# runtime tmpfs are then made read-only too: a save into ~ must fail, not
+# land in a tmpfs and vanish (which would look like a Quillex bug). --clearenv drops
+# WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS, SSH_AUTH_SOCK and the rest.
+# --unshare-pid plus --die-with-parent: when bwrap's parent dies, bwrap and
+# every process inside die too, so nothing can leave a stray BEAM, xclip or
+# spex run. For a foreground run that parent is this script. For the app it
+# is a wrapper bash that `qa down` kills (see cmd_up).
+# The network is shared (the RPC node and epmd live on 127.0.0.1).
+#
+# sandbox_argv [K=V]... fills SANDBOX with the bwrap command line, so callers
+# can run "${SANDBOX[@]}" CMD — under nohup too, which a function can't be.
+#
+# --overlay (for compiles, spex and unit tests): the worktree and the contrib
+# worktree get a throwaway writable overlay. Some spex save files into the
+# cwd, and Mix touches the sources that depend on a changed struct
+# (File.touch! in Mix.Compilers.Elixir), which fails on a read-only tree.
+# Their writes vanish when the run ends, instead of littering the tree.
+# test/spex/screenshots is bound through for real, so a failing spex's
+# screenshots survive for the shift to look at.
+sandbox_argv() {
+  local overlay=()
+  if [ "${1:-}" = "--overlay" ]; then
+    shift
+    mkdir -p "$PROJECT/test/spex/screenshots"
+    overlay=(--overlay-src "$PROJECT" --tmp-overlay "$PROJECT"
+      --overlay-src "$CONTRIB" --tmp-overlay "$CONTRIB"
+      --bind "$PROJECT/test/spex/screenshots" "$PROJECT/test/spex/screenshots")
+  fi
+  local envs=() kv
+  for kv in "$@"; do envs+=(--setenv "${kv%%=*}" "${kv#*=}"); done
+  local x11="/tmp/.X11-unix/X${QA_DISPLAY#:}"
+  [ -S "$x11" ] || die "no X socket at $x11 — run: qa up"
+  mkdir -p "$FIXTURE" "$QA_HOME" "$QA_TMP/config" "$QA_TMP/data" "$QA_TMP/state" "$QA_TMP/cache" "$PROJECT/_build" "$PROJECT/tmp"
+  SANDBOX=(bwrap \
+    --ro-bind / / \
+    --dev /dev --proc /proc \
+    --tmpfs "$REAL_HOME" \
+    --tmpfs "/run/user/$(id -u)" \
+    --tmpfs /tmp \
+    --bind "$QA_TMP" "$QA_TMP" \
+    --ro-bind "$x11" "$x11" \
+    --ro-bind "$REAL_HOME/.asdf" "$REAL_HOME/.asdf" \
+    --ro-bind "$REAL_HOME/.mix" "$REAL_HOME/.mix" \
+    --ro-bind "$REAL_HOME/.hex" "$REAL_HOME/.hex" \
+    --ro-bind "$QA_ROOT" "$QA_ROOT" \
+    ${overlay[@]+"${overlay[@]}"} \
+    --bind "$PROJECT/_build" "$PROJECT/_build" \
+    --bind "$PROJECT/tmp" "$PROJECT/tmp" \
+    --bind "$RT" "$RT" \
+    --remount-ro "$REAL_HOME" \
+    --remount-ro "/run/user/$(id -u)" \
+    --unshare-pid --die-with-parent --new-session \
+    --clearenv \
+    --setenv PATH "$RT/tools/usr/bin:$EX_BIN:$ERL_BIN:/usr/local/bin:/usr/bin:/bin" \
+    --setenv HOME "$QA_HOME" \
+    --setenv LANG "C.UTF-8" \
+    --setenv TERM "dumb" \
+    --setenv DISPLAY "$QA_DISPLAY" \
+    --setenv MIX_ENV test \
+    --setenv MIX_HOME "$REAL_HOME/.mix" \
+    --setenv HEX_HOME "$REAL_HOME/.hex" \
+    --setenv QUILLEX_LOCAL_DEPS 1 \
+    --setenv SCENIC_LOCAL_TARGET glfw \
+    --setenv SCENIC_MCP_TEST_PORT "$QA_PORT" \
+    --setenv ERL_EPMD_ADDRESS 127.0.0.1 \
+    --setenv XDG_CONFIG_HOME "$QA_TMP/config" \
+    --setenv XDG_DATA_HOME "$QA_TMP/data" \
+    --setenv XDG_STATE_HOME "$QA_TMP/state" \
+    --setenv XDG_CACHE_HOME "$QA_TMP/cache" \
+    ${envs[@]+"${envs[@]}"} \
+    --chdir "$PROJECT")
+}
+
+sandboxed() { # [K=V]... -- CMD...
+  local kvs=()
+  while [ "$1" != "--" ]; do kvs+=("$1"); shift; done
+  shift
+  sandbox_argv ${kvs[@]+"${kvs[@]}"}
+  "${SANDBOX[@]}" "$@"
+}
+
+# ── tools ───────────────────────────────────────────────────────────────────
+# Xvfb and xclip are not installed system-wide and there is no sudo here, so
+# their Ubuntu packages are unpacked into .runtime/tools. Every library they
+# link against is already present.
+ensure_tools() {
+  local pkg bin
+  for pair in xvfb:Xvfb xclip:xclip; do
+    pkg="${pair%%:*}"; bin="${pair##*:}"
+    [ -x "$RT/tools/usr/bin/$bin" ] && continue
+    echo "qa: fetching $pkg into $RT/tools" >&2
+    local tmp; tmp="$(mktemp -d)"
+    (cd "$tmp" && apt-get download "$pkg" > /dev/null 2>&1) || die "apt-get download $pkg failed"
+    dpkg -x "$tmp"/"$pkg"_*.deb "$RT/tools"
+    rm -rf "$tmp"
+    [ -x "$RT/tools/usr/bin/$bin" ] || die "$bin still missing after unpacking $pkg"
+  done
+}
+
+# ── the fixture tree ────────────────────────────────────────────────────────
+# Only ever this exact path: the guard is the point, not a nicety.
+seed_fixture() {
+  [ "$FIXTURE" = "/tmp/quillex_qa/files" ] || die "refusing to reseed unexpected path $FIXTURE"
+  if [ -d "$FIXTURE" ]; then
+    # u+rwX: the fixture has a mode-000 directory and a read-only file.
+    chmod -R u+rwX "$FIXTURE" 2> /dev/null || true
+    rm -rf --one-file-system "$FIXTURE"
+  fi
+  mkdir -p "$FIXTURE"
+  bash "$QA_DIR/lib/seed_fixture.sh" "$FIXTURE"
+}
+
+# ── lifecycle ───────────────────────────────────────────────────────────────
+xvfb_up() {
+  ensure_tools
+  alive "$XVFB_PID" "Xvfb $QA_DISPLAY" && return 0
+  local sock="/tmp/.X11-unix/X${QA_DISPLAY#:}"
+  [ -e "$sock" ] && die "display $QA_DISPLAY is already taken by something else — set QA_DISPLAY"
+  # 2560x1440: the test config asks for a 2000x1200 window.
+  nohup Xvfb "$QA_DISPLAY" -screen 0 2560x1440x24 -nolisten tcp +extension GLX \
+    > "$RT/xvfb.log" 2>&1 < /dev/null &
+  echo $! > "$XVFB_PID"
+  for _ in $(seq 1 50); do [ -e "$sock" ] && return 0; sleep 0.1; done
+  die "Xvfb did not come up; see $RT/xvfb.log"
+}
+
+app_running() { alive "$APP_PID" "$NODE"; }
+
+# Asks the running app itself whether it can see or write anything it should
+# not. Kills it on any failure.
+guard_isolation() {
+  local out
+  out="$(rpc 'isolation()' 2>&1)" || true
+  echo "$out"
+  if ! grep -q '^isolation: ok' <<< "$out"; then
+    stop_pid "$APP_PID" "$NODE"
+    die "SAFETY: the QA app failed its isolation checks (above). Killed it. Do not work around this: stop and write it into qa/QUESTIONS.md."
+  fi
+}
+
+cmd_up() {
+  xvfb_up
+  if app_running; then
+    echo "qa: app already up (pid $(cat "$APP_PID")) on $QA_DISPLAY"
+    return 0
+  fi
+  port_open "$QA_PORT" && die "port $QA_PORT is held by something else (a spex run?) — not starting a second instance"
+  [ -d "$FIXTURE" ] || seed_fixture
+  [ -f "$APP_LOG" ] && mv -f "$APP_LOG" "$RT/app.prev.log"
+  rm -f "$RT/errors.offset"
+  # epmd from the host, never from inside the sandbox: one started in there
+  # would die with it and take every other node's registration along.
+  epmd -daemon -address 127.0.0.1
+  # QLX_CWD: the app chdirs into the fixture tree before any store boots, so
+  # the file tree, project search and the file picker all start there.
+  sandbox_argv "QLX_CWD=$FIXTURE"
+  # The wrapper bash is bwrap's parent, and outlives this script. Killing it
+  # (qa down) fires --die-with-parent and takes the whole sandbox down. The
+  # trailing `exit $?` stops bash from exec'ing bwrap in its own place.
+  nohup bash -c '"$@"; exit $?' qa-app "${SANDBOX[@]}" \
+    elixir --name "$NODE" --cookie "$(cookie)" --erl "$ERL_LOCAL" \
+    -S mix run --no-halt > "$APP_LOG" 2>&1 < /dev/null &
+  local pid=$!
+  echo "$pid" > "$APP_PID"
+  local waited=0
+  until port_open "$QA_PORT"; do
+    kill -0 "$pid" 2> /dev/null || { tail -40 "$APP_LOG" >&2 || true; die "app exited during boot (log: $APP_LOG)"; }
+    [ "$waited" -ge 600 ] && die "app not listening after 300s (log: $APP_LOG)"
+    sleep 0.5; waited=$((waited + 1))
+  done
+  rpc 'boot_wait()' > /dev/null || die "app is listening but never showed a buffer"
+  guard_isolation
+  # The real clipboard path (xclip on the QA display), not the test config's
+  # file. The spex keep the file; this instance is for exploring.
+  rpc 'use_x_clipboard()' > /dev/null
+  echo "qa: app up (pid $(cat "$APP_PID")) on $QA_DISPLAY, cwd $FIXTURE"
+}
+
+stop_pid() { # pidfile needle
+  alive "$1" "$2" || { rm -f "$1"; return 0; }
+  local pid; pid="$(cat "$1")"
+  kill -TERM "$pid" 2> /dev/null || true
+  for _ in $(seq 1 50); do kill -0 "$pid" 2> /dev/null || break; sleep 0.2; done
+  kill -0 "$pid" 2> /dev/null && kill -KILL "$pid" 2> /dev/null || true
+  rm -f "$1"
+}
+
+# The sandbox dies a beat after its wrapper (the kernel delivers the
+# parent-death signal asynchronously), so wait for the port to close too.
+app_down() {
+  stop_pid "$APP_PID" "$NODE"
+  for _ in $(seq 1 50); do port_open "$QA_PORT" || return 0; sleep 0.2; done
+  die "the app's port $QA_PORT is still open 10s after stopping it"
+}
+cmd_down() { app_down; stop_pid "$XVFB_PID" "Xvfb $QA_DISPLAY"; echo "qa: down"; }
+cmd_restart() { app_down; cmd_up; }
+
+# A clean slate: settings, home and fixture all wiped. For when a shift
+# needs first-run behaviour or a test left config behind.
+cmd_fresh() {
+  app_down
+  [ "$QA_TMP" = "/tmp/quillex_qa" ] || die "refusing to wipe unexpected path $QA_TMP"
+  chmod -R u+rwX "$QA_TMP" 2> /dev/null || true
+  rm -rf --one-file-system "$QA_TMP"
+  seed_fixture
+  cmd_up
+}
+
+cmd_time() {
+  if [ -n "${QA_DEADLINE:-}" ]; then
+    echo "qa: $(((QA_DEADLINE - $(date +%s)) / 60)) min left in this shift"
+  else
+    echo "qa: no QA_DEADLINE (interactive session)"
+  fi
+}
+
+cmd_status() {
+  alive "$XVFB_PID" "Xvfb $QA_DISPLAY" && echo "xvfb    up on $QA_DISPLAY (pid $(cat "$XVFB_PID"))" || echo "xvfb    down"
+  if app_running; then
+    echo "app     up (pid $(cat "$APP_PID")), port $QA_PORT $(port_open $QA_PORT && echo open || echo closed)"
+  else
+    echo "app     down"
+  fi
+  port_open "$REAL_PORT" && echo "real    the user's dev Quillex is on $REAL_PORT — never touch it" || echo "real    no dev Quillex on $REAL_PORT"
+  echo "branch  quillex $(git -C "$PROJECT" branch --show-current), contrib $(git -C "$CONTRIB" branch --show-current)"
+  cmd_time
+}
+
+# ── rpc into the QA node ────────────────────────────────────────────────────
+# The client runs on the host; the code it sends runs in the sandboxed app.
+rpc() {
+  app_running || die "app is not up — run: qa up"
+  local mtime; mtime="$(stat -c %Y "$DRIVER")"
+  # The expression is evaluated only after QaDriver exists, so it can import
+  # it; compiling it in the same string as the load would fail.
+  local expr; expr="$(b64 "import QaDriver
+$1")"
+  local code="
+    if :persistent_term.get(:qa_driver_mtime, nil) != $mtime do
+      Code.put_compiler_option(:ignore_module_conflict, true)
+      Code.compile_file(\"$DRIVER\")
+      :persistent_term.put(:qa_driver_mtime, $mtime)
+    end
+    case Code.eval_string(Base.decode64!(\"$expr\")) do
+      {r, _} when r in [:ok, nil] -> :ok
+      {r, _} -> IO.inspect(r, pretty: true, limit: 80, printable_limit: 400)
+    end"
+  elixir --name "qa_ctl_$$_$RANDOM@127.0.0.1" --cookie "$(cookie)" --erl "$ERL_LOCAL -hidden" \
+    --rpc-eval "$NODE" "$code"
+}
+
+b64() { printf '%s' "$1" | base64 -w0; }
+
+# ── observation ─────────────────────────────────────────────────────────────
+cmd_shot() {
+  app_running || die "app is not up — run: qa up"
+  local label="${1:-shot}"
+  local out
+  out="$RT/shots/$(date +%Y%m%d-%H%M%S)-${label//[^A-Za-z0-9_-]/_}.png"
+  sleep 0.25 # let the frame that follows the last input land
+  python3 -I "$QA_DIR/lib/xgrab.py" "$QA_DISPLAY" "$out" "Quillex (test)" > /dev/null
+  echo "$out"
+  ls -1t "$RT"/shots/*.png 2> /dev/null | tail -n +601 | xargs -r rm -f
+}
+
+ERR_RE='\[error\]|\*\* \(|terminating|\(EXIT\)|Last message|FunctionClauseError|MatchError|CaseClauseError|UndefinedFunctionError|KeyError|ArgumentError|BadMapError|no function clause|exited:'
+
+cmd_errors() {
+  [ -f "$APP_LOG" ] || { echo "qa: no app log"; return 0; }
+  local size from=0
+  size="$(stat -c %s "$APP_LOG")"
+  if [ "${1:-}" != "--all" ] && [ -s "$RT/errors.offset" ]; then
+    from="$(cat "$RT/errors.offset")"
+    [ "$from" -gt "$size" ] && from=0
+  fi
+  echo "$size" > "$RT/errors.offset"
+  local hits
+  hits="$(tail -c +"$((from + 1))" "$APP_LOG" | grep -v 'forbidden reference' | grep -nE -A6 "$ERR_RE" | head -120 || true)"
+  if [ -z "$hits" ]; then echo "qa: no new errors in the app log"; else echo "$hits"; fi
+}
+
+# The fixture tree as the disk has it: size, mode, mtime and a short hash, so
+# a save, a rename or a stray write shows up as a changed line.
+cmd_files() {
+  [ -d "$FIXTURE" ] || die "no fixture at $FIXTURE — run: qa up"
+  # Only regular files are hashed: reading the fixture's FIFO would hang.
+  (cd "$FIXTURE" && find . -mindepth 1 -printf '%p\t%y\t%M\t%s\t%TT\t%l\n' 2> /dev/null | sort |
+    while IFS=$'\t' read -r path type mode size time target; do
+      case "$type" in
+        f) printf '%s %8s %s %s  %s\n' "$mode" "$size" "${time%.*}" "$(md5sum < "$path" | cut -c1-8)" "$path" ;;
+        d) printf '%s %8s %s %s  %s/\n' "$mode" "-" "${time%.*}" "--------" "$path" ;;
+        l) printf '%s %8s %s %s  %s -> %s\n' "$mode" "-" "${time%.*}" "--------" "$path" "$target" ;;
+        *) printf '%s %8s %s %s  %s (%s)\n' "$mode" "-" "${time%.*}" "--------" "$path" "$type" ;;
+      esac
+    done)
+}
+
+# One file's bytes, with line endings and tabs made visible (cat -A: $ ends a
+# line, ^M is a CR, ^I a tab). A file with no final newline ends without $.
+cmd_disk() {
+  local path="${1:?disk needs a path under $FIXTURE}"
+  case "$path" in /*) ;; *) path="$FIXTURE/$path" ;; esac
+  case "$(realpath -m "$path")" in "$QA_TMP"/*) ;; *) die "disk reads only under $QA_TMP" ;; esac
+  [ -f "$path" ] || die "no file $path"
+  echo "qa: $path — $(stat -c %s "$path") bytes, $(wc -l < "$path") newlines"
+  cat -A "$path" | head -n "${2:-80}"
+}
+
+cmd_bigfile() {
+  local n="${1:?bigfile needs a line count}"
+  local out="$FIXTURE/big_$n.txt"
+  awk -v n="$n" 'BEGIN { for (i = 1; i <= n; i++) printf "line %d: the quick brown fox jumps over the lazy dog %d\n", i, i * 7 % 1000 }' > "$out"
+  echo "qa: wrote $out ($n lines, $(stat -c %s "$out") bytes) — open it through the UI"
+}
+
+# ── changes: snapshots that never touch a real index or branch ──────────────
+# Both worktrees, same label: quillex into refs/qa/latest of the quillex repo,
+# contrib into refs/qa/latest of the contrib repo.
+snapshot() { # repo_dir label
+  local repo="$1" label="$2"
+  local idx; idx="$(mktemp)"
+  local parent
+  parent="$(git -C "$repo" rev-parse -q --verify refs/qa/latest || git -C "$repo" rev-parse HEAD)"
+  GIT_INDEX_FILE="$idx" git -C "$repo" read-tree HEAD
+  GIT_INDEX_FILE="$idx" git -C "$repo" add -A . > /dev/null 2>&1
+  local tree; tree="$(GIT_INDEX_FILE="$idx" git -C "$repo" write-tree)"
+  rm -f "$idx"
+  local name; name="$(basename "$repo")"
+  if [ "$tree" = "$(git -C "$repo" rev-parse "$parent^{tree}")" ]; then
+    # A repo the setup left untouched still needs a baseline, or its first
+    # real checkpoint would become the baseline and vanish from `qa changes`.
+    git -C "$repo" rev-parse -q --verify refs/qa/baseline > /dev/null || git -C "$repo" update-ref refs/qa/baseline "$parent"
+    echo "qa: $name — no changes since $(git -C "$repo" rev-parse --short "$parent")"
+    return 0
+  fi
+  local commit
+  commit="$(GIT_AUTHOR_NAME='Quillex QA loop' GIT_AUTHOR_EMAIL='qa@localhost' \
+    GIT_COMMITTER_NAME='Quillex QA loop' GIT_COMMITTER_EMAIL='qa@localhost' \
+    git -C "$repo" commit-tree "$tree" -p "$parent" -m "qa: $label")"
+  git -C "$repo" update-ref -m "qa checkpoint: $label" refs/qa/latest "$commit"
+  git -C "$repo" rev-parse -q --verify refs/qa/baseline > /dev/null || git -C "$repo" update-ref refs/qa/baseline "$commit"
+  echo "qa: $name checkpoint $(git -C "$repo" rev-parse --short "$commit") — $label"
+  git -C "$repo" diff --stat "$parent" "$commit" | tail -15
+}
+
+cmd_checkpoint() {
+  local label="${1:?checkpoint needs a label}"
+  snapshot "$PROJECT" "$label"
+  snapshot "$CONTRIB" "$label"
+}
+
+changes_in() { # repo_dir base
+  local repo="$1" base="$2"
+  git -C "$repo" rev-parse -q --verify "$base" > /dev/null || { echo "qa: $(basename "$repo") has no $base yet"; return 0; }
+  local idx; idx="$(mktemp)"
+  GIT_INDEX_FILE="$idx" git -C "$repo" read-tree HEAD
+  GIT_INDEX_FILE="$idx" git -C "$repo" add -A . > /dev/null 2>&1
+  local tree; tree="$(GIT_INDEX_FILE="$idx" git -C "$repo" write-tree)"
+  rm -f "$idx"
+  echo "── $(basename "$repo") ($base → working tree)"
+  git -C "$repo" diff --stat "$base" "$tree"
+}
+
+cmd_changes() {
+  local base="${1:-refs/qa/baseline}"
+  changes_in "$PROJECT" "$base"
+  changes_in "$CONTRIB" "$base"
+}
+
+# ── verification ────────────────────────────────────────────────────────────
+# Changed .ex/.exs files in both worktrees, each formatted by its own repo's
+# config. Source files are read-only inside the sandbox, so this runs on the
+# host; formatting runs no project code.
+cmd_format() {
+  local repo files
+  for repo in "$PROJECT" "$CONTRIB"; do
+    if [ $# -gt 0 ]; then
+      files="$(for f in "$@"; do case "$(realpath -m "$f")" in "$repo"/*) realpath -m "$f" ;; esac; done)"
+    else
+      files="$( (git -C "$repo" diff --name-only HEAD; git -C "$repo" ls-files --others --exclude-standard) |
+        grep -E '\.exs?$' | grep -v '^qa/' | sed "s|^|$repo/|" || true)"
+    fi
+    [ -n "$files" ] || continue
+    # shellcheck disable=SC2086
+    (cd "$repo" && MIX_ENV=test mix format $files) && echo "qa: formatted in $(basename "$repo"):" && sed 's/^/  /' <<< "$files"
+  done
+}
+
+[ $# -ge 1 ] || { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
+cmd="$1"; shift
+
+case "$cmd" in
+  up) cmd_up ;;
+  down) cmd_down ;;
+  restart) cmd_restart ;;
+  fresh) cmd_fresh ;;
+  status) cmd_status ;;
+  time) cmd_time ;;
+  xvfb-up) xvfb_up && echo "qa: xvfb up on $QA_DISPLAY" ;;
+
+  type) rpc "type(Base.decode64!(\"$(b64 "${1:?type needs text}")\"))" ;;
+  key)
+    [ $# -ge 1 ] || die "key needs at least one chord"
+    calls=""
+    for k in "$@"; do calls+="key(Base.decode64!(\"$(b64 "$k")\")); Process.sleep(40); "; done
+    rpc "$calls :ok" ;;
+  click) rpc "click(${1:?x}, ${2:?y}, \"${3:-left}\", \"${4:-}\")" ;;
+  dclick) rpc "multi_click(${1:?x}, ${2:?y}, 2)" ;;
+  tclick) rpc "multi_click(${1:?x}, ${2:?y}, 3)" ;;
+  move) rpc "move(${1:?x}, ${2:?y})" ;;
+  drag) rpc "drag(${1:?x1}, ${2:?y1}, ${3:?x2}, ${4:?y2}, ${5:-12}, \"${6:-}\")" ;;
+  scroll) rpc "scroll(${1:?dx}, ${2:?dy}, ${3:?x}, ${4:?y})" ;;
+
+  shot) cmd_shot "${1:-}" ;;
+  buffers) rpc "buffers()" ;;
+  buf) rpc "buf(${1:-1}, ${2:-40})" ;;
+  view) rpc "view()" ;;
+  text) rpc "text()" ;;
+  clickables) rpc "clickables()" ;;
+  errors) cmd_errors "${1:-}" ;;
+  log) tail -n "${1:-60}" "$APP_LOG" ;;
+  isolation) guard_isolation ;;
+  files) cmd_files ;;
+  disk) cmd_disk "$@" ;;
+
+  reset)
+    rpc "reset_app()" > /dev/null
+    seed_fixture
+    rpc "reset_tree(\"$FIXTURE\")" > /dev/null
+    echo "qa: one empty buffer, overlays dismissed, fixture re-seeded at $FIXTURE" ;;
+  bigfile) cmd_bigfile "$@" ;;
+  hostile)
+    [ -d "$FIXTURE/links" ] && die "the hostile entries are already there (qa reset removes them)"
+    bash "$QA_DIR/lib/seed_fixture.sh" --hostile "$FIXTURE"
+    echo "qa: added links/ (incl. a loop and a cycle to the root), unreadable_dir/ (mode 000), a_fifo — qa reset removes them" ;;
+  resize) rpc "resize(${1:?w}, ${2:?h})" ;;
+
+  clip-set)
+    xvfb_up
+    printf '%s' "${1?clip-set needs text}" | DISPLAY="$QA_DISPLAY" xclip -selection clipboard -i
+    echo "qa: QA clipboard set (${#1} chars)" ;;
+  clip-get) DISPLAY="$QA_DISPLAY" xclip -selection clipboard -o 2> /dev/null; echo ;;
+
+  eval) rpc "${1:?eval needs Elixir code}" ;;
+
+  format) cmd_format "$@" ;;
+  compile)
+    out="$(sandboxed --overlay -- mix compile 2>&1)" && rc=0 || rc=$?
+    grep -E '^\*\* |error:' <<< "$out" || true
+    # One boundary violation is one "forbidden reference" warning: a spex
+    # naming a module that neither Quillex nor Quillex.TestHelpers exports.
+    # qa/boundary_baseline.txt holds main's (count module file); any pair
+    # above its count there is new, and fails the compile.
+    current="$(sed 's/\x1b\[[0-9;]*m//g' <<< "$out" |
+      awk '/warning: forbidden reference to /{m=$NF; getline; getline; sub(/^ +/,""); sub(/:[0-9]+$/,""); print m, $0}' |
+      sort | uniq -c | awk '{print $1, $2, $3}')"
+    new="$(awk 'NR==FNR {base[$2" "$3]=$1; next} $1 > ($2" "$3 in base ? base[$2" "$3] : 0) {print "  " $2 " in " $3 " (" $1 " uses; main has " ($2" "$3 in base ? base[$2" "$3] : 0) ")"}' \
+      "$QA_DIR/boundary_baseline.txt" - <<< "$current")"
+    echo "qa: compile exit $rc; boundary violations: $(awk '{s+=$1} END {print s+0}' <<< "$current")" \
+      "(main: $(awk '{s+=$1} END {print s+0}' "$QA_DIR/boundary_baseline.txt")); other warnings: $(grep '^warning' <<< "$out" | grep -vc 'forbidden reference' || true)"
+    if [ -n "$new" ]; then
+      echo "qa: FAIL: new boundary violations. A spex may use only what Quillex and"
+      echo "  Quillex.TestHelpers export (Quillex.Buffer, the semantic helpers); go through those:"
+      echo "$new"
+      [ "$rc" = 0 ] && rc=3
+    fi
+    exit "$rc" ;;
+  test)
+    app_down # the unit tests boot an instance on the same port
+    xvfb_up
+    log="$RT/test-$(date +%Y%m%d-%H%M%S).log"
+    rc=0
+    sandboxed --overlay -- mix test "$@" > "$log" 2>&1 || rc=$?
+    sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^\s+[0-9]+\) |^(Result|Failed):|Finished in' | head -60 || true
+    echo "qa: test exit $rc, log $log"
+    exit "$rc" ;;
+  spex)
+    app_down # the spex boot their own instance on the same port
+    xvfb_up
+    log="$RT/spex-$(date +%Y%m%d-%H%M%S).log"
+    rc=0
+    # A fresh, empty config dir inside the sandbox's private /tmp: saved
+    # settings (a theme, a zoom) would fail colour and layout assertions.
+    sandboxed --overlay "SPEX_LOG=$log" "XDG_CONFIG_HOME=/tmp/spex_config" -- \
+      bash scripts/run_spex_quiet.sh "$@" > /dev/null 2>&1 || rc=$?
+    sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^(Result|Failed):|^\s+[0-9]+\) ' | head -40 || true
+    sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E "Finished in" | tail -1 || true
+    echo "qa: spex exit $rc, log $log"
+    exit "$rc" ;;
+
+  checkpoint) cmd_checkpoint "${1:-}" ;;
+  changes) cmd_changes "${1:-}" ;;
+
+  -h | --help | help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command '$cmd' — try: qa help" ;;
+esac

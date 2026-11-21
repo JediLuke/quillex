@@ -1,0 +1,63 @@
+diff -ruN a/lib/api/file_api.ex b/lib/api/file_api.ex
+--- a/lib/api/file_api.ex	2026-10-18 20:32:02.778244515 +0800
++++ b/lib/api/file_api.ex	2026-10-18 20:32:02.778662292 +0800
+@@ -114,14 +114,10 @@
+            created: true
+          }}
+ 
+-      {:error, :binary_file} ->
+-        {:error, "Cannot open #{Path.basename(file_path)}: file is not UTF-8 text"}
+-
+-      {:error, :not_regular_file} ->
+-        {:error, "Cannot open #{Path.basename(file_path)}: not a regular file"}
+-
++      # In a user's words, as every other open and read failure says it:
++      # "permission denied", not "eacces" (QA B-349).
+       {:error, reason} ->
+-        {:error, "Failed to open #{file_path}: #{reason}"}
++        {:error, "Cannot open #{Path.basename(file_path)}: #{TextFile.describe_error(reason)}"}
+     end
+   end
+ 
+diff -ruN a/test/api/file_api_open_test.exs b/test/api/file_api_open_test.exs
+--- a/test/api/file_api_open_test.exs	2026-10-18 20:32:02.778381024 +0800
++++ b/test/api/file_api_open_test.exs	2026-10-18 20:32:02.778833581 +0800
+@@ -92,6 +92,25 @@
+   # against the VM's cwd instead, `links/notes.txt -> ../notes.txt` opened an
+   # empty buffer bound to a path outside the project, and Save wrote there
+   # (QA B-085).
++  # QA B-349: the catch-all said "Failed to open /full/path: eacces".
++  test "a file the user may not read is refused in words, by its name", %{dir: dir} do
++    path = Path.join(dir, "locked.txt")
++    File.write!(path, "secret\n")
++    File.chmod!(path, 0o000)
++    on_exit(fn -> File.chmod(path, 0o644) end)
++
++    assert FileAPI.open(path) == {:error, "Cannot open locked.txt: permission denied"}
++  end
++
++  test "a symlink loop is refused in words, by its name", %{dir: dir} do
++    loop = Path.join(dir, "loop_a")
++    File.ln_s!(Path.join(dir, "loop_b"), loop)
++    File.ln_s!(loop, Path.join(dir, "loop_b"))
++
++    assert {:error, "Cannot open loop_" <> rest} = FileAPI.open(loop)
++    refute rest =~ "eloop"
++  end
++
+   test "a relative symlink opens the file it points to", %{dir: dir} do
+     target = Path.join(dir, "real.txt")
+     File.write!(target, "the real text\n")
+diff -ruN a/test/spex/quillex/221_unreadable_excludes_says_why_spex.exs b/test/spex/quillex/221_unreadable_excludes_says_why_spex.exs
+--- a/test/spex/quillex/221_unreadable_excludes_says_why_spex.exs	2026-10-18 20:32:18.624934660 +0800
++++ b/test/spex/quillex/221_unreadable_excludes_says_why_spex.exs	2026-10-18 20:32:18.625064369 +0800
+@@ -75,7 +75,8 @@
+       end
+ 
+       then_ "the status says why, the pane is still there, no list tab opened", context do
+-        assert wait_until(fn -> Query.text_visible?("eacces") end),
++        # In words (QA B-349: it said "Failed to open …/search_excludes: eacces").
++        assert wait_until(fn -> Query.text_visible?("Cannot open search_excludes: permission denied") end),
+                "no word of the failure: #{Query.rendered_text()}"
+ 
+         assert Query.text_visible?("SEARCH"), "the pane went with the failure"

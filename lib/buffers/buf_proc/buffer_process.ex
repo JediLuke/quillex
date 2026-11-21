@@ -23,22 +23,29 @@ defmodule Quillex.Buffer.Process do
     # Each buffer process IS a RadixCache store: it registers a retained
     # Scenic.PubSub source and publishes its full BufState after every reduce.
     Scenic.PubSub.register(Quillex.RadixCache.Sources.buffer(buf.uuid))
-    Scenic.PubSub.publish(Quillex.RadixCache.Sources.buffer(buf.uuid), buf)
+    Scenic.PubSub.publish(Quillex.RadixCache.Sources.buffer(buf.uuid), without_history(buf))
     {:ok, buf}
   end
 
   def handle_call(:get_state, _from, state) do
-    {:reply, {:ok, state}, state}
+    {:reply, {:ok, without_history(state)}, state}
   end
+
+  # The undo and redo stacks hold up to 100 copies of the document, and
+  # nothing outside this process reads them. Message passing and ETS keep
+  # no sharing, so publishing them copied every one on each keystroke
+  # (QA [T9-S4]).
+  defp without_history(buf), do: %{buf | undo_stack: [], redo_stack: []}
 
   # The cleanliness check and replacement share this process turn. A watcher
   # must not fetch "clean", race a keystroke, and then overwrite that edit.
-  def handle_call({:reload_from_disk_if_clean, _lines}, _from, %{dirty?: true} = state) do
+  def handle_call({:reload_from_disk_if_clean, _lines, _ending}, _from, %{dirty?: true} = state) do
     {:reply, {:error, :dirty}, state}
   end
 
-  def handle_call({:reload_from_disk_if_clean, lines}, _from, state) when is_list(lines) do
-    case apply_actions(state, [{:reload_from_disk, lines}]) do
+  def handle_call({:reload_from_disk_if_clean, lines, ending}, _from, state)
+      when is_list(lines) do
+    case apply_actions(state, [{:reload_from_disk, lines}, {:set_line_ending, ending}]) do
       {:ok, new_state} -> {:reply, {:ok, new_state}, new_state}
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -124,7 +131,10 @@ defmodule Quillex.Buffer.Process do
         })
       end
 
-      Scenic.PubSub.publish(Quillex.RadixCache.Sources.buffer(new_state.uuid), new_state)
+      Scenic.PubSub.publish(
+        Quillex.RadixCache.Sources.buffer(new_state.uuid),
+        without_history(new_state)
+      )
 
       {:ok, new_state}
     end
@@ -168,6 +178,12 @@ defmodule Quillex.Buffer.Process do
 
   defp apply_effect_boundary(state, {:paste, :at_cursor}) do
     case Quillex.Buffer.ClipboardAdapter.paste_result() do
+      "" ->
+        # Nothing to paste is not an edit. It used to insert "", which marked
+        # a saved file unsaved and said "Pasted ''" (QA B-071).
+        action_feedback("Nothing to paste: the clipboard is empty")
+        state
+
       text when is_binary(text) ->
         action_feedback("Pasted #{feedback_preview(text)}")
         Quillex.Buffer.Process.Reducer.process(state, {:insert, text, :at_cursor})
@@ -192,6 +208,17 @@ defmodule Quillex.Buffer.Process do
         clipboard_failed(:paste, reason)
         state
     end
+  end
+
+  # The Tab key over a selection spanning lines indents them (QA B-063).
+  # Only the key arrives as this bare insert: a pasted tab comes through
+  # {:paste, :at_cursor} above and replaces the selection, as a paste does.
+  defp apply_effect_boundary(
+         %{selection: %{start: {l1, _}, end: {l2, _}}} = state,
+         {:insert, "\t", :at_cursor}
+       )
+       when l1 != l2 do
+    Quillex.Buffer.Process.Reducer.process(state, {:indent, :selection})
   end
 
   defp apply_effect_boundary(state, action) do
@@ -248,6 +275,7 @@ defmodule Quillex.Buffer.Process do
        do: true
 
   defp mutating_action?({:insert, _, _, _}), do: true
+  defp mutating_action?({:replace_matches, _, _, _}), do: true
   defp mutating_action?({:paste, _}), do: true
   defp mutating_action?({:paste, _, _}), do: true
   defp mutating_action?(:delete_line), do: true

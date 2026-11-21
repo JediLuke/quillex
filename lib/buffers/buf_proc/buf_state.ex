@@ -16,6 +16,7 @@ defmodule Quillex.Structs.BufState do
           dirty?: boolean(),
           clean_data: [String.t()],
           external_change: nil | :modified | :deleted,
+          line_ending: :lf | :crlf,
           undo_stack: list(),
           redo_stack: list(),
           undo_max_size: pos_integer(),
@@ -49,6 +50,9 @@ defmodule Quillex.Structs.BufState do
     clean_data: nil,
     # Set by ExternalFileSync when disk changes cannot be applied safely.
     external_change: nil,
+    # How lines end on disk. `data` never holds a `\r`: it is stripped on load
+    # and written back on save (Quillex.Files.TextFile.split/join).
+    line_ending: :lf,
 
     # ===== UNDO/REDO STATE (Single Source of Truth) =====
     # List of {data, cursor, selection} snapshots for undo (most recent first)
@@ -102,6 +106,7 @@ defmodule Quillex.Structs.BufState do
       dirty?: false,
       clean_data: data,
       external_change: nil,
+      line_ending: Map.get(args, :line_ending, :lf),
       # Undo/Redo - start with empty stacks
       undo_stack: [],
       redo_stack: [],

@@ -1,0 +1,62 @@
+--- a/lib/utils/external_file_sync.ex	2026-10-17 20:32:09.764555738 +0800
++++ b/lib/utils/external_file_sync.ex	2026-10-17 20:32:09.764589118 +0800
+@@ -147,6 +147,16 @@
+           snapshot.ref.dirty? ->
+             mark_conflict(snapshot.ref, :modified)
+ 
++          # A deleted file's buffer is the only copy of its text (unsaved?/1).
++          # A different file arriving at its path (a tree rename, a Save As,
++          # another program) was reloaded over it like any clean buffer, its
++          # undo history wiped (QA B-253). Its text becomes unsaved edits
++          # against the file now on disk.
++          snapshot.ref.external_change == :deleted ->
++            {disk_lines, _ending} = TextFile.split(content)
++            {:ok, _snapshot} = Buffer.dispatch(snapshot.ref, {:mark_clean, disk_lines})
++            mark_conflict(snapshot.ref, :modified)
++
+           true ->
+             reload(snapshot.ref, content)
+         end
+--- a/test/files/external_file_sync_test.exs	2026-10-17 20:32:09.764641677 +0800
++++ b/test/files/external_file_sync_test.exs	2026-10-17 20:32:09.764672347 +0800
+@@ -126,6 +126,40 @@
+     assert {:error, :deleted_on_disk} = Buffer.close(listed)
+   end
+ 
++  # The deleted file's buffer holds the only copy of its text. A different
++  # file arriving at the same path was reloaded over it like any clean
++  # buffer, its undo history wiped (QA B-253).
++  test "a different file arriving at a deleted buffer's path does not replace it",
++       %{path: path, ref: ref} do
++    File.rm!(path)
++    :ok = ExternalFileSync.poll_now()
++    assert {:ok, %{ref: %{external_change: :deleted}}} = Buffer.fetch(ref)
++
++    File.write!(path, "someone else's file")
++    :ok = ExternalFileSync.poll_now()
++    ViewStore.sync()
++
++    assert {:ok, snapshot} = Buffer.fetch(ref)
++    assert snapshot.lines == ["original"]
++    assert snapshot.ref.dirty?
++    assert snapshot.ref.external_change == :modified
++    assert Buffer.unsaved?(snapshot.ref)
++    assert status_message() =~ "changed on disk; unsaved edits preserved"
++  end
++
++  test "the same text arriving back at a deleted buffer's path clears the mark",
++       %{path: path, ref: ref} do
++    File.rm!(path)
++    :ok = ExternalFileSync.poll_now()
++    File.write!(path, "original")
++    :ok = ExternalFileSync.poll_now()
++
++    assert {:ok, snapshot} = Buffer.fetch(ref)
++    assert snapshot.lines == ["original"]
++    refute snapshot.ref.dirty?
++    assert snapshot.ref.external_change == nil
++  end
++
+   # Another program replaced the file with a directory of the same name: the
+   # read fails with :eisdir, not :enoent, so the buffer was never marked and
+   # closed with no prompt, though it held the only copy (QA B-228).

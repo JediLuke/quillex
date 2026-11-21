@@ -46,11 +46,16 @@ defmodule Quillex.InputFocusRoutingSpex do
   end
 
   # Open the View menu, then click the file-nav toggle (same helper as spex 10).
+  # The View menu stays open after a tick box is clicked, and while it is open
+  # it takes the keyboard (a Ctrl+Home goes nowhere) and the next click on its
+  # icon only closes it: Esc closes it, as a user would.
   defp toggle_file_nav do
     Probes.click_element("icon_menu_view")
     Process.sleep(200)
     Probes.click_element("icon_menu_view_file_nav")
-    Process.sleep(500)
+    Process.sleep(300)
+    Probes.send_keys("escape", [])
+    Process.sleep(300)
   end
 
   defp file_nav_visible? do
@@ -204,7 +209,12 @@ defmodule Quillex.InputFocusRoutingSpex do
         ensure_file_nav_visible()
 
         # A document opened earlier in this VM comes back at its remembered
-        # viewport (buffer-view restore); this scenario needs the top.
+        # viewport (buffer-view restore); this scenario needs the top. Click
+        # the document first: an earlier scenario may leave the nav focused,
+        # and Ctrl+Home in the tree does not move the document (QA B-056).
+        {bx, by} = @buffer_point
+        Probes.click(bx, by)
+        Process.sleep(300)
         Probes.send_keys("home", [:ctrl])
         Process.sleep(300)
 

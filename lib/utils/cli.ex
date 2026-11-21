@@ -73,7 +73,13 @@ defmodule Quillex.CLI do
       # already the cwd, which is what ViewStore seeded file_nav_path from.
       Quillex.RadixCache.ViewStore.open_file_nav()
     else
-      {:ok, _info} = Quillex.API.FileAPI.open(path)
+      # The path came from a shell: a file Quillex cannot open is a message in
+      # the editor, as File > Open shows it, not an editor that fails to start
+      # (QA B-330).
+      case Quillex.API.FileAPI.open(path) do
+        {:ok, _info} -> :ok
+        {:error, message} -> Quillex.RadixCache.ViewStore.show_status(message, :error)
+      end
     end
 
     :ignore

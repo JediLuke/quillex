@@ -14,6 +14,7 @@ defmodule Quillex.SearchFieldBehaviourSpex do
   use SexySpex
 
   alias ScenicMcp.Probes
+  alias Quillex.TestHelpers.RealKeys
 
   setup_all do
     case Application.ensure_all_started(:quillex) do
@@ -190,6 +191,79 @@ defmodule Quillex.SearchFieldBehaviourSpex do
         assert wait_until(fn -> pane_state().query == "needle in the haystack" end),
                "the pasted text should reach the pane: #{inspect(pane_state().query)}"
 
+        {:ok, context}
+      end
+    end
+  end
+
+  # QA B-011: Ctrl+Shift+H and Edit ▸ Replace in Project gave the keyboard to
+  # the replacement field without opening its row. The field had never been
+  # built, so everything typed went nowhere.
+  defp pane_closed do
+    Quillex.TestHelpers.AppReset.reset!()
+    Process.sleep(500)
+    refute root_scene().assigns.state.show_project_search
+  end
+
+  defp type_real(word), do: word |> String.graphemes() |> Enum.each(&RealKeys.letter(&1, []))
+
+  defp replace_text, do: field_state(:search_pane_replace_field).lines |> Enum.join()
+
+  spex "Replace in Project opens the replacement row" do
+    scenario "Ctrl+Shift+H, then typing, fills the replacement field" do
+      given_ "the pane closed", context do
+        pane_closed()
+        {:ok, context}
+      end
+
+      when_ "Ctrl+Shift+H is pressed and a word typed", context do
+        Probes.send_keys("h", [:ctrl, :shift])
+        Process.sleep(1_200)
+        type_real("pin")
+        Process.sleep(600)
+        {:ok, context}
+      end
+
+      then_ "the row is open and holds the word", context do
+        assert pane_state().replace_open?,
+               "Replace in Project must show the replacement field"
+
+        assert replace_text() == "pin"
+        {:ok, context}
+      end
+
+      then_ "cleanup: the pane closed again, for the scenarios after", context do
+        pane_closed()
+        {:ok, context}
+      end
+    end
+
+    scenario "Edit ▸ Replace in Project, by mouse, does the same" do
+      given_ "the pane closed", context do
+        pane_closed()
+        {:ok, context}
+      end
+
+      when_ "the menu item is clicked and a word typed", context do
+        Probes.click_element("icon_menu_edit")
+        Process.sleep(400)
+        Probes.click_element("icon_menu_edit_replace_in_project")
+        Process.sleep(1_200)
+        type_real("pin")
+        Process.sleep(600)
+        {:ok, context}
+      end
+
+      then_ "the row is open and holds the word", context do
+        assert pane_state().replace_open?,
+               "Replace in Project must show the replacement field"
+
+        assert replace_text() == "pin"
+        {:ok, context}
+      end
+
+      then_ "cleanup: the pane closed again, for the scenarios after", context do
+        pane_closed()
         {:ok, context}
       end
     end

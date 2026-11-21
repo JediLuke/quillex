@@ -1,0 +1,59 @@
+--- a/lib/utils/external_file_sync.ex
++++ b/lib/utils/external_file_sync.ex
+@@ -89,7 +89,7 @@
+       |> Map.new(fn ref ->
+         case Map.get(state.entries, ref.uuid) do
+           %{path: path} = existing when path == ref.path ->
+-            {ref.uuid, %{existing | ref: ref}}
++            {ref.uuid, %{existing | ref: ref, disk: settled_disk(existing, ref)}}
+ 
+           _new_or_repointed ->
+             {ref.uuid, %{ref: ref, path: ref.path, disk: disk_state(ref.path)}}
+@@ -99,6 +99,17 @@
+     %{state | entries: entries}
+   end
+ 
++  # A buffer marked "changed on disk" and then undone back to its saved text
++  # has nothing unsaved left. Forget the disk state it was marked against, so
++  # the next poll reconciles it like any clean buffer and reloads it; the
++  # unchanged disk would otherwise keep it stale for good, and Save would
++  # write the stale text over the outside edit (QA B-199). Only on that
++  # transition: a reload that fails would otherwise be retried every poll.
++  defp settled_disk(%{ref: %{dirty?: true}}, %{dirty?: false, external_change: :modified}),
++    do: :unknown
++
++  defp settled_disk(%{disk: disk}, _ref), do: disk
++
+   defp poll_entries(state) do
+     entries =
+       Map.new(state.entries, fn {uuid, entry} ->
+--- a/test/files/external_file_sync_test.exs
++++ b/test/files/external_file_sync_test.exs
+@@ -70,6 +70,27 @@
+     assert status_message() =~ "unsaved edits preserved"
+   end
+ 
++  # QA B-199: the entry kept the disk state the buffer was marked against, so
++  # every later poll was a no-op and the clean buffer stayed stale.
++  test "undoing back to the saved text after an external write reloads the disk",
++       %{path: path, ref: ref} do
++    assert {:ok, _dirty} = Buffer.dispatch(ref, {:insert, "local ", :at_cursor})
++    File.write!(path, "external replacement")
++    :ok = ExternalFileSync.poll_now()
++    assert {:ok, %{ref: %{external_change: :modified}}} = Buffer.fetch(ref)
++
++    assert {:ok, undone} = Buffer.dispatch(ref, :undo)
++    refute undone.ref.dirty?
++
++    :ok = ExternalFileSync.poll_now()
++    ViewStore.sync()
++
++    assert {:ok, snapshot} = Buffer.fetch(ref)
++    assert snapshot.lines == ["external replacement"]
++    assert snapshot.ref.external_change == nil
++    assert status_message() == "Reloaded #{Path.basename(path)} from disk"
++  end
++
+   test "deleting a backing file preserves the buffer and marks it", %{path: path, ref: ref} do
+     File.rm!(path)
+ 

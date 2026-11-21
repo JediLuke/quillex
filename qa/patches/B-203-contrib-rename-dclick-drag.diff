@@ -1,0 +1,125 @@
+diff -ru a/lib/components/side_nav/reducer.ex b/lib/components/side_nav/reducer.ex
+--- a/lib/components/side_nav/reducer.ex	2026-10-17 10:30:16.128649356 +0800
++++ b/lib/components/side_nav/reducer.ex	2026-10-17 10:30:16.128762496 +0800
+@@ -389,6 +389,33 @@
+     do: %{state | rename_anchor: 0, rename_caret: String.length(value)}
+ 
+   @doc """
++  Select the word around grapheme `index` (a double-click), by the one-line
++  TextField's double-click rule: a run of word characters (`\\w`), so in
++  `notes.txt` it is `notes`. The caret goes to the word's start, as the
++  TextField's does. Off a word (a space, past the end) the caret just moves
++  there (QA B-203).
++  """
++  def rename_select_word(%State{rename_value: value} = state, index) do
++    graphemes = String.graphemes(value)
++    word? = &(is_binary(&1) and Regex.match?(~r/\w/u, &1))
++
++    at =
++      cond do
++        word?.(Enum.at(graphemes, index)) -> index
++        index > 0 and word?.(Enum.at(graphemes, index - 1)) -> index - 1
++        true -> nil
++      end
++
++    if at do
++      from = rename_skip_left(at, graphemes, word?)
++      to = rename_skip_right(at, graphemes, word?)
++      %{state | rename_anchor: to, rename_caret: from}
++    else
++      rename_move(state, {:at, index})
++    end
++  end
++
++  @doc """
+   Insert `text` at the caret and leave the caret after what was inserted.
+   A selection is replaced by `text`.
+   """
+diff -ru a/lib/components/side_nav/side_nav.ex b/lib/components/side_nav/side_nav.ex
+--- a/lib/components/side_nav/side_nav.ex	2026-10-17 10:30:16.129538131 +0800
++++ b/lib/components/side_nav/side_nav.ex	2026-10-17 10:30:16.129624700 +0800
+@@ -71,6 +71,10 @@
+   # Pointer travel, in pixels, before a press becomes a drag rather than a click.
+   @drag_threshold 6
+ 
++  # Two presses on one spot of the rename box this close together are a
++  # double-click: the one-line TextField's figure (its @double_click_ms).
++  @rename_double_click_ms 400
++
+   # How long the pointer must rest on a collapsed directory before it springs
+   # open. Long enough not to fire while merely crossing a folder on the way
+   # somewhere else; short enough not to feel stuck.
+@@ -342,6 +346,30 @@
+     {:noreply, assign(scene, state: Drag.stop(scene.assigns.state))}
+   end
+ 
++  # A drag in the rename box selects from the press to the pointer, as in
++  # every other one-line field (QA B-203). The press captured the pointer, so
++  # the moves arrive from anywhere; off either end the index clamps to it.
++  def handle_input(
++        {:cursor_pos, {x, _y}},
++        _context,
++        %{assigns: %{rename_drag: item_id, state: %State{renaming_id: item_id}}} = scene
++      ) do
++    index = Renderizer.rename_index_at(scene.assigns.state, item_id, x)
++    update_rename(scene, &Reducer.rename_select_to(&1, {:at, index}))
++  end
++
++  # The release ends it, even when the rename itself ended mid-drag (Enter,
++  # Escape): the capture must not outlive the button.
++  def handle_input(
++        {:cursor_button, {:btn_left, 0, _mods, _coords}},
++        _context,
++        %{assigns: %{rename_drag: item_id}} = scene
++      )
++      when not is_nil(item_id) do
++    :ok = release_input(scene, [:cursor_pos, :cursor_button])
++    {:noreply, assign(scene, rename_drag: nil)}
++  end
++
+   def handle_input(
+         {:cursor_pos, {x, y}},
+         _context,
+@@ -529,16 +557,38 @@
+   # away: opening the file there ended the rename and sent the keys meant
+   # for the name into the document (QA B-119). It places the caret, and
+   # Shift+click selects up to it, as in every other one-line field (B-197).
++  # A second press on the same spot within @rename_double_click_ms selects
++  # the word; a plain press holds the pointer, so a drag selects (B-203).
+   def handle_input(
+         {:cursor_button, {:btn_left, 1, mods, {x, _y}}},
+         {:row_click, item_id},
+         %{assigns: %{state: %State{renaming_id: item_id}}} = scene
+       ) do
+-    motion = {:at, Renderizer.rename_index_at(scene.assigns.state, item_id, x)}
++    index = Renderizer.rename_index_at(scene.assigns.state, item_id, x)
++    now = :erlang.monotonic_time(:millisecond)
++
++    double? =
++      case scene.assigns[:rename_last_press] do
++        {^item_id, ^index, at} -> now - at < @rename_double_click_ms
++        _ -> false
++      end
++
++    cond do
++      :shift in mods ->
++        update_rename(scene, &Reducer.rename_select_to(&1, {:at, index}))
+ 
+-    if :shift in mods,
+-      do: update_rename(scene, &Reducer.rename_select_to(&1, motion)),
+-      else: update_rename(scene, &Reducer.rename_move(&1, motion))
++      double? ->
++        scene
++        |> assign(rename_last_press: nil)
++        |> update_rename(&Reducer.rename_select_word(&1, index))
++
++      true ->
++        :ok = capture_input(scene, [:cursor_pos, :cursor_button])
++
++        scene
++        |> assign(rename_drag: item_id, rename_last_press: {item_id, index, now})
++        |> update_rename(&Reducer.rename_move(&1, {:at, index}))
++    end
+   end
+ 
+   # Handle click on ROW - navigate to item (full row is clickable)

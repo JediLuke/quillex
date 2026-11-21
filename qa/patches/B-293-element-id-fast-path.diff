@@ -1,0 +1,15 @@
+--- a/lib/components/side_nav/renderizer.ex
++++ b/lib/components/side_nav/renderizer.ex
+@@ -592,7 +592,11 @@
+   """
+   def element_id(prefix, item_id) do
+     id = "#{prefix}#{item_id}"
+-    if length(String.codepoints(id)) <= 255, do: String.to_atom(id), else: id
++    # byte_size first: this runs for every row on every scroll step (B-291),
++    # and a name of at most 255 bytes is at most 255 codepoints.
++    if byte_size(id) <= 255 or length(String.codepoints(id)) <= 255,
++      do: String.to_atom(id),
++      else: id
+   end
+ 
+   @doc """

@@ -1,0 +1,22 @@
+--- a/test/support/test_helpers/app_reset.ex
++++ b/test/support/test_helpers/app_reset.ex
+@@ -93,6 +93,11 @@
+ 
+   And the current line and column highlights, off by default: 40_view_guides
+   turns both on from the View menu and leaves them on.
++
++  And the sidebar's width, 250 by default: 31 and 60 drag it, and opening
++  the project search pane widens it to at least 360, the pane's minimum. A
++  file that measures rows against the sidebar (27's sideways wheel needs a
++  row wider than it) then ran against whatever width the last file left.
+   """
+   def reset_display! do
+     Quillex.RadixCache.ViewStore.set_chrome_zoom(100)
+@@ -109,6 +114,7 @@
+ 
+     Quillex.RadixCache.ViewStore.set_current_line_highlight(false)
+     Quillex.RadixCache.ViewStore.set_current_column_highlight(false)
++    Quillex.RadixCache.ViewStore.set_file_nav_width(250)
+ 
+     :ok
+   end

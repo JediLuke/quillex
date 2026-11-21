@@ -111,14 +111,11 @@ defmodule Quillex.PropertyTestsSpex do
           execute_cursor_op(op)
           Process.sleep(30)
 
-          # Check bounds after each operation
-          cursor_pos = get_cursor_position()
-
-          if cursor_pos do
-            {line, col} = cursor_pos
-            assert line >= 1, "Cursor line must be >= 1 after op #{idx}: #{inspect(op)}"
-            assert col >= 1, "Cursor col must be >= 1 after op #{idx}: #{inspect(op)}"
-          end
+          # Check bounds after each operation. A missing cursor is a failure,
+          # not a reason to skip the check (QA B-288).
+          {line, col} = get_cursor_position()
+          assert line >= 1, "Cursor line must be >= 1 after op #{idx}: #{inspect(op)}"
+          assert col >= 1, "Cursor col must be >= 1 after op #{idx}: #{inspect(op)}"
         end
 
         {:ok, context}
@@ -126,20 +123,16 @@ defmodule Quillex.PropertyTestsSpex do
 
       then_ "cursor should still be at a valid position" do
         # Final verification
-        cursor_pos = get_cursor_position()
+        {line, col} = get_cursor_position()
+        IO.puts("\nFinal cursor position: line=#{line}, col=#{col}")
 
-        if cursor_pos do
-          {line, col} = cursor_pos
-          IO.puts("\nFinal cursor position: line=#{line}, col=#{col}")
+        assert line >= 1, "Final cursor line must be >= 1"
+        assert col >= 1, "Final cursor col must be >= 1"
 
-          assert line >= 1, "Final cursor line must be >= 1"
-          assert col >= 1, "Final cursor col must be >= 1"
-
-          # Also verify we can type at this position (proves it's valid)
-          Probes.send_text("X")
-          Process.sleep(100)
-          assert Query.text_visible?("X"), "Should be able to type at cursor position"
-        end
+        # Also verify we can type at this position (proves it's valid)
+        Probes.send_text("X")
+        Process.sleep(100)
+        assert Query.text_visible?("X"), "Should be able to type at cursor position"
 
         :ok
       end
@@ -453,12 +446,7 @@ defmodule Quillex.PropertyTestsSpex do
     end
   end
 
-  defp get_cursor_position do
-    # Try to get cursor position from semantic info
-    try do
-      SemanticHelpers.get_cursor_position()
-    rescue
-      _ -> nil
-    end
-  end
+  # The drawn cursor, from the semantic info: `{line, col}`, or nil when the
+  # editor publishes none (callers match on the tuple, so nil fails them).
+  defp get_cursor_position, do: SemanticHelpers.get_cursor_position()
 end

@@ -1,0 +1,13 @@
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ do_save/1
+           {:error, :no_path} ->
+             show_file_picker_save(scene)
+ 
++          # Closed by a Ctrl+W whose :radix_buffers snapshot has not reached
++          # this scene yet: nothing left to save (QA B-320, as B-317).
++          {:error, :not_found} ->
++            {:noreply, scene}
++
+           {:error, reason} ->
+             show_status(scene, save_failed(reason), :error)

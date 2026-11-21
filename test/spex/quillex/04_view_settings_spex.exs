@@ -38,11 +38,28 @@ defmodule Quillex.ViewSettingsSpex do
   # ===========================================================================
 
   # Toggle line numbers via View menu
+  # A tick box keeps the menu open, and clicking the open menu's icon closes
+  # it, so a toggle that finds the menu open (toggle_word_wrap leaves it so)
+  # would click into the editor: Escape before and after.
   defp toggle_line_numbers do
+    Probes.send_keys("escape", [])
+    Process.sleep(200)
     Probes.click_element("icon_menu_view")
     Process.sleep(200)
     Probes.click_element("icon_menu_view_line_numbers")
     Process.sleep(300)
+    Probes.send_keys("escape", [])
+    Process.sleep(200)
+  end
+
+  # "1"/"2" as rendered text also match the status bar ("Ln 3, Col 19") and
+  # any open menu ("Text Size 24"), so ask the store and the gutter instead.
+  defp line_numbers_shown? do
+    root = :sys.get_state(Process.whereis(Quillex.RootScene))
+    {:ok, [pid | _]} = Scenic.Scene.child(root, :buffer_pane)
+    pane = :sys.get_state(pid, 30_000).assigns.state
+
+    Quillex.RadixCache.ViewStore.get_state().show_line_numbers and pane.show_line_numbers
   end
 
   # Toggle word wrap via View menu
@@ -71,11 +88,17 @@ defmodule Quillex.ViewSettingsSpex do
     end
   end
 
+  # Escape before and after, as toggle_line_numbers/0: an open View menu
+  # closes on a second icon click and eats the next key (QA B-019, B-116).
   defp toggle_word_wrap do
+    Probes.send_keys("escape", [])
+    Process.sleep(200)
     Probes.click_element("icon_menu_view")
     Process.sleep(200)
     Probes.click_element("icon_menu_view_word_wrap")
     Process.sleep(300)
+    Probes.send_keys("escape", [])
+    Process.sleep(200)
   end
 
   # Get tab count from semantic viewport
@@ -99,7 +122,7 @@ defmodule Quillex.ViewSettingsSpex do
     Process.sleep(400)
     # If the buffer was dirty, a dialog appeared — discard changes and close.
     if Query.text_visible?("Unsaved Changes") do
-      Probes.send_keys("d", [])
+      Probes.click_element("unsaved_prompt_btn_discard")
       Process.sleep(400)
     end
   end
@@ -173,24 +196,8 @@ defmodule Quillex.ViewSettingsSpex do
         {:ok, context}
       end
 
-      then_ "line number '1' should be visible in the UI" do
-        assert Query.text_visible?("1"),
-               "Line number 1 should be visible by default"
-
-        :ok
-      end
-
-      then_ "line number '2' should be visible for second line" do
-        assert Query.text_visible?("2"),
-               "Line number 2 should be visible for second line"
-
-        :ok
-      end
-
-      then_ "line number '3' should be visible for third line" do
-        assert Query.text_visible?("3"),
-               "Line number 3 should be visible for third line"
-
+      then_ "the gutter shows line numbers" do
+        assert line_numbers_shown?(), "Line numbers should be shown by default"
         :ok
       end
     end
@@ -201,8 +208,7 @@ defmodule Quillex.ViewSettingsSpex do
 
     scenario "Toggling line numbers changes visibility" do
       given_ "line numbers are currently visible", context do
-        assert Query.text_visible?("1"),
-               "Line number 1 should be visible initially"
+        assert line_numbers_shown?(), "Line numbers should be shown initially"
 
         {:ok, context}
       end
@@ -213,11 +219,8 @@ defmodule Quillex.ViewSettingsSpex do
       end
 
       then_ "the UI should update (toggle has effect)", context do
-        # After toggling, we capture the rendered state
-        # The line numbers might no longer appear in the gutter
-        Process.sleep(200)
-        rendered = Query.rendered_text()
-        {:ok, Map.put(context, :rendered_after_toggle, rendered)}
+        refute line_numbers_shown?(), "Line numbers should be hidden after toggle off"
+        {:ok, context}
       end
 
       when_ "we toggle line numbers back on", context do
@@ -226,14 +229,7 @@ defmodule Quillex.ViewSettingsSpex do
       end
 
       then_ "line numbers should be visible again" do
-        Process.sleep(200)
-
-        assert Query.text_visible?("1"),
-               "Line number 1 should be visible after toggle on"
-
-        assert Query.text_visible?("2"),
-               "Line number 2 should be visible after toggle on"
-
+        assert line_numbers_shown?(), "Line numbers should be shown after toggle on"
         :ok
       end
     end
@@ -552,14 +548,12 @@ defmodule Quillex.ViewSettingsSpex do
       end
 
       then_ "semantic layer should report cursor position" do
-        cursor = SemanticHelpers.get_cursor_position()
         # Cursor should be at line 1, column 1 (or similar)
-        # The exact values depend on indexing (0-based vs 1-based)
-        if cursor do
-          {line, col} = cursor
-          assert line >= 1, "Cursor line should be >= 1"
-          assert col >= 1, "Cursor column should be >= 1"
-        end
+        # The exact values depend on indexing (0-based vs 1-based). No cursor
+        # published is a failure, not a skip (QA B-288).
+        {line, col} = SemanticHelpers.get_cursor_position()
+        assert line >= 1, "Cursor line should be >= 1"
+        assert col >= 1, "Cursor column should be >= 1"
 
         :ok
       end
@@ -574,13 +568,9 @@ defmodule Quillex.ViewSettingsSpex do
         # Poll rather than read once: the keystroke has to reach the buffer,
         # be published, and be re-rendered into the semantic table before it
         # is observable, and a fixed sleep races that under load.
-        cursor = await_cursor_past_col1(2_000)
-
-        if cursor do
-          {_line, col} = cursor
-          # After "Hello World" (11 chars), cursor should be at column 12
-          assert col > 1, "Cursor should be past column 1 at end of 'Hello World'"
-        end
+        {_line, col} = await_cursor_past_col1(2_000)
+        # After "Hello World" (11 chars), cursor should be at column 12
+        assert col > 1, "Cursor should be past column 1 at end of 'Hello World'"
 
         :ok
       end

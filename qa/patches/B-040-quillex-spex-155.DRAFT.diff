@@ -1,0 +1,109 @@
+diff -ruN a/test/spex/quillex/155_tree_ctrl_click_folder_spex.exs b/test/spex/quillex/155_tree_ctrl_click_folder_spex.exs
+--- a/test/spex/quillex/155_tree_ctrl_click_folder_spex.exs	1970-01-01 08:00:00.000000000 +0800
++++ b/test/spex/quillex/155_tree_ctrl_click_folder_spex.exs	2026-10-17 04:27:55.372603300 +0800
+@@ -0,0 +1,81 @@
++defmodule Quillex.TreeCtrlClickFolderSpex do
++  @moduledoc """
++  QA B-040: Ctrl+click on an open folder in the file tree added it to the
++  selection AND collapsed it, so the files just selected inside it vanished
++  from view. Ctrl and Shift only change the selection, as in Sublime and
++  VS Code; a plain click is what opens and closes a folder.
++  """
++  use SexySpex
++  @moduletag timeout: 120_000
++
++  alias ScenicMcp.Probes
++  alias Quillex.TestHelpers.{AppReset, RealKeys, SemanticProbe}
++
++  defp wait_until(fun, attempts \\ 50) do
++    cond do
++      fun.() -> true
++      attempts == 0 -> false
++      true -> Process.sleep(100) && wait_until(fun, attempts - 1)
++    end
++  end
++
++  setup_all do
++    {:ok, _} = Application.ensure_all_started(:quillex)
++    Process.sleep(1_000)
++    AppReset.reset!()
++    on_exit(fn -> AppReset.reset!() end)
++    :ok
++  end
++
++  defp shown?(path), do: :"item_text_#{path}" in SemanticProbe.ids(~r/item_text_/).index
++
++  defp toggle_file_nav do
++    Probes.click_element("icon_menu_view")
++    Process.sleep(300)
++    Probes.click_element("icon_menu_view_file_nav")
++    Process.sleep(800)
++    RealKeys.key(:key_esc)
++    Process.sleep(300)
++  end
++
++  defp ctrl_click(path) do
++    {:ok, {x, y}} = SemanticProbe.screen_centre("item_text_#{path}")
++    RealKeys.ctrl_click(x, y)
++    Process.sleep(500)
++  end
++
++  spex "Ctrl+click on an open folder keeps it open",
++    tags: [:file_tree, :mouse, :multi_select] do
++    scenario "open config/, Ctrl+click a file in it, then Ctrl+click config/ itself" do
++      given_ "config/ open in the tree, with one of its files Ctrl+clicked", context do
++        toggle_file_nav()
++        config = Path.join(File.cwd!(), "config")
++        assert wait_until(fn -> shown?(config) end), "setup: the tree never showed config/"
++
++        Probes.click_element("item_text_#{config}")
++        [first | _] = config |> File.ls!() |> Enum.sort()
++        child = Path.join(config, first)
++        assert wait_until(fn -> shown?(child) end), "setup: the click did not open config/"
++        Process.sleep(300)
++
++        ctrl_click(child)
++        {:ok, Map.merge(context, %{config: config, child: child})}
++      end
++
++      when_ "config/ itself is Ctrl+clicked", context do
++        ctrl_click(context.config)
++        {:ok, context}
++      end
++
++      then_ "config/ is still open: the selected file is still on screen", context do
++        Process.sleep(300)
++
++        assert shown?(context.child),
++               "Ctrl+click on config/ collapsed it: #{Path.basename(context.child)}, " <>
++                 "selected a moment ago, is no longer drawn"
++
++        {:ok, context}
++      end
++    end
++  end
++end
+diff -ruN a/test/support/test_helpers/real_keys.ex b/test/support/test_helpers/real_keys.ex
+--- a/test/support/test_helpers/real_keys.ex	2026-10-17 04:27:55.372514130 +0800
++++ b/test/support/test_helpers/real_keys.ex	2026-10-17 04:27:55.372587680 +0800
+@@ -82,6 +82,20 @@
+   end
+ 
+   @doc """
++  Left-click at window point `{x, y}` with Ctrl held, the way GLFW reports
++  it: Ctrl pressed on the keyboard and carried in the button event.
++  """
++  def ctrl_click(x, y) when is_number(x) and is_number(y) do
++    send!({:key, {:key_leftctrl, 1, []}})
++    send!({:cursor_pos, {x, y}})
++    send!({:cursor_button, {:btn_left, 1, [:ctrl], {x, y}}})
++    Process.sleep(10)
++    send!({:cursor_button, {:btn_left, 0, [:ctrl], {x, y}}})
++    send!({:key, {:key_leftctrl, 0, [:ctrl]}})
++    :ok
++  end
++
++  @doc """
+   Press a named key with no modifiers, e.g. `key(:key_kpenter)`, or
+   `key(:key_3, "3")` for a key that also types a character. Use the driver's
+   key names (`scenic_driver_local/lib/from_port.ex`).

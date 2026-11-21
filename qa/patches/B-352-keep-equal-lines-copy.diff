@@ -1,0 +1,109 @@
+--- lib/components/text_field/text_field.ex	2026-10-18 21:29:52.723628867 +0800
++++ lib/components/text_field/text_field.ex	2026-10-18 22:17:07.629314716 +0800
+@@ -1231,10 +1231,18 @@
+       new_search_matches = Map.get(buf_state, :search_matches, state.search_matches)
+       new_search_index = Map.get(buf_state, :search_current_index, state.search_current_index)
+ 
++      # Each snapshot brings its own copy of the lines. Equal text keeps the
++      # copy already held: the display cache's key and every old-vs-new check
++      # in the render compare lines, and two copies of a 100,000-line file
++      # compare element by element (~1.4 ms) where one compares by pointer.
++      # A drag held past the view's edge scrolled at half speed (QA B-352).
++      lines_changed? = state.lines != buf_state.data
++      lines = if lines_changed?, do: buf_state.data, else: state.lines
++
+       # Update local state from buffer
+       new_state = %{
+         state
+-        | lines: buf_state.data,
++        | lines: lines,
+           cursor: cursor,
+           display_moves_in_flight: display_moves_in_flight,
+           selection: selection,
+@@ -1288,7 +1296,7 @@
+       # Update scroll content size when lines change (critical for horizontal scrolling)
+       # This ensures the scroll state knows the actual content dimensions
+       new_state =
+-        if state.lines != buf_state.data do
++        if lines_changed? do
+           Reducer.update_scroll_content_size(new_state)
+         else
+           new_state
+--- lib/components/text_field/renderer.ex	2026-10-18 15:47:41.344759821 +0800
++++ lib/components/text_field/renderer.ex	2026-10-18 22:17:59.933067919 +0800
+@@ -769,10 +769,12 @@
+               state.mode != :single_line do
+     {_lines, mapping} = projection(state)
+ 
+-    display_lines
+-    |> windowed_source_runs(mapping, first, last)
++    runs = windowed_source_runs(display_lines, mapping, first, last)
++    texts = run_source_texts(state.lines, runs)
++
++    runs
+     |> Enum.reduce(%{}, fn {source, {first_row, segments}}, acc ->
+-      source_text = Enum.at(state.lines, source - 1, "")
++      source_text = Map.fetch!(texts, source)
+ 
+       case Map.get(highlights, source) do
+         {^source_text, spans} when spans != [] ->
+@@ -1013,10 +1015,17 @@
+     {display_lines, mapping} = projection(state)
+     {first, last} = State.visible_display_range(state, length(display_lines))
+ 
+-    windowed_source_runs(display_lines, mapping, first, last)
+-    |> Enum.filter(fn {source, _run} -> source >= sel_start_line and source <= sel_end_line end)
++    runs =
++      display_lines
++      |> windowed_source_runs(mapping, first, last)
++      |> Enum.filter(fn {source, _run} -> source >= sel_start_line and source <= sel_end_line end)
++      |> Map.new()
++
++    texts = run_source_texts(state.lines, runs)
++
++    runs
+     |> Enum.reduce(graph, fn {source, {first_row, segments}}, acc_graph ->
+-      source_text = Enum.at(state.lines, source - 1, "")
++      source_text = Map.fetch!(texts, source)
+ 
+       # Selected character range on this source line, 0-based, end-exclusive.
+       from = if source == sel_start_line, do: sel_start_col - 1, else: 0
+@@ -1132,6 +1141,7 @@
+     {display_lines, mapping} = projection(state)
+     {first, last} = State.visible_display_range(state, length(display_lines))
+     runs = windowed_source_runs(display_lines, mapping, first, last)
++    texts = run_source_texts(state.lines, runs)
+ 
+     matches
+     |> Enum.with_index()
+@@ -1139,7 +1149,7 @@
+     |> Enum.group_by(fn {{line, _col, _text}, _idx} -> line end)
+     |> Enum.reduce(graph, fn {line, line_matches}, acc_graph ->
+       {first_row, segments} = Map.fetch!(runs, line)
+-      source_text = Enum.at(state.lines, line - 1, "")
++      source_text = Map.fetch!(texts, line)
+       {segments, _summary} = split_fold_summary(state, line, segments)
+ 
+       rows =
+@@ -1224,6 +1234,21 @@
+   defp collect_runs(_texts, _mapping, _row, first, _last, run, acc),
+     do: flush_run(run, first, acc)
+ 
++  # The text of each source line in `runs`, from one walk of the document.
++  # `Enum.at` per drawn row walked it again for every row: ~0.8 ms a row
++  # near the end of a 100,000-line file, a third of a drag tick (QA B-352).
++  defp run_source_texts(_lines, runs) when map_size(runs) == 0, do: %{}
++
++  defp run_source_texts(lines, runs) do
++    {low, high} = runs |> Map.keys() |> Enum.min_max()
++
++    lines
++    |> Enum.slice((low - 1)..(high - 1)//1)
++    |> Enum.with_index(low)
++    |> Enum.filter(fn {_text, source} -> Map.has_key?(runs, source) end)
++    |> Map.new(fn {text, source} -> {source, text} end)
++  end
++
+   defp flush_run(nil, _first, acc), do: acc
+ 
+   defp flush_run({source, start, segments}, first, acc) do

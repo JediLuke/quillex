@@ -1,0 +1,40 @@
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ -1532,6 +1532,20 @@
+     end
+   end
+ 
++  # The pane's document (:radix_pane_main), followed only while Go to Line is
++  # open: a file reloaded from disk under the box changes its "1 to N" (QA
++  # B-212). The box holds the keyboard, so no typing arrives here. A snapshot
++  # already in flight when the box closed finds it closed.
++  def handle_info({{Scenic.PubSub, :data}, {:radix_pane_main, _doc, _ts}}, scene) do
++    case scene.assigns.state do
++      %{show_goto_line: true, goto_line_input: typed} ->
++        {:noreply, update_goto_line(scene, typed)}
++
++      %{show_goto_line: false} ->
++        {:noreply, scene}
++    end
++  end
++
+   # Scenic.PubSub lifecycle notifications — deliberately specific clauses, a
+   # catch-all on {{Scenic.PubSub, _}, _} would swallow :data updates.
+   def handle_info({{Scenic.PubSub, :registered}, _}, scene), do: {:noreply, scene}
+@@ -2004,6 +2018,8 @@
+       |> then(&(&1 |> push_graph(&1.assigns.graph)))
+ 
+     :ok = capture_input(new_scene, [:key, :codepoint, :cursor_button])
++    # Redraws the box's line count when the document changes under it.
++    Scenic.PubSub.subscribe(Quillex.RadixCache.PaneStore.source())
+     {:noreply, new_scene}
+   end
+ 
+@@ -2102,6 +2118,7 @@
+ 
+   defp hide_goto_line(scene) do
+     :ok = release_input(scene, [:key, :codepoint, :cursor_button])
++    :ok = Scenic.PubSub.unsubscribe(Quillex.RadixCache.PaneStore.source())
+ 
+     state = %{
+       scene.assigns.state

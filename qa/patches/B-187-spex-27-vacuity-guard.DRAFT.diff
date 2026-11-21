@@ -1,0 +1,15 @@
+--- a/test/spex/quillex/27_side_nav_scroll_spex.exs
++++ b/test/spex/quillex/27_side_nav_scroll_spex.exs
+@@ -274,6 +274,12 @@
+         Probes.send_scroll(20, 0, @nav_x, @nav_y)
+         Process.sleep(500)
+ 
++        # The horizontal scrollbar is drawn only while some row is wider than
++        # the pane. Without one a sideways wheel is rightly a no-op, which from
++        # outside looks exactly like the bug (QA B-187: a leaked wide pane).
++        assert %{entry: %{screen_bounds: _}} = SemanticProbe.dump({:scrollbar_x_track, :default}),
++               "no row is wider than the navigator; scrolling sideways would be vacuous"
++
+         {:ok, Map.put(context, :before, nav_rows())}
+       end
+ 

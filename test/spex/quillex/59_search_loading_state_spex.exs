@@ -68,7 +68,7 @@ defmodule Quillex.SearchLoadingStateSpex do
     |> Kernel.--(body)
     |> Enum.find(
       &(&1 =~
-          ~r/^(\d+ in \d+ files?  \(\d+ms\)|no matches|searching…|typing…|Type to search|Search [~\/…])/)
+          ~r/^(\d+ of \d+$|no matches$|searching…|typing…|Type to search|Search [~\/…])/)
     )
   end
 
@@ -153,7 +153,7 @@ defmodule Quillex.SearchLoadingStateSpex do
     fills = Enum.uniq(fills ++ row_text_fills())
 
     cond do
-      (status && status =~ ~r/^(\d+ in \d+ files?|no matches)/) and length(statuses) > 1 ->
+      done?(status) and length(statuses) > 1 ->
         %{statuses: statuses, fills: fills}
 
       System.monotonic_time(:millisecond) >= deadline ->
@@ -166,6 +166,10 @@ defmodule Quillex.SearchLoadingStateSpex do
   end
 
   defp in_flight?(status), do: status in ["typing…", "searching…"]
+
+  # A finished search reads "i of N" (the match the arrows are on, of how
+  # many), or "no matches".
+  defp done?(status), do: is_binary(status) and status =~ ~r/^(\d+ of \d+|no matches)$/
 
   # ── The project ───────────────────────────────────────────────────────────
 
@@ -256,12 +260,12 @@ defmodule Quillex.SearchLoadingStateSpex do
                  drew: #{inspect(statuses)}
                """
 
-        assert List.last(statuses) =~ ~r/^\d+ in \d+ files?/,
+        assert done?(List.last(statuses)),
                "and it should end by saying what it found: #{inspect(statuses)}"
 
         # In flight FIRST, results after — not the other way round.
         in_flight_at = Enum.find_index(statuses, &in_flight?/1)
-        done_at = Enum.find_index(statuses, &(&1 =~ ~r/^\d+ in \d+ files?/))
+        done_at = Enum.find_index(statuses, &done?/1)
 
         assert in_flight_at < done_at,
                "the working state has to come before the answer: #{inspect(statuses)}"
@@ -317,7 +321,7 @@ defmodule Quillex.SearchLoadingStateSpex do
       end
 
       then_ "and they went back to full strength once they were the answer", context do
-        assert wait_until(fn -> status_text() =~ ~r/^\d+ in \d+ files?/ end),
+        assert wait_until(fn -> done?(status_text()) end),
                "the search never finished: #{inspect(status_text())}"
 
         assert wait_until(fn -> row_text_fills() == context.settled_fills end),
@@ -332,8 +336,9 @@ defmodule Quillex.SearchLoadingStateSpex do
       end
 
       then_ "and the status line counts them again", context do
-        assert status_text() =~ ~r/^\d+ in \d+ files?  \(\d+ms\)$/,
-               "a finished search says what it found and how long it took: #{inspect(status_text())}"
+        # "needle_1" is needle_12 and needle_16 in each of the 12 files.
+        assert status_text() =~ ~r/^\d+ of 24$/,
+               "a finished search says how many it found: #{inspect(status_text())}"
 
         {:ok, context}
       end

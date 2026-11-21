@@ -1,0 +1,14 @@
+diff -ru a/lib/components/text_field/reducer.ex b/lib/components/text_field/reducer.ex
+--- a/lib/components/text_field/reducer.ex	2026-10-17 04:36:09.990665256 +0800
++++ b/lib/components/text_field/reducer.ex	2026-10-17 04:36:09.991197882 +0800
+@@ -1950,7 +1950,9 @@
+         {left_text, right_text} = String.split_at(current_line, col - 1)
+         updated_line = left_text <> single_line <> right_text
+         new_lines = List.replace_at(lines, line - 1, updated_line)
+-        final_col = col + String.length(single_line)
++        # A codepoint that joins the grapheme before it (skin tone, ZWJ,
++        # combining accent) adds no column (QA B-177).
++        final_col = String.length(left_text <> single_line) + 1
+ 
+         new_state = %{
+           state

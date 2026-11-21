@@ -1,0 +1,24 @@
+--- a/lib/components/search_pane/search_pane.ex	2026-10-17 10:27:29.561569084 +0800
++++ b/lib/components/search_pane/search_pane.ex	2026-10-17 10:27:29.561645734 +0800
+@@ -298,6 +298,21 @@
+     end
+   end
+ 
++  # Ctrl+Alt+Enter (main or keypad): Replace All, the key the find bar answers
++  # to (QA B-034, Q-010), from either field while the replacement row is open.
++  # The same message as the button and as Enter in the replacement, so it only
++  # asks: the host confirms before anything is written (QA B-207). A field
++  # leaves a modified Enter alone, so this is the only answer.
++  defp route_input(
++         {:key, {key, 1, mods}},
++         _context,
++         %{assigns: %{state: %State{focused: true, replace_open?: true} = state}} = scene
++       )
++       when key in [:key_enter, :key_kpenter] and mods in [[:ctrl, :alt], [:alt, :ctrl]] do
++    send_parent_event(scene, {:search_pane, :replace_all, state.replace})
++    {:noreply, scene}
++  end
++
+   defp route_input({:cursor_button, {:btn_left, 1, _mods, coords}}, _context, scene) do
+     click(scene, coords)
+   end

@@ -1,0 +1,49 @@
+diff -ru a/test/side_nav/rename_editing_test.exs b/test/side_nav/rename_editing_test.exs
+--- a/test/side_nav/rename_editing_test.exs	2026-10-17 10:30:41.887264300 +0800
++++ b/test/side_nav/rename_editing_test.exs	2026-10-17 10:30:41.887414249 +0800
+@@ -313,4 +313,45 @@
+              |> Map.fetch!(:rename_value) == ""
+     end
+   end
++
++  # QA B-203: the one-line TextField's double-click rule, a run of \w.
++  describe "double-click selects the word under the pointer" do
++    test "in notes.txt it is notes, the caret at the word's start" do
++      state = renaming("notes.txt", 9) |> Reducer.rename_select_word(2)
++
++      assert Reducer.rename_selected_text(state) == "notes"
++      assert caret(state) == 0
++    end
++
++    test "the extension is a word of its own, and so is a word between spaces" do
++      assert renaming("notes.txt", 0) |> Reducer.rename_select_word(7) |> Reducer.rename_selected_text() ==
++               "txt"
++
++      assert renaming("dir with spaces", 0)
++             |> Reducer.rename_select_word(5)
++             |> Reducer.rename_selected_text() == "with"
++    end
++
++    test "just after a word selects that word; past the end too" do
++      assert renaming("dir with", 0) |> Reducer.rename_select_word(3) |> Reducer.rename_selected_text() ==
++               "dir"
++
++      assert renaming("dir with", 0) |> Reducer.rename_select_word(8) |> Reducer.rename_selected_text() ==
++               "with"
++    end
++
++    test "unicode letters are word characters, a lone dot is not" do
++      assert renaming("café.md", 0) |> Reducer.rename_select_word(1) |> Reducer.rename_selected_text() ==
++               "café"
++
++      off = renaming(". .", 0) |> Reducer.rename_select_word(1)
++      assert Reducer.rename_selection(off) == nil
++      assert caret(off) == 1
++    end
++
++    test "typing replaces the selected word" do
++      state = renaming("notes.txt", 9) |> Reducer.rename_select_word(2) |> Reducer.rename_insert("Q")
++      assert state.rename_value == "Q.txt"
++    end
++  end
+ end

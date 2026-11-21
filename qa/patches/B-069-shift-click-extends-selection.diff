@@ -1,0 +1,253 @@
+# B-069 — Shift+click extends the selection: PARKED patch (shift 20261016-012501)
+#
+# Status: works (spex 104 green with it, red without), but with it spex 23
+# "Clicking below the last line…" fails when run right AFTER spex 104
+# (cursor {2, 3} instead of {2, 5}); 23 alone passes, and 104+23 with the
+# fix disabled passes. Root cause not found. Next step: run 104 then 23 and
+# `qa view` / :sys.get_state the TextField after 104 (last_click_*?
+# text_drag? a remembered Shift?). Apply all three parts, then retest
+# `qa spex 104_… 23_…` before checkpointing.
+#
+# Part 1: contrib (apply in ../scenic-widget-contrib with `patch -p1`)
+--- a/lib/components/text_field/reducer.ex
++++ b/lib/components/text_field/reducer.ex
+@@ -974,7 +974,7 @@
+   end
+ 
+   # Mouse click - check for scrollbar hit first, then focus
+-  def input_to_buffer_action(%State{} = state, {:cursor_button, {:btn_left, 1, _mods, coords}}) do
++  def input_to_buffer_action(%State{} = state, {:cursor_button, {:btn_left, 1, mods, coords}}) do
+     hit_result = State.scrollbar_hit_test(state, coords)
+ 
+     case hit_result do
+@@ -1023,56 +1023,73 @@
+                 false
+             end
+ 
+-          if is_double_click do
+-            # Double-click: select word at click position
+-            case State.word_boundaries_at(state, click_pos) do
+-              {start_col, end_col} ->
+-                new_state = %{
+-                  state
+-                  | focused: true,
+-                    text_drag: nil,
+-                    text_drag_start: nil,
+-                    last_click_time: nil,
+-                    last_click_pos: nil
+-                }
+-
+-                # The range is given END first. A store's cursor sits at the
+-                # second position of a range — that is how a drag works, the
+-                # cursor following the pointer — so a word given start-to-end
+-                # left the cursor after the word, jumping it away from where
+-                # the user had just clicked. Given end-to-start the whole word
+-                # is still selected (stores normalise a reversed range, as
+-                # they must for a right-to-left drag) and the cursor sits at
+-                # the word's start, the nearer of its two ends to the click.
+-                {:double_click_select, new_state,
+-                 {:select_range, {line, end_col}, {line, start_col}}}
+-
+-              nil ->
+-                # No word at position - just move cursor (treat as single click)
+-                new_state = %{
+-                  state
+-                  | focused: true,
+-                    text_drag: true,
+-                    text_drag_start: click_pos,
+-                    last_click_time: now,
+-                    last_click_pos: click_pos
+-                }
+-
+-                {:click_move_cursor, new_state, {:set_cursor, click_pos}}
+-            end
+-          else
+-            # Single click: focus, start text drag for potential selection, and move cursor
+-            new_state = %{
+-              state
+-              | focused: true,
+-                text_drag: true,
+-                text_drag_start: click_pos,
+-                last_click_time: now,
+-                last_click_pos: click_pos
+-            }
+-
+-            # Use :set_cursor for absolute positioning (not :move_cursor which is for relative movement)
+-            {:click_move_cursor, new_state, {:set_cursor, click_pos}}
++          cond do
++            # Shift+click: select from the caret (or the selection's anchor)
++            # to the click, through the contract's {:select_to, pos}. No
++            # drag starts, so the selection keeps its anchor (QA B-069).
++            :shift in mods and false ->
++              new_state = %{
++                state
++                | focused: true,
++                  text_drag: nil,
++                  text_drag_start: nil,
++                  last_click_time: nil,
++                  last_click_pos: nil
++              }
++
++              {:click_move_cursor, new_state, {:select_to, click_pos}}
++
++            is_double_click ->
++              # Double-click: select word at click position
++              case State.word_boundaries_at(state, click_pos) do
++                {start_col, end_col} ->
++                  new_state = %{
++                    state
++                    | focused: true,
++                      text_drag: nil,
++                      text_drag_start: nil,
++                      last_click_time: nil,
++                      last_click_pos: nil
++                  }
++
++                  # The range is given END first. A store's cursor sits at the
++                  # second position of a range — that is how a drag works, the
++                  # cursor following the pointer — so a word given start-to-end
++                  # left the cursor after the word, jumping it away from where
++                  # the user had just clicked. Given end-to-start the whole word
++                  # is still selected (stores normalise a reversed range, as
++                  # they must for a right-to-left drag) and the cursor sits at
++                  # the word's start, the nearer of its two ends to the click.
++                  {:double_click_select, new_state,
++                   {:select_range, {line, end_col}, {line, start_col}}}
++
++                nil ->
++                  # No word at position - just move cursor (treat as single click)
++                  new_state = %{
++                    state
++                    | focused: true,
++                      text_drag: true,
++                      text_drag_start: click_pos,
++                      last_click_time: now,
++                      last_click_pos: click_pos
++                  }
++
++                  {:click_move_cursor, new_state, {:set_cursor, click_pos}}
++              end
++
++            true ->
++              # Single click: focus, start text drag for potential selection, and move cursor
++              new_state = %{
++                state
++                | focused: true,
++                  text_drag: true,
++                  text_drag_start: click_pos,
++                  last_click_time: now,
++                  last_click_pos: click_pos
++              }
++
++              # Use :set_cursor for absolute positioning (not :move_cursor which is for relative movement)
++              {:click_move_cursor, new_state, {:set_cursor, click_pos}}
+           end
+         else
+           nil
+
+# Part 2: add to test/support/test_helpers/real_keys.ex, before `key/2`'s @doc
+  @doc """
+  Left-click at window point `{x, y}` with Shift held, the way GLFW reports
+  it: Shift pressed on the keyboard and carried in the button event.
+  """
+  def shift_click(x, y) when is_number(x) and is_number(y) do
+    send!({:key, {:key_leftshift, 1, []}})
+    send!({:cursor_pos, {x, y}})
+    send!({:cursor_button, {:btn_left, 1, [:shift], {x, y}}})
+    Process.sleep(10)
+    send!({:cursor_button, {:btn_left, 0, [:shift], {x, y}}})
+    send!({:key, {:key_leftshift, 0, [:shift]}})
+    :ok
+  end
+
+
+# Part 3: test/spex/quillex/104_shift_click_extends_selection_spex.exs
+defmodule Quillex.ShiftClickExtendsSelectionSpex do
+  @moduledoc """
+  Shift+click selects from the caret to the clicked point, as in every
+  editor. It used to be a plain click: the caret moved and nothing was
+  selected (QA B-069).
+  """
+  use SexySpex
+  @moduletag timeout: 120_000
+
+  alias ScenicMcp.Probes
+  alias Quillex.TestHelpers.AppReset
+  alias Quillex.TestHelpers.RealKeys
+  alias Quillex.TestHelpers.SemanticHelpers
+
+  defp snapshot(ref) do
+    {:ok, snapshot} = Quillex.Buffer.fetch(ref)
+    snapshot
+  end
+
+  defp wait_until(fun, attempts \\ 30)
+  defp wait_until(_fun, 0), do: false
+
+  defp wait_until(fun, attempts) do
+    if fun.() do
+      true
+    else
+      Process.sleep(100)
+      wait_until(fun, attempts - 1)
+    end
+  end
+
+  # Line 1's middle row is 16 px below the frame top; rows are 24 px apart.
+  defp point(line, dx) do
+    %{x: fx, y: fy} = SemanticHelpers.get_buffer_frame()
+    {fx + dx, fy + 16 + (line - 1) * 24}
+  end
+
+  setup_all do
+    {:ok, _} = Application.ensure_all_started(:quillex)
+    Process.sleep(1_000)
+    AppReset.reset!()
+    :ok
+  end
+
+  spex "Shift+click extends the selection",
+    description: "Click, then Shift+click on another line",
+    tags: [:editing, :selection, :mouse] do
+    scenario "Click in line 1, Shift+click in line 2" do
+      given_ "two lines, caret placed by a click in line 1", context do
+        {:ok, ref} =
+          Quillex.Buffer.new(%{
+            name: "shift-click.txt",
+            data: ["alpha beta gamma", "second line here"]
+          })
+
+        :ok = Quillex.Buffer.activate(ref)
+        on_exit(fn -> Quillex.Buffer.close(ref, :discard) end)
+        Process.sleep(500)
+
+        {x, y} = point(1, 120)
+        Probes.click(x, y)
+
+        assert wait_until(fn -> match?({1, c} when c > 1, snapshot(ref).cursor) end),
+               "the click did not place the caret mid-line 1: #{inspect(snapshot(ref).cursor)}"
+
+        {:ok, Map.merge(context, %{ref: ref, anchor: snapshot(ref).cursor})}
+      end
+
+      when_ "Shift+click further along line 2", context do
+        {x, y} = point(2, 200)
+        RealKeys.shift_click(x, y)
+
+        assert wait_until(fn -> match?({2, _}, snapshot(context.ref).cursor) end),
+               "the Shift+click did not reach line 2: #{inspect(snapshot(context.ref).cursor)}"
+
+        {:ok, context}
+      end
+
+      then_ "the text from the caret to the click is selected", context do
+        snap = snapshot(context.ref)
+        assert snap.selection != nil, "Shift+click selected nothing"
+        %{start: a, end: b} = snap.selection
+        assert Enum.sort([a, b]) == [context.anchor, snap.cursor]
+        assert snap.lines == ["alpha beta gamma", "second line here"]
+        {:ok, context}
+      end
+    end
+  end
+end

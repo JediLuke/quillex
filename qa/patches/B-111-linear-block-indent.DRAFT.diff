@@ -1,0 +1,30 @@
+diff -ru a/lib/buffers/buf_proc/buffer_reducer.ex b/lib/buffers/buf_proc/buffer_reducer.ex
+--- a/lib/buffers/buf_proc/buffer_reducer.ex	2026-10-16 11:52:53.982082135 +0800
++++ b/lib/buffers/buf_proc/buffer_reducer.ex	2026-10-16 11:52:53.982141894 +0800
+@@ -379,8 +379,12 @@
+     {{first, _}, {last, last_col}} = Enum.min_max([a, b])
+     last = if last_col == 1, do: last - 1, else: last
+ 
+-    shifts =
+-      Map.new(first..last, fn n -> {n, fun.(Enum.at(buf.data, n - 1))} end)
++    # One split, one map, one join: an `Enum.at` and a `List.replace_at` per
++    # covered line made Select All + Tab quadratic on a big file (QA B-111).
++    {before_lines, from_first} = Enum.split(buf.data, first - 1)
++    {covered, after_lines} = Enum.split(from_first, last - first + 1)
++    shifted = Enum.map(covered, fun)
++    shifts = first..last |> Enum.zip(shifted) |> Map.new()
+ 
+     if Enum.all?(shifts, fn {_n, {_line, delta}} -> delta == 0 end) do
+       buf
+@@ -393,10 +397,7 @@
+         end
+       end
+ 
+-      data =
+-        Enum.reduce(shifts, buf.data, fn {n, {line, _}}, data ->
+-          List.replace_at(data, n - 1, line)
+-        end)
++      data = before_lines ++ Enum.map(shifted, &elem(&1, 0)) ++ after_lines
+ 
+       {cl, cc} = move.({c.line, c.col})
+ 

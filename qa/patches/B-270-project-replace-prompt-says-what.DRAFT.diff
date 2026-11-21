@@ -1,0 +1,39 @@
+diff -ru a/lib/gui/scenes/root/qlx_root_scene.ex b/lib/gui/scenes/root/qlx_root_scene.ex
+--- a/lib/gui/scenes/root/qlx_root_scene.ex	2026-10-18 02:13:36.935404746 +0800
++++ b/lib/gui/scenes/root/qlx_root_scene.ex	2026-10-18 02:13:36.936668809 +0800
+@@ -3208,8 +3208,7 @@
+           title:
+             "Replace #{match_count} #{project_plural(match_count, "occurrence")} across " <>
+               "#{file_count} #{project_plural(file_count, "file")}?",
+-          message:
+-            "This changes every eligible project-search result. Skipped occurrences are left unchanged.",
++          message: project_replace_message(search.query, replacement),
+           buttons: [{:discard, "Replace All"}, {:cancel, "Cancel"}],
+           default: :cancel
+         },
+@@ -3238,6 +3237,25 @@
+   defp project_plural(1, word), do: word
+   defp project_plural(_count, word), do: word <> "s"
+ 
++  # Replace All writes files it cannot undo, so the prompt says what goes in.
++  # An empty replacement deletes every match and must not read like any other
++  # (QA B-270). The message wraps on spaces only: long values are cut.
++  defp project_replace_message(query, "") do
++    "Every match of #{prompt_quote(query)} is deleted: the replacement is empty. " <>
++      "Skipped occurrences are left unchanged."
++  end
++
++  defp project_replace_message(query, replacement) do
++    "#{prompt_quote(query)} becomes #{prompt_quote(replacement)}. " <>
++      "Skipped occurrences are left unchanged."
++  end
++
++  defp prompt_quote(text) do
++    if String.length(text) > 40,
++      do: "\"" <> String.slice(text, 0, 39) <> "…\"",
++      else: "\"" <> text <> "\""
++  end
++
+   # --- Save Settings as Default ---
+   #
+   # Every other editor writes your preferences back the moment you change one,

@@ -1,0 +1,19 @@
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ -148,11 +148,14 @@
+     end
+   end
+ 
++  # Key repeat (action 2) counts as a press, as in the file finder below:
++  # a held Backspace clears the number, a held digit repeats (QA B-221).
+   defp route_input(
+-         {:key, {key, 1, _mods}},
++         {:key, {key, action, _mods}},
+          _context,
+          %{assigns: %{state: %{show_goto_line: true}}} = scene
+-       ) do
++       )
++       when action in [1, 2] do
+     state = scene.assigns.state
+ 
+     case key do
