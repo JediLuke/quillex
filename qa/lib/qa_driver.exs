@@ -14,7 +14,8 @@ defmodule QaDriver do
   alias Quillex.Buffer, as: BufferAPI
 
   @key_gap_ms 12
-  @qa_tmp "/tmp/quillex_qa"
+  # qa/bin/qa sets QA_TMP: /tmp/quillex_qa by hand, /tmp/quillex_loop_<role> in the dev loop
+  @qa_tmp System.get_env("QA_TMP", "/tmp/quillex_qa")
   @real_home "/home/jedi"
   @worktree Path.expand("../..", __DIR__)
 
@@ -483,7 +484,9 @@ defmodule QaDriver do
   def isolation do
     {uid, 0} = System.cmd("id", ["-u"])
     run_dir = "/run/user/" <> String.trim(uid)
-    bound = MapSet.new([".asdf", ".mix", ".hex", "Telamon"])
+    # The toolchain, plus the one directory that leads to this checkout (and,
+    # in the dev loop, to the shared Xvfb tools beside it).
+    bound = MapSet.new([".asdf", ".mix", ".hex", @worktree |> Path.relative_to(@real_home) |> Path.split() |> hd()])
 
     checks = [
       {"HOME is #{@qa_tmp}/home", System.user_home!() == @qa_tmp <> "/home"},
@@ -492,11 +495,11 @@ defmodule QaDriver do
       {"#{@real_home} holds only the bound toolchain and QA checkouts",
        MapSet.subset?(MapSet.new(File.ls!(@real_home)), bound)},
       {"~/.config/quillex does not exist in here", not File.exists?(@real_home <> "/.config/quillex")},
-      {"the user's main quillex checkout does not exist in here",
-       not File.exists?(@real_home <> "/Telamon/telamon-home-backup/workbench/flx/quillex/mix.exs")},
-      {"the QA worktree's source is read-only", write_refused?(Path.join(@worktree, "qa_isolation_probe"))},
-      {"the QA contrib worktree is read-only",
-       write_refused?(Path.join(@worktree, "../scenic-widget-contrib/qa_isolation_probe"))},
+      {"the user's quillex checkouts do not exist in here",
+       not File.exists?(@real_home <> "/workbench/flx/quillex/mix.exs") and
+         not File.exists?(@real_home <> "/Telamon/telamon-home-backup/workbench/flx/quillex/mix.exs")},
+      {"this checkout's source is read-only", write_refused?(Path.join(@worktree, "qa_isolation_probe"))},
+      {"its dependencies are read-only", write_refused?(Path.join(@worktree, "deps/qa_isolation_probe"))},
       {"/etc is read-only", write_refused?("/etc/qa_isolation_probe")},
       {"a write into the hidden home fails rather than vanishing",
        write_refused?(@real_home <> "/qa_isolation_probe")},

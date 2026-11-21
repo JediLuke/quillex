@@ -4,9 +4,14 @@
 # Everything that runs Quillex code (the QA app, the spex, the unit tests)
 # runs under bwrap, where /home/jedi is an empty, read-only tmpfs. The user's
 # files, ~/.config/quillex and every other checkout do not exist in there.
-# Writable: /tmp/quillex_qa (the fixture tree, the QA home and config), this
-# worktree's _build, tmp/ (ExUnit's @tag :tmp_dir) and qa/.runtime, and a
-# private /tmp. Nothing else.
+# Writable: $QA_TMP (the fixture tree, the QA home and config; /tmp/quillex_qa
+# by hand, /tmp/quillex_loop_<role> in a loop shift), this checkout's _build,
+# tmp/ (ExUnit's @tag :tmp_dir) and qa/.runtime, and a private /tmp. Nothing
+# else.
+#
+# One instance per checkout. In the dev loop (~/workbench/quillex-loop) each
+# role's clone gets its own display, port and $QA_TMP from the environment the
+# loop sets (QA_DISPLAY, QA_PORT, LOOP_ROLE), so the roles never share one.
 #
 #   lifecycle   up | down | restart | status | time | fresh
 #   input       type TEXT | key CHORD... | click X Y [right|middle] [MODS]
@@ -19,7 +24,7 @@
 #   clipboard   clip-set TEXT | clip-get     (the QA display's, never the user's)
 #   escape      eval 'ELIXIR'                (QaDriver is loaded; runs in the sandbox)
 #   verify      format [FILES] | compile | test [ARGS] | spex [FILES]
-#   changes     checkpoint LABEL | changes [REF]
+#               mix ARGS…                    (any mix task, sandboxed, MIX_ENV=test)
 #
 # Coordinates are window pixels, the same space as `qa shot` images.
 # Chords: esc enter tab shift+tab ctrl+v ctrl+shift+z home ctrl+end f3 …
@@ -27,20 +32,22 @@
 set -euo pipefail
 
 QA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROJECT="$(dirname "$QA_DIR")"                # the quillex worktree
-QA_ROOT="$(dirname "$PROJECT")"               # quillex-qa/: every checkout the loop builds
-CONTRIB="$QA_ROOT/scenic-widget-contrib"      # the loop's own contrib worktree
+PROJECT="$(dirname "$QA_DIR")"                # the quillex checkout this driver belongs to
 RT="$QA_DIR/.runtime"
-mkdir -p "$RT/shots" "$RT/tools"
+# Xvfb and xclip, unpacked from their .deb (no sudo here). The dev loop
+# unpacks them once for all its clones and says where in DRIVER_TOOLS.
+TOOLS="${DRIVER_TOOLS:-$RT/tools}"
+mkdir -p "$RT/shots" "$TOOLS"
 
-QA_DISPLAY="${QA_DISPLAY:-:78}"   # TodoMe's loop has :77
-QA_PORT=9977                      # scenic_mcp of the QA app, and of the spex it runs
+QA_DISPLAY="${QA_DISPLAY:-:78}"   # TodoMe's loop has :91-:94, Merlinex's :95-:98
+QA_PORT="${QA_PORT:-9977}"        # scenic_mcp of the QA app, and of the spex it runs
 REAL_PORT=9997                    # scenic_mcp of the user's dev Quillex
 REAL_HOME="/home/jedi"
-QA_TMP="/tmp/quillex_qa"          # everything the QA app may write
+INSTANCE="${LOOP_ROLE:+loop_$LOOP_ROLE}"; INSTANCE="${INSTANCE:-qa}"
+QA_TMP="/tmp/quillex_$INSTANCE"   # everything the QA app may write
 FIXTURE="$QA_TMP/files"           # the app's working directory and file tree
 QA_HOME="$QA_TMP/home"            # $HOME inside the sandbox
-NODE="quillex_qa@127.0.0.1"       # long name on loopback: this host's name resolves to IPv6 link-local
+NODE="quillex_$INSTANCE@127.0.0.1"  # long name on loopback: this host's name resolves to IPv6 link-local
 APP_PID="$RT/app.pid"
 XVFB_PID="$RT/xvfb.pid"
 APP_LOG="$RT/app.log"
@@ -52,7 +59,7 @@ ELIXIR_VSN="$(awk '$1 == "elixir" {print $2}' "$PROJECT/.tool-versions")"
 ERL_BIN="$REAL_HOME/.asdf/installs/erlang/$ERLANG_VSN/bin"
 EX_BIN="$REAL_HOME/.asdf/installs/elixir/$ELIXIR_VSN/bin"
 
-export PATH="$RT/tools/usr/bin:$EX_BIN:$ERL_BIN:$PATH"
+export PATH="$TOOLS/usr/bin:$EX_BIN:$ERL_BIN:$PATH"
 export ERL_EPMD_ADDRESS=127.0.0.1
 cd "$PROJECT"
 
@@ -92,8 +99,8 @@ port_open() { (echo > "/dev/tcp/127.0.0.1/$1") > /dev/null 2>&1; }
 # sandbox_argv [K=V]... fills SANDBOX with the bwrap command line, so callers
 # can run "${SANDBOX[@]}" CMD — under nohup too, which a function can't be.
 #
-# --overlay (for compiles, spex and unit tests): the worktree and the contrib
-# worktree get a throwaway writable overlay. Some spex save files into the
+# --overlay (for compiles, spex and unit tests): the checkout gets a throwaway
+# writable overlay. Some spex save files into the
 # cwd, and Mix touches the sources that depend on a changed struct
 # (File.touch! in Mix.Compilers.Elixir), which fails on a read-only tree.
 # Their writes vanish when the run ends, instead of littering the tree.
@@ -105,12 +112,13 @@ sandbox_argv() {
     shift
     mkdir -p "$PROJECT/test/spex/screenshots"
     overlay=(--overlay-src "$PROJECT" --tmp-overlay "$PROJECT"
-      --overlay-src "$CONTRIB" --tmp-overlay "$CONTRIB"
       --bind "$PROJECT/test/spex/screenshots" "$PROJECT/test/spex/screenshots")
   fi
   local envs=() kv
   for kv in "$@"; do envs+=(--setenv "${kv%%=*}" "${kv#*=}"); done
-  local x11="/tmp/.X11-unix/X${QA_DISPLAY#:}"
+  local x11="/tmp/.X11-unix/X${QA_DISPLAY#:}" tools=()
+  # The tools are under the hidden home when the loop shares them.
+  case "$TOOLS" in "$PROJECT"/*) ;; *) tools=(--ro-bind "$TOOLS" "$TOOLS") ;; esac
   [ -S "$x11" ] || die "no X socket at $x11 — run: qa up"
   mkdir -p "$FIXTURE" "$QA_HOME" "$QA_TMP/config" "$QA_TMP/data" "$QA_TMP/state" "$QA_TMP/cache" "$PROJECT/_build" "$PROJECT/tmp"
   SANDBOX=(bwrap \
@@ -124,7 +132,8 @@ sandbox_argv() {
     --ro-bind "$REAL_HOME/.asdf" "$REAL_HOME/.asdf" \
     --ro-bind "$REAL_HOME/.mix" "$REAL_HOME/.mix" \
     --ro-bind "$REAL_HOME/.hex" "$REAL_HOME/.hex" \
-    --ro-bind "$QA_ROOT" "$QA_ROOT" \
+    --ro-bind "$PROJECT" "$PROJECT" \
+    ${tools[@]+"${tools[@]}"} \
     ${overlay[@]+"${overlay[@]}"} \
     --bind "$PROJECT/_build" "$PROJECT/_build" \
     --bind "$PROJECT/tmp" "$PROJECT/tmp" \
@@ -133,7 +142,7 @@ sandbox_argv() {
     --remount-ro "/run/user/$(id -u)" \
     --unshare-pid --die-with-parent --new-session \
     --clearenv \
-    --setenv PATH "$RT/tools/usr/bin:$EX_BIN:$ERL_BIN:/usr/local/bin:/usr/bin:/bin" \
+    --setenv PATH "$TOOLS/usr/bin:$EX_BIN:$ERL_BIN:/usr/local/bin:/usr/bin:/bin" \
     --setenv HOME "$QA_HOME" \
     --setenv LANG "C.UTF-8" \
     --setenv TERM "dumb" \
@@ -141,7 +150,7 @@ sandbox_argv() {
     --setenv MIX_ENV test \
     --setenv MIX_HOME "$REAL_HOME/.mix" \
     --setenv HEX_HOME "$REAL_HOME/.hex" \
-    --setenv QUILLEX_LOCAL_DEPS 1 \
+    --setenv QA_TMP "$QA_TMP" \
     --setenv SCENIC_LOCAL_TARGET glfw \
     --setenv SCENIC_MCP_TEST_PORT "$QA_PORT" \
     --setenv ERL_EPMD_ADDRESS 127.0.0.1 \
@@ -169,20 +178,20 @@ ensure_tools() {
   local pkg bin
   for pair in xvfb:Xvfb xclip:xclip; do
     pkg="${pair%%:*}"; bin="${pair##*:}"
-    [ -x "$RT/tools/usr/bin/$bin" ] && continue
-    echo "qa: fetching $pkg into $RT/tools" >&2
+    [ -x "$TOOLS/usr/bin/$bin" ] && continue
+    echo "qa: fetching $pkg into $TOOLS" >&2
     local tmp; tmp="$(mktemp -d)"
     (cd "$tmp" && apt-get download "$pkg" > /dev/null 2>&1) || die "apt-get download $pkg failed"
-    dpkg -x "$tmp"/"$pkg"_*.deb "$RT/tools"
+    dpkg -x "$tmp"/"$pkg"_*.deb "$TOOLS"
     rm -rf "$tmp"
-    [ -x "$RT/tools/usr/bin/$bin" ] || die "$bin still missing after unpacking $pkg"
+    [ -x "$TOOLS/usr/bin/$bin" ] || die "$bin still missing after unpacking $pkg"
   done
 }
 
 # ── the fixture tree ────────────────────────────────────────────────────────
 # Only ever this exact path: the guard is the point, not a nicety.
 seed_fixture() {
-  [ "$FIXTURE" = "/tmp/quillex_qa/files" ] || die "refusing to reseed unexpected path $FIXTURE"
+  case "$FIXTURE" in /tmp/quillex_qa/files | /tmp/quillex_loop_*/files) ;; *) die "refusing to reseed unexpected path $FIXTURE" ;; esac
   if [ -d "$FIXTURE" ]; then
     # u+rwX: the fixture has a mode-000 directory and a read-only file.
     chmod -R u+rwX "$FIXTURE" 2> /dev/null || true
@@ -281,7 +290,7 @@ cmd_restart() { app_down; cmd_up; }
 # needs first-run behaviour or a test left config behind.
 cmd_fresh() {
   app_down
-  [ "$QA_TMP" = "/tmp/quillex_qa" ] || die "refusing to wipe unexpected path $QA_TMP"
+  case "$QA_TMP" in /tmp/quillex_qa | /tmp/quillex_loop_builder | /tmp/quillex_loop_reviewer | /tmp/quillex_loop_qa) ;; *) die "refusing to wipe unexpected path $QA_TMP" ;; esac
   chmod -R u+rwX "$QA_TMP" 2> /dev/null || true
   rm -rf --one-file-system "$QA_TMP"
   seed_fixture
@@ -304,7 +313,8 @@ cmd_status() {
     echo "app     down"
   fi
   port_open "$REAL_PORT" && echo "real    the user's dev Quillex is on $REAL_PORT — never touch it" || echo "real    no dev Quillex on $REAL_PORT"
-  echo "branch  quillex $(git -C "$PROJECT" branch --show-current), contrib $(git -C "$CONTRIB" branch --show-current)"
+  echo "branch  $(git -C "$PROJECT" rev-parse --abbrev-ref HEAD) @ $(git -C "$PROJECT" rev-parse --short HEAD) in $PROJECT"
+  echo "port    $QA_PORT · display $QA_DISPLAY · writes $QA_TMP"
   cmd_time
 }
 
@@ -395,67 +405,12 @@ cmd_bigfile() {
   echo "qa: wrote $out ($n lines, $(stat -c %s "$out") bytes) — open it through the UI"
 }
 
-# ── changes: snapshots that never touch a real index or branch ──────────────
-# Both worktrees, same label: quillex into refs/qa/latest of the quillex repo,
-# contrib into refs/qa/latest of the contrib repo.
-snapshot() { # repo_dir label
-  local repo="$1" label="$2"
-  local idx; idx="$(mktemp)"
-  local parent
-  parent="$(git -C "$repo" rev-parse -q --verify refs/qa/latest || git -C "$repo" rev-parse HEAD)"
-  GIT_INDEX_FILE="$idx" git -C "$repo" read-tree HEAD
-  GIT_INDEX_FILE="$idx" git -C "$repo" add -A . > /dev/null 2>&1
-  local tree; tree="$(GIT_INDEX_FILE="$idx" git -C "$repo" write-tree)"
-  rm -f "$idx"
-  local name; name="$(basename "$repo")"
-  if [ "$tree" = "$(git -C "$repo" rev-parse "$parent^{tree}")" ]; then
-    # A repo the setup left untouched still needs a baseline, or its first
-    # real checkpoint would become the baseline and vanish from `qa changes`.
-    git -C "$repo" rev-parse -q --verify refs/qa/baseline > /dev/null || git -C "$repo" update-ref refs/qa/baseline "$parent"
-    echo "qa: $name — no changes since $(git -C "$repo" rev-parse --short "$parent")"
-    return 0
-  fi
-  local commit
-  commit="$(GIT_AUTHOR_NAME='Quillex QA loop' GIT_AUTHOR_EMAIL='qa@localhost' \
-    GIT_COMMITTER_NAME='Quillex QA loop' GIT_COMMITTER_EMAIL='qa@localhost' \
-    git -C "$repo" commit-tree "$tree" -p "$parent" -m "qa: $label")"
-  git -C "$repo" update-ref -m "qa checkpoint: $label" refs/qa/latest "$commit"
-  git -C "$repo" rev-parse -q --verify refs/qa/baseline > /dev/null || git -C "$repo" update-ref refs/qa/baseline "$commit"
-  echo "qa: $name checkpoint $(git -C "$repo" rev-parse --short "$commit") — $label"
-  git -C "$repo" diff --stat "$parent" "$commit" | tail -15
-}
-
-cmd_checkpoint() {
-  local label="${1:?checkpoint needs a label}"
-  snapshot "$PROJECT" "$label"
-  snapshot "$CONTRIB" "$label"
-}
-
-changes_in() { # repo_dir base
-  local repo="$1" base="$2"
-  git -C "$repo" rev-parse -q --verify "$base" > /dev/null || { echo "qa: $(basename "$repo") has no $base yet"; return 0; }
-  local idx; idx="$(mktemp)"
-  GIT_INDEX_FILE="$idx" git -C "$repo" read-tree HEAD
-  GIT_INDEX_FILE="$idx" git -C "$repo" add -A . > /dev/null 2>&1
-  local tree; tree="$(GIT_INDEX_FILE="$idx" git -C "$repo" write-tree)"
-  rm -f "$idx"
-  echo "── $(basename "$repo") ($base → working tree)"
-  git -C "$repo" diff --stat "$base" "$tree"
-}
-
-cmd_changes() {
-  local base="${1:-refs/qa/baseline}"
-  changes_in "$PROJECT" "$base"
-  changes_in "$CONTRIB" "$base"
-}
-
 # ── verification ────────────────────────────────────────────────────────────
-# Changed .ex/.exs files in both worktrees, each formatted by its own repo's
-# config. Source files are read-only inside the sandbox, so this runs on the
+# Changed .ex/.exs files in this checkout, formatted by its config. Source files are read-only inside the sandbox, so this runs on the
 # host; formatting runs no project code.
 cmd_format() {
   local repo files
-  for repo in "$PROJECT" "$CONTRIB"; do
+  for repo in "$PROJECT"; do
     if [ $# -gt 0 ]; then
       files="$(for f in "$@"; do case "$(realpath -m "$f")" in "$repo"/*) realpath -m "$f" ;; esac; done)"
     else
@@ -570,8 +525,10 @@ case "$cmd" in
     echo "qa: spex exit $rc, log $log"
     exit "$rc" ;;
 
-  checkpoint) cmd_checkpoint "${1:-}" ;;
-  changes) cmd_changes "${1:-}" ;;
+  mix)
+    [ $# -ge 1 ] || die "mix needs a task"
+    sandboxed --overlay -- mix "$@" ;;
+  checkpoint | changes) die "'$cmd' belonged to the old QA loop (it wrote refs/qa/*); commit on a branch instead" ;;
 
   -h | --help | help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$cmd' — try: qa help" ;;
