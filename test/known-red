@@ -3,3 +3,19 @@
 # The dev loop's gate and its nightly full run don't count these as new
 # failures; a spex listed here is left out of the full run. Only the branch
 # that makes one pass removes its line; never add one to get a branch green.
+#
+# From the first full run (2026-11-21, develop @ 60e1f60: 16 of 282 files
+# red, load up to 52) and a rerun of those 16 alone (load 50-58): these 9
+# were red both times. The other 7 passed on the rerun and are not listed
+# (206, 246, 247, 251, 254, 27, 89): watch them in the nightly runs. The
+# notes are the first assertion that failed, not a diagnosis; the first four
+# are timing spex, and may be the machine's load rather than the app.
+test/spex/quillex/22_scrollbar_drag_spex.exs  timing: "the thumb drag did not scroll at all" (100,000-line file)
+test/spex/quillex/24_performance_budget_spex.exs  timing: average render 69 ms against the 16.7 ms budget
+test/spex/quillex/119_drag_past_view_edge_spex.exs  timing: held drag in a 100,000-line file (a match failed)
+test/spex/quillex/41_project_search_spex.exs  "a double-clicked tab should stop being provisional"
+test/spex/quillex/44_wrapped_cursor_spex.exs  "The goal column survives a short row": expected truthy, got false
+test/spex/quillex/60_demo_spex.exs  "double-click should select a word, got start {1,5} end {1,1}" (PR #39 has a fix: the word arrives end first)
+test/spex/quillex/82_save_as_replace_prompt_spex.exs  "Esc did not return to the picker"
+test/spex/quillex/88_closing_tree_returns_keyboard_spex.exs  looks for a tree row for the clone's .git ("Element 'item_text_…/.git' not found"): the spex assumes something about the cwd
+test/spex/quillex/141_find_bar_follows_window_resize_spex.exs  "the bar stayed at x=508.0 in a 1000-wide window (… belongs at x=509.0)"

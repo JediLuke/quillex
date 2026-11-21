@@ -423,7 +423,7 @@ cmd_format() {
   done
 }
 
-[ $# -ge 1 ] || { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
+[ $# -ge 1 ] || { sed -n '2,/^set -/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit 64; }
 cmd="$1"; shift
 
 case "$cmd" in
@@ -530,6 +530,6 @@ case "$cmd" in
     sandboxed --overlay -- mix "$@" ;;
   checkpoint | changes) die "'$cmd' belonged to the old QA loop (it wrote refs/qa/*); commit on a branch instead" ;;
 
-  -h | --help | help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h | --help | help) sed -n '2,/^set -/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$cmd' — try: qa help" ;;
 esac
