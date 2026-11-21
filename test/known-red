@@ -1,0 +1,5 @@
+# Tests and spex that already fail on develop, one per line: a spex file
+# (test/spex/…_spex.exs) or a unit test (test/…_test.exs:LINE), then a note.
+# The dev loop's gate and its nightly full run don't count these as new
+# failures; a spex listed here is left out of the full run. Only the branch
+# that makes one pass removes its line; never add one to get a branch green.
