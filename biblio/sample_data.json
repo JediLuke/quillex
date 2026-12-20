@@ -1,0 +1,96 @@
+{
+  "$schema": "https://example.invalid/schemas/quillex-sample/v1.json",
+  "name": "quillex-highlighting-sample",
+  "version": "0.8.2",
+  "description": "Deeply nested JSON — five levels in places — for folding tests.",
+  "numbers": {
+    "integer": 42,
+    "negative": -17,
+    "float": 3.14159,
+    "exponent": 6.02214076e23,
+    "tiny": 1.6e-19,
+    "zero": 0
+  },
+  "literals": {
+    "yes": true,
+    "no": false,
+    "nothing": null
+  },
+  "strings": {
+    "plain": "an ordinary string",
+    "escaped": "line one\nline two\ttabbed \"quoted\" and a backslash \\",
+    "unicode": "em dash — ellipsis … snowman ☃",
+    "empty": ""
+  },
+  "workspace": {
+    "root": "/home/example/projects",
+    "editors": [
+      {
+        "id": "quillex",
+        "language": "elixir",
+        "settings": {
+          "view": {
+            "wordWrap": false,
+            "lineNumbers": true,
+            "theme": {
+              "name": "midnight",
+              "palette": {
+                "background": "#12141a",
+                "foreground": "#d8dee9",
+                "accents": {
+                  "keyword": "#c792ea",
+                  "string": "#c3e88d",
+                  "comment": "#546e7a",
+                  "number": "#f78c6c"
+                }
+              }
+            }
+          },
+          "search": {
+            "caseSensitive": false,
+            "regex": false,
+            "excludes": [
+              "_build/**",
+              "deps/**",
+              "node_modules/**",
+              ".git/**"
+            ],
+            "scope": {
+              "mode": "project",
+              "openBuffersOnly": false,
+              "respectGitignore": true
+            }
+          },
+          "folding": {
+            "enabled": true,
+            "defaultLevel": 2,
+            "maxLevel": 5
+          }
+        }
+      },
+      {
+        "id": "other-editor",
+        "language": "rust",
+        "settings": {
+          "view": {
+            "wordWrap": true,
+            "lineNumbers": false
+          }
+        }
+      }
+    ],
+    "recentFiles": [
+      { "path": "lib/api/buffer_api.ex", "line": 79, "pinned": true },
+      { "path": "lib/utils/highlight.ex", "line": 31, "pinned": false },
+      { "path": "biblio/sample_python.py", "line": 1, "pinned": false }
+    ]
+  },
+  "matrix": [
+    [1, 0, 0, 0],
+    [0, 1, 0, 0],
+    [0, 0, 1, 0],
+    [0, 0, 0, 1]
+  ],
+  "emptyObject": {},
+  "emptyArray": []
+}
