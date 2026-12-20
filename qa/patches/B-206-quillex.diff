@@ -1,0 +1,125 @@
+--- a/lib/utils/search/project.ex
++++ b/lib/utils/search/project.ex
+@@ -12,6 +12,7 @@
+ 
+   alias Quillex.Search.{Backend, Match}
+   alias Quillex.Buffer.Core.Search
++  alias Quillex.Files.TextFile
+ 
+   # How often a search in progress reports in. Short enough that a slow search
+   # visibly fills up, long enough that filling up is not itself the slow part.
+@@ -351,7 +352,9 @@
+   defp splice_file(path, occurrences, replacement, {query, opts}, acc) do
+     case File.read(path) do
+       {:ok, text} ->
+-        lines = String.split(text, "\n")
++        # Split and joined as the editor loads and saves, so a CRLF file's
++        # "\r"s are line endings, not text a pattern can match (QA B-206).
++        {lines, ending} = TextFile.split(text)
+ 
+         # Another program may have changed the file since the search (QA B-104):
+         # a match no longer where it was found is left alone, not spliced blind.
+@@ -363,7 +366,7 @@
+         if current == [] do
+           acc
+         else
+-          write_spliced(path, lines, current, replacement, {query, opts}, acc)
++          write_spliced(path, {lines, ending}, current, replacement, {query, opts}, acc)
+         end
+ 
+       {:error, reason} ->
+@@ -371,12 +374,12 @@
+     end
+   end
+ 
+-  defp write_spliced(path, lines, occurrences, replacement, {query, opts}, acc) do
++  defp write_spliced(path, {lines, ending}, occurrences, replacement, {query, opts}, acc) do
+     text_for = Search.replacer(lines, query, opts, replacement)
+ 
+     new_lines = Search.splice_lines(lines, Enum.map(occurrences, &{&1, text_for.(&1)}))
+ 
+-    case File.write(path, Enum.join(new_lines, "\n")) do
++    case File.write(path, TextFile.join(new_lines, ending)) do
+       :ok -> %{acc | files: acc.files + 1, matches: acc.matches + length(occurrences)}
+       {:error, reason} -> failed(acc, path, reason)
+     end
+@@ -410,8 +413,7 @@
+   end
+ 
+   defp replace_on_disk(path, query, replacement, opts, acc) do
+-    content = File.read!(path)
+-    lines = String.split(content, "\n")
++    {lines, ending} = path |> File.read!() |> TextFile.split()
+     matches = Search.matches(lines, query, opts)
+ 
+     if matches == [] do
+@@ -422,7 +424,7 @@
+       # Spliced exactly as the buffer does.
+       new_lines = Search.splice_lines(lines, Enum.map(matches, &{&1, text_for.(&1)}))
+ 
+-      File.write!(path, Enum.join(new_lines, "\n"))
++      File.write!(path, TextFile.join(new_lines, ending))
+       %{acc | files: acc.files + 1, matches: acc.matches + length(matches)}
+     end
+   end
+--- a/lib/utils/search/backend/elixir.ex
++++ b/lib/utils/search/backend/elixir.ex
+@@ -130,8 +130,10 @@
+     end
+   end
+ 
++  # Lines as the editor holds them: a CRLF's "\r" is no part of the text, so
++  # `$` matches before it and `.*` does not take it (QA B-206).
+   defp matches_in_lines(path, regex, content) do
+-    lines = String.split(content, "\n")
++    {lines, _ending} = Quillex.Files.TextFile.split(content)
+ 
+     lines
+     |> Search.matches_with(regex)
+@@ -140,7 +142,7 @@
+         path: path,
+         line: line,
+         col: col,
+-        text: Enum.at(lines, line - 1) |> String.trim_trailing("\r"),
++        text: Enum.at(lines, line - 1),
+         matched: matched
+       }
+     end)
+--- a/test/search/project_search_test.exs
++++ b/test/search/project_search_test.exs
+@@ -243,6 +243,35 @@
+     assert File.read!(a_path) == "het$ cat\nno match here\nTHE end — het$\n"
+   end
+ 
++  # QA B-206: a file that is not open was matched with each line's "\r" still
++  # on it: `.*` took the CRLF's "\r" (that line was saved LF) and `$` never
++  # matched before one.
++  test "Project.replace_matches keeps a CRLF file's line endings", %{root: root} do
++    path = Path.join(root, "crlf.txt")
++    File.write!(path, "TODO one\r\nkeep\r\nTODO two\r\n")
++    search = {"TODO.*", [regex: true]}
++    {:ok, files} = Project.search(root, "TODO.*", regex: true)
++    {_, matches} = Enum.find(files, fn {p, _} -> p == path end)
++
++    assert Enum.map(matches, & &1.matched) == ["TODO one", "TODO two"]
++
++    assert {:ok, %{files: 1, matches: 2}} =
++             Project.replace_matches([{path, matches}], "DONE", search)
++
++    assert File.read!(path) == "DONE\r\nkeep\r\nDONE\r\n"
++  end
++
++  test "trailing spaces stripped by Project.replace_all leave the CRLFs", %{root: root} do
++    path = Path.join(root, "crlf.txt")
++    File.write!(path, "trail  \r\nnone\r\n")
++
++    assert {:ok, [{^path, [%Match{line: 1, col: 6, matched: "  "}]}]} =
++             Project.search(root, " +$", regex: true)
++
++    assert {:ok, %{files: 1, matches: 1}} = Project.replace_all([path], " +$", "", regex: true)
++    assert File.read!(path) == "trail\r\nnone\r\n"
++  end
++
+   test "Project.replace_all expands a regex template on disk", %{root: root} do
+     path = Path.join(root, "vendor/c.txt")
+ 

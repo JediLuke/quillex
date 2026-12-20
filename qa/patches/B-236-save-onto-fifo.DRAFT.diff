@@ -1,0 +1,126 @@
+diff -ru a/lib/api/buffer_api.ex b/lib/api/buffer_api.ex
+--- a/lib/api/buffer_api.ex	2026-10-17 16:46:52.534006636 +0800
++++ b/lib/api/buffer_api.ex	2026-10-17 16:47:06.171865362 +0800
+@@ -123,7 +123,7 @@
+     with {:ok, snapshot} <- fetch(buf_ref),
+          path when is_binary(path) <- snapshot.ref.path,
+          content = Quillex.Files.TextFile.join(snapshot.lines, snapshot.line_ending),
+-         :ok <- File.write(path, content),
++         :ok <- Quillex.Files.TextFile.write(path, content),
+          {:ok, updated} <- dispatch(buf_ref, {:mark_clean, snapshot.lines}) do
+       {:ok, updated}
+     else
+@@ -145,7 +145,7 @@
+       nil ->
+         with {:ok, snapshot} <- fetch(buf_ref),
+              content = Quillex.Files.TextFile.join(snapshot.lines, snapshot.line_ending),
+-             :ok <- File.write(path, content),
++             :ok <- Quillex.Files.TextFile.write(path, content),
+              {:ok, updated} <-
+                dispatch(buf_ref, [{:set_file_path, path}, {:mark_clean, snapshot.lines}]) do
+           {:ok, updated}
+diff -ru a/lib/api/file_api.ex b/lib/api/file_api.ex
+--- a/lib/api/file_api.ex	2026-10-17 16:46:52.534084956 +0800
++++ b/lib/api/file_api.ex	2026-10-17 16:47:06.171942901 +0800
+@@ -143,7 +143,7 @@
+       {:ok, %{file_path: file_path, data: lines, line_ending: ending, buffer_ref: buf_ref}} ->
+         content = TextFile.join(lines, ending)
+ 
+-        case File.write(file_path, content) do
++        case TextFile.write(file_path, content) do
+           :ok ->
+             # Clean as of the lines written: an edit made meanwhile stays dirty
+             mark_buffer_clean(buf_ref, lines)
+@@ -179,7 +179,7 @@
+       {:ok, %{data: lines, line_ending: ending, buffer_ref: buf_ref}} ->
+         content = TextFile.join(lines, ending)
+ 
+-        case File.write(file_path, content) do
++        case TextFile.write(file_path, content) do
+           :ok ->
+             # Update buffer to associate with new file path and mark clean
+             update_buffer_file_path(file_path)
+diff -ru a/lib/gui/scenes/root/qlx_root_scene.ex b/lib/gui/scenes/root/qlx_root_scene.ex
+--- a/lib/gui/scenes/root/qlx_root_scene.ex	2026-10-17 16:46:52.534198195 +0800
++++ b/lib/gui/scenes/root/qlx_root_scene.ex	2026-10-17 16:47:06.172459068 +0800
+@@ -3677,8 +3677,8 @@
+   defp save_failed(:path_already_open), do: "Save failed: that file is open in another tab"
+ 
+   defp save_failed(reason) when is_atom(reason) do
+-    case :file.format_error(reason) do
+-      ~c"unknown POSIX error" -> "Save failed: #{inspect(reason)}"
++    case Quillex.Files.TextFile.describe_error(reason) do
++      "unknown POSIX error" -> "Save failed: #{inspect(reason)}"
+       words -> "Save failed: #{words}"
+     end
+   end
+diff -ru a/lib/utils/text_file.ex b/lib/utils/text_file.ex
+--- a/lib/utils/text_file.ex	2026-10-17 16:46:52.533864537 +0800
++++ b/lib/utils/text_file.ex	2026-10-17 16:47:06.169681445 +0800
+@@ -18,9 +18,20 @@
+     end
+   end
+ 
++  @doc """
++  Write file content, refusing a FIFO, socket or device that has taken the
++  path: opening one to write waits for a reader that never comes, holding the
++  node's file server, so the editor hangs (QA B-236). A regular file, or
++  nothing there yet, is written as `File.write/2` would.
++  """
++  @spec write(Path.t(), iodata()) :: :ok | {:error, File.posix() | :not_regular_file}
++  def write(path, content) when is_binary(path) do
++    with :ok <- readable_kind(path), do: File.write(path, content)
++  end
++
+   # A FIFO, socket or device never reaches end of file: File.read waits on it
+   # forever, holding the node's file server, so every later open and save
+-  # hangs behind it (QA B-105).
++  # hangs behind it (QA B-105). Writing to one waits the same way (B-236).
+   defp readable_kind(path) do
+     case File.stat(path) do
+       {:ok, %File.Stat{type: type}} when type in [:device, :other] -> {:error, :not_regular_file}
+diff -ru a/test/files/text_file_test.exs b/test/files/text_file_test.exs
+--- a/test/files/text_file_test.exs	2026-10-17 16:46:52.534403354 +0800
++++ b/test/files/text_file_test.exs	2026-10-17 16:47:06.172562387 +0800
+@@ -47,6 +47,41 @@
+     assert result == {:error, :not_regular_file}
+   end
+ 
++  # QA B-236: saving onto a FIFO (Save As onto one, or Ctrl+S after another
++  # program put one at the open file's path) waited for a reader forever,
++  # inside the root scene: the editor hung.
++  @tag :tmp_dir
++  test "write/2 refuses a FIFO instead of waiting for a reader", %{tmp_dir: root} do
++    fifo = Path.join(root, "a_fifo")
++    {_, 0} = System.cmd("mkfifo", [fifo])
++
++    task = Task.async(fn -> TextFile.write(fifo, "saved\n") end)
++
++    result =
++      case Task.yield(task, 2_000) do
++        {:ok, result} ->
++          result
++
++        nil ->
++          # Stuck: a raw reader (no file server) lets the write end.
++          {:ok, reader} = :file.open(String.to_charlist(fifo), [:read, :raw, :binary])
++          Task.await(task)
++          :ok = :file.close(reader)
++          :stuck
++      end
++
++    assert result == {:error, :not_regular_file}
++  end
++
++  @tag :tmp_dir
++  test "write/2 writes a regular file, new or existing", %{tmp_dir: root} do
++    path = Path.join(root, "notes.txt")
++
++    assert TextFile.write(path, "one\n") == :ok
++    assert TextFile.write(path, "two\r\n") == :ok
++    assert File.read!(path) == "two\r\n"
++  end
++
+   describe "split/1 and join/2" do
+     test "pure LF and pure CRLF round-trip byte for byte, the \\r never in a line" do
+       for {content, ending} <- [

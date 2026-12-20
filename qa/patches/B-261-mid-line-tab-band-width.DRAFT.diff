@@ -1,0 +1,41 @@
+--- a/lib/components/text_field/renderer.ex	2026-10-17 23:48:06.135465979 +0800
++++ b/lib/components/text_field/renderer.ex	2026-10-17 23:51:56.384683024 +0800
+@@ -1063,7 +1063,7 @@
+               {lead, max(1, width_before_display_col(state, segment, b - seg_start + 1) - lead)}
+             else
+               {State.string_width(state, String.slice(segment, 0, a - seg_start)),
+-               max(1, State.string_width(state, String.slice(segment, a - seg_start, b - a)))}
++               max(1, width_between(state, segment, a - seg_start, b - seg_start))}
+             end
+ 
+           Primitives.rect(
+@@ -1195,7 +1195,7 @@
+         {lead, width_before_display_col(state, segment, b - seg_start + 1) - lead, row}
+       else
+         {State.string_width(state, String.slice(segment, 0, a - seg_start)),
+-         State.string_width(state, String.slice(segment, a - seg_start, b - a)), row}
++         width_between(state, segment, a - seg_start, b - seg_start), row}
+       end
+     end
+   end
+@@ -2038,6 +2038,20 @@
+     end
+   end
+ 
++  # How wide a row's graphemes from..to (0-based, end-exclusive) are drawn. A
++  # tab reaches the next stop of the ROW: measured alone, a slice's tab went
++  # to the slice's own next stop, and a band over a mid-line tab was painted
++  # too wide (QA B-261). Without a tab the slice alone is enough.
++  defp width_between(%State{} = state, text, from, to) do
++    slice = String.slice(text, from, to - from)
++
++    if String.contains?(slice, "\t"),
++      do:
++        State.string_width(state, String.slice(text, 0, to)) -
++          State.string_width(state, String.slice(text, 0, from)),
++      else: State.string_width(state, slice)
++  end
++
+   # [{segment, source_start, hang}]: `hang` counts the spaces word wrap
+   # swallowed after each segment (before the next one, or at the line's end).
+   defp with_hanging_spaces(starts, source_length) do

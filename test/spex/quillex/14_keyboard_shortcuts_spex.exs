@@ -18,6 +18,7 @@ defmodule Quillex.KeyboardShortcutsSpex do
   alias ScenicMcp.Query
   alias ScenicMcp.Probes
   alias Quillex.TestHelpers.SemanticHelpers
+  alias Quillex.TestHelpers.ScriptInspector
 
   setup_all do
     case Application.ensure_all_started(:quillex) do
@@ -40,7 +41,54 @@ defmodule Quillex.KeyboardShortcutsSpex do
   # ===========================================================================
 
   defp tab_count, do: SemanticHelpers.get_tab_count() || 0
+
+  # Ctrl+D is checked against the BUFFER (QA B-300): "undo me" drawn after
+  # Ctrl+D + Ctrl+Z is exactly what a Ctrl+D that deleted nothing leaves.
+  defp wait_for_lines(expected, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+
+    cond do
+      snapshot.lines == expected ->
+        snapshot.lines
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        snapshot.lines
+
+      true ->
+        Process.sleep(50)
+        wait_for_lines(expected, deadline)
+    end
+  end
+
   defp tab_labels, do: SemanticHelpers.get_tab_labels()
+
+  # The single buffer once Ctrl+W has swapped the last one for a fresh one
+  # (QA B-367), or whatever is open when the deadline passes.
+  defp wait_for_fresh_buffer(old_uuid, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    buffers = Quillex.Buffer.list()
+
+    cond do
+      match?([%{uuid: uuid}] when uuid != old_uuid, buffers) -> buffers
+      System.monotonic_time(:millisecond) >= deadline -> buffers
+      true -> wait_again(fn -> wait_for_fresh_buffer(old_uuid, deadline) end)
+    end
+  end
+
+  # The open buffers once only the one at `path` is left (QA B-367).
+  defp wait_for_only_buffer(path, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    buffers = Quillex.Buffer.list()
+
+    cond do
+      match?([%{path: ^path}], buffers) -> buffers
+      System.monotonic_time(:millisecond) >= deadline -> buffers
+      true -> wait_again(fn -> wait_for_only_buffer(path, deadline) end)
+    end
+  end
+
+  defp wait_again(retry) do
+    Process.sleep(50)
+    retry.()
+  end
 
   # Create a new buffer via the File menu (existing working path — used as
   # setup helper so the keyboard test starts from a known state).
@@ -61,13 +109,19 @@ defmodule Quillex.KeyboardShortcutsSpex do
     Process.sleep(400)
 
     if ScenicMcp.Query.text_visible?("Unsaved Changes") do
-      Probes.send_keys("d", [])
+      Probes.click_element("unsaved_prompt_btn_discard")
       Process.sleep(400)
     end
   end
 
   # Close extra buffers until exactly one remains.
+  # Escape first: a spex that ran before may have left a modal up (Ctrl+W on
+  # a dirty last buffer raises the Unsaved Changes prompt, and Ctrl+D's spex
+  # leaves the buffer dirty), and a modal rightly swallows the shortcut
+  # under test (QA shift 20261015-233501).
   defp close_buffers_until_one_remains do
+    press_escape()
+
     if tab_count() > 1 do
       close_active_buffer_via_menu()
       close_buffers_until_one_remains()
@@ -99,7 +153,8 @@ defmodule Quillex.KeyboardShortcutsSpex do
         close_buffers_until_one_remains()
         count = tab_count()
         assert count == 1, "Setup: should start with exactly 1 tab, got #{count}"
-        {:ok, Map.put(context, :initial_count, count)}
+        before_uuids = Enum.map(Quillex.Buffer.list(), & &1.uuid)
+        {:ok, Map.merge(context, %{initial_count: count, before_uuids: before_uuids})}
       end
 
       when_ "we press Ctrl+N", context do
@@ -118,14 +173,24 @@ defmodule Quillex.KeyboardShortcutsSpex do
         {:ok, context}
       end
 
-      then_ "the new tab should show an untitled buffer name" do
+      then_ "the new tab should show an untitled buffer name", context do
+        # The NEW buffer, active, by its own name (QA B-367): the base tab the
+        # given leaves is normally the boot "untitled", so any tab containing
+        # "untitled" passed whatever Ctrl+N made.
+        [new] = Enum.reject(Quillex.Buffer.list(), &(&1.uuid in context.before_uuids))
+
+        assert Quillex.Buffer.active().uuid == new.uuid,
+               "Ctrl+N's buffer should be the active tab"
+
+        assert String.starts_with?(new.name, "untitled"),
+               "New buffer should be named 'untitled…', got #{inspect(new.name)}"
+
         labels = tab_labels()
-        has_untitled = Enum.any?(labels, &String.contains?(&1, "untitled"))
 
-        assert has_untitled,
-               "New buffer tab should be labelled 'untitled…'. Got: #{inspect(labels)}"
+        assert Enum.any?(labels, &String.contains?(&1, new.name)),
+               "New buffer tab should be labelled #{inspect(new.name)}. Got: #{inspect(labels)}"
 
-        :ok
+        {:ok, context}
       end
 
       then_ "the app is still rendering normally" do
@@ -285,12 +350,32 @@ defmodule Quillex.KeyboardShortcutsSpex do
       end
     end
 
-    scenario "Ctrl+W on the last buffer does not crash (cannot close last buffer)", _context do
-      given_ "there is exactly one tab open", context do
+    scenario "Ctrl+W on the last buffer closes it onto a fresh untitled one", _context do
+      given_ "the only tab open is a clean file", context do
         close_buffers_until_one_remains()
         count = tab_count()
         assert count == 1, "Setup: should have exactly 1 tab, got #{count}"
-        {:ok, context}
+
+        # Clean first (QA B-367): Ctrl+D's spex leaves the base buffer dirty,
+        # and Ctrl+W on it raised the Unsaved Changes prompt, which also kept
+        # the count at one. Closing it by the menu (Discard) leaves a fresh one.
+        if Quillex.Buffer.active().dirty?, do: close_active_buffer_via_menu()
+
+        # A clean untitled buffer is already the empty slate, so Ctrl+W keeps
+        # it (root scene `closing_last_buffer?/2`) and a count check cannot
+        # tell that from a dead shortcut: the last buffer is a FILE instead.
+        path = Path.join(File.cwd!(), "b367_last_#{System.os_time(:microsecond)}.txt")
+        File.write!(path, "the last file\n")
+        :ok = Quillex.TestHelpers.FileOpener.open_file(path)
+        SemanticHelpers.wait_for_tab(Path.basename(path))
+
+        for other <- Quillex.Buffer.list(),
+            other.path != path,
+            do: :ok = Quillex.Buffer.close(other)
+
+        [old] = wait_for_only_buffer(path)
+        refute old.dirty?, "Setup: the only buffer should be clean"
+        {:ok, Map.put(context, :old_uuid, old.uuid)}
       end
 
       when_ "we press Ctrl+W on the only remaining buffer", context do
@@ -299,13 +384,18 @@ defmodule Quillex.KeyboardShortcutsSpex do
         {:ok, context}
       end
 
-      then_ "the tab count is still one (close is silently ignored)" do
-        count = tab_count()
-
-        assert count == 1,
-               "Ctrl+W on the last buffer should be a no-op; tab count should stay 1, got #{count}"
-
-        :ok
+      then_ "one fresh, empty untitled buffer replaces it, with no prompt", context do
+        # The outcome itself (QA B-367): `count == 1` held if Ctrl+W did
+        # nothing or raised the prompt. The last close opens a fresh buffer
+        # first (B-091), so the old uuid is gone.
+        buffers = wait_for_fresh_buffer(context.old_uuid)
+        refute Query.text_visible?("Unsaved Changes"), "Ctrl+W on a clean buffer should not ask"
+        assert [fresh] = buffers, "Ctrl+W should leave one buffer, got #{inspect(buffers)}"
+        assert fresh.uuid != context.old_uuid, "Ctrl+W on the last buffer did not close it"
+        assert fresh.name == "untitled", "the fresh buffer is #{inspect(fresh.name)}"
+        assert {:ok, %{lines: [""]}} = Quillex.Buffer.fetch(fresh)
+        assert tab_count() == 1
+        {:ok, context}
       end
 
       then_ "the app is still rendering normally" do
@@ -336,7 +426,7 @@ defmodule Quillex.KeyboardShortcutsSpex do
         Probes.send_keys("backspace", [])
         Process.sleep(200)
         Probes.send_text("only line")
-        Process.sleep(400)
+        assert wait_for_lines(["only line"]) == ["only line"]
         {:ok, context}
       end
 
@@ -347,11 +437,7 @@ defmodule Quillex.KeyboardShortcutsSpex do
       end
 
       then_ "the original text is gone" do
-        rendered = Query.rendered_text()
-
-        refute String.contains?(rendered, "only line"),
-               "Ctrl+D should have deleted the line. Rendered: #{rendered}"
-
+        assert wait_for_lines([""]) == [""], "Ctrl+D should have deleted the line"
         :ok
       end
 
@@ -382,6 +468,7 @@ defmodule Quillex.KeyboardShortcutsSpex do
         # to register the Up key before Ctrl+D fires in the next step.
         Probes.send_keys("up", [])
         Process.sleep(400)
+        assert wait_for_lines(["first line", "second line"]) == ["first line", "second line"]
         {:ok, context}
       end
 
@@ -391,21 +478,8 @@ defmodule Quillex.KeyboardShortcutsSpex do
         {:ok, context}
       end
 
-      then_ "the first line is gone" do
-        rendered = Query.rendered_text()
-
-        refute String.contains?(rendered, "first line"),
-               "Ctrl+D should have deleted the first line. Rendered: #{rendered}"
-
-        :ok
-      end
-
-      then_ "the second line is still present" do
-        rendered = Query.rendered_text()
-
-        assert String.contains?(rendered, "second line"),
-               "Second line should still be visible after Ctrl+D. Rendered: #{rendered}"
-
+      then_ "the first line is gone and the second line is all that is left" do
+        assert wait_for_lines(["second line"]) == ["second line"]
         :ok
       end
     end
@@ -419,23 +493,23 @@ defmodule Quillex.KeyboardShortcutsSpex do
         Probes.send_keys("backspace", [])
         Process.sleep(100)
         Probes.send_text("undo me")
-        Process.sleep(200)
+        assert wait_for_lines(["undo me"]) == ["undo me"]
         {:ok, context}
       end
 
       when_ "we press Ctrl+D then Ctrl+Z", context do
         Probes.send_keys("d", [:ctrl])
-        Process.sleep(300)
+
+        assert wait_for_lines([""]) == [""],
+               "Ctrl+D deleted nothing: the undo would prove nothing"
+
         Probes.send_keys("z", [:ctrl])
-        Process.sleep(300)
         {:ok, context}
       end
 
       then_ "the deleted line is restored" do
-        rendered = Query.rendered_text()
-
-        assert String.contains?(rendered, "undo me"),
-               "Ctrl+Z should restore the line deleted by Ctrl+D. Rendered: #{rendered}"
+        assert wait_for_lines(["undo me"]) == ["undo me"],
+               "Ctrl+Z should restore the line deleted by Ctrl+D"
 
         :ok
       end
@@ -464,13 +538,16 @@ defmodule Quillex.KeyboardShortcutsSpex do
         {:ok, context}
       end
 
-      then_ "the Find & Replace bar is visible" do
-        rendered = Query.rendered_text()
-        # The search/replace bar renders "Replace:" or "Find:" text
-        has_replace = String.contains?(rendered, "Replace") or String.contains?(rendered, "Find")
+      then_ "the Find & Replace bar is visible, with its replace row" do
+        # Whole drawn items, not a substring of all text. The bar draws its
+        # "Aa" toggle (its query may be prefilled from the word at the caret,
+        # hiding the "Find" placeholder); only the replace row draws the
+        # "Replace" placeholder (QA, spex honesty: "Find" alone used to pass).
+        drawn = ScriptInspector.extract_rendered_text()
+        assert "Aa" in drawn, "Ctrl+H did not open the find bar. Drawn: #{inspect(drawn)}"
 
-        assert has_replace,
-               "Ctrl+H should open Find & Replace. Rendered: #{rendered}"
+        assert "Replace" in drawn,
+               "Ctrl+H opened the find bar without its replace row. Drawn: #{inspect(drawn)}"
 
         :ok
       end

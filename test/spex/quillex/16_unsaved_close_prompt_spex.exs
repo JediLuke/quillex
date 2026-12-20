@@ -30,6 +30,7 @@ defmodule Quillex.UnsavedClosePromptSpex do
   alias ScenicMcp.Probes
   alias Quillex.TestHelpers.SemanticHelpers
   alias Quillex.TestHelpers.FileOpener
+  alias Quillex.TestHelpers.RealKeys
 
   @tmp_dir "/tmp/quillex_close_prompt_test"
 
@@ -72,7 +73,7 @@ defmodule Quillex.UnsavedClosePromptSpex do
 
       # If the buffer was dirty, a dialog will have appeared — discard it.
       if Query.text_visible?("Unsaved Changes") do
-        Probes.send_keys("d", [])
+        Probes.click_element("unsaved_prompt_btn_discard")
         Process.sleep(400)
       end
 
@@ -258,8 +259,8 @@ defmodule Quillex.UnsavedClosePromptSpex do
       end
 
       then_ "cleanup: discard the dirty buffer and remove temp file", context do
-        # Dialog is open — pressing D discards changes and closes the buffer
-        Probes.send_keys("d", [])
+        # Dialog is open — Discard throws the changes away and closes the buffer
+        Probes.click_element("unsaved_prompt_btn_discard")
         Process.sleep(500)
 
         # Defensive: if the dialog somehow remained, escape it so subsequent
@@ -359,8 +360,8 @@ defmodule Quillex.UnsavedClosePromptSpex do
         :ok
       end
 
-      when_ "we press D to discard the changes", context do
-        Probes.send_keys("d", [])
+      when_ "we click Discard", context do
+        Probes.click_element("unsaved_prompt_btn_discard")
         Process.sleep(500)
         {:ok, context}
       end
@@ -456,7 +457,7 @@ defmodule Quillex.UnsavedClosePromptSpex do
         Process.sleep(400)
 
         if Query.text_visible?("Unsaved Changes") do
-          Probes.send_keys("d", [])
+          Probes.click_element("unsaved_prompt_btn_discard")
           Process.sleep(400)
         end
 
@@ -494,7 +495,13 @@ defmodule Quillex.UnsavedClosePromptSpex do
         Probes.send_keys("end", [])
         Process.sleep(50)
         type_text(" — edited")
-        count_before = SemanticHelpers.get_tab_count() || 1
+
+        assert wait_for_active_lines(["original content — edited"]) ==
+                 ["original content — edited"],
+               "the edit should land at the end of the line"
+
+        count_before = SemanticHelpers.get_tab_count()
+        assert is_integer(count_before) and count_before >= 2, "the tab bar should be drawn"
         {:ok, Map.put(context, :count_before, count_before)}
       end
 
@@ -511,8 +518,8 @@ defmodule Quillex.UnsavedClosePromptSpex do
         :ok
       end
 
-      when_ "we press S to save", context do
-        Probes.send_keys("s", [])
+      when_ "we press Enter, which takes the default button: Save", context do
+        RealKeys.key(:key_enter)
         # Allow time for file write and tab removal
         Process.sleep(800)
         {:ok, context}
@@ -528,19 +535,22 @@ defmodule Quillex.UnsavedClosePromptSpex do
       end
 
       then_ "the buffer tab is removed", context do
-        count = SemanticHelpers.get_tab_count() || 0
+        count = SemanticHelpers.get_tab_count()
         expected = context.count_before - 1
 
         assert count == expected,
-               "Tab count should drop to #{expected} after save-and-close. Got: #{count}"
+               "Tab count should drop to #{expected} after save-and-close. Got: #{inspect(count)}"
+
+        refute Path.expand(context.save_file) in Enum.map(Quillex.Buffer.list(), & &1.path),
+               "the saved file's buffer should be closed"
 
         {:ok, context}
       end
 
-      then_ "the file on disk contains the updated content", context do
+      then_ "the file on disk holds exactly the edited text", context do
         disk_content = File.read!(context.save_file)
 
-        assert String.contains?(disk_content, "edited"),
+        assert disk_content == "original content — edited",
                "File on disk should have updated content after save. Got: #{inspect(disk_content)}"
 
         {:ok, context}
@@ -610,7 +620,7 @@ defmodule Quillex.UnsavedClosePromptSpex do
       end
 
       then_ "cleanup: discard to close the dirty buffer" do
-        Probes.send_keys("d", [])
+        Probes.click_element("unsaved_prompt_btn_discard")
         Process.sleep(400)
         :ok
       end
@@ -735,6 +745,324 @@ defmodule Quillex.UnsavedClosePromptSpex do
         File.rm(context.deleted_file)
         {:ok, context}
       end
+    end
+  end
+
+  # ===========================================================================
+  # SPEX 8: The prompt's Save writes the buffer being CLOSED (B-002)
+  # ===========================================================================
+  #
+  # A tab's × does not activate the tab. The prompt's Save used to write the
+  # ACTIVE buffer and then close the clicked one unsaved: the clicked file's
+  # edits were lost and another file was rewritten. Both buffers are dirty
+  # here, so a save of the wrong one shows on disk. The Save button is
+  # clicked with the mouse, which also covers B-003 (a click delivered twice
+  # reached the handler a second time after the prompt had gone).
+
+  defp open_dirty_file(name, original, edit) do
+    path = tmp_file_path(name)
+    File.write!(path, original)
+    :ok = FileOpener.open_file(path)
+    {:ok, _} = SemanticHelpers.wait_for_tab(name, 3000)
+    Process.sleep(300)
+    Probes.send_keys("end", [])
+    Process.sleep(50)
+    type_text(edit)
+    {path, SemanticHelpers.get_selected_tab_id()}
+  end
+
+  defp open_buffer_paths do
+    state = :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
+    Enum.map(state.buffers, & &1.path)
+  end
+
+  spex "UnsavedClosePrompt - Save on an inactive tab's × saves that tab, not the active one",
+    description: "The prompt's Save writes the buffer being closed and only then closes it",
+    tags: [:unsaved_close_prompt, :save, :tab_button, :regression] do
+    scenario "close a dirty background tab by its ×, click Save" do
+      given_ "two dirty file-backed tabs, the second one active", context do
+        Probes.send_keys("escape", [])
+        Process.sleep(200)
+        force_close_all_but_one()
+
+        {path_a, tab_a} = open_dirty_file("background_tab.txt", "alpha original", " alpha edit")
+        {path_b, _tab_b} = open_dirty_file("active_tab.txt", "beta original", " beta edit")
+
+        {:ok,
+         Map.merge(context, %{
+           path_a: path_a,
+           tab_a: tab_a,
+           path_b: path_b,
+           root_pid: Process.whereis(Quillex.RootScene)
+         })}
+      end
+
+      when_ "we click the background tab's × and then the Save button", context do
+        Probes.click_element("tab_bar_close_#{context.tab_a}")
+        Process.sleep(400)
+        # Quoted, as only the prompt's sentence draws it: the tab bar shows the
+        # bare name from the moment the file opened (QA B-368).
+        assert Query.text_visible?(~s("background_tab.txt")),
+               "the prompt should name the clicked tab"
+
+        Probes.click_element("unsaved_prompt_btn_save")
+        Process.sleep(800)
+        {:ok, context}
+      end
+
+      then_ "the clicked tab's file holds its edit and the tab is gone", context do
+        assert File.read!(context.path_a) == "alpha original alpha edit"
+        refute context.path_a in open_buffer_paths()
+        {:ok, context}
+      end
+
+      then_ "the active tab was not written and is still open", context do
+        assert File.read!(context.path_b) == "beta original"
+        assert context.path_b in open_buffer_paths()
+        assert Process.whereis(Quillex.RootScene) == context.root_pid
+        {:ok, context}
+      end
+
+      then_ "cleanup", context do
+        force_close_all_but_one()
+        File.rm(context.path_a)
+        File.rm(context.path_b)
+        {:ok, context}
+      end
+    end
+  end
+
+  spex "UnsavedClosePrompt - Save that fails keeps the buffer open",
+    description: "A read-only file's failed write must not close the only copy of the edits",
+    tags: [:unsaved_close_prompt, :save, :readonly, :regression] do
+    scenario "Ctrl+W on an edited read-only file, click Save" do
+      given_ "an edited read-only file", context do
+        Probes.send_keys("escape", [])
+        Process.sleep(200)
+        force_close_all_but_one()
+        File.rm(tmp_file_path("readonly_close.txt"))
+        {path, _tab} = open_dirty_file("readonly_close.txt", "locked", " edit")
+        File.chmod!(path, 0o444)
+        {:ok, Map.put(context, :path, path)}
+      end
+
+      when_ "we press Ctrl+W and click Save", context do
+        Probes.send_keys("w", [:ctrl])
+        Process.sleep(400)
+        # The then_ below describes the given's own state, so it proves nothing
+        # unless the prompt really opened and the save really failed (QA B-368).
+        assert Query.text_visible?("Unsaved Changes"), "Ctrl+W should ask before closing"
+        Probes.click_element("unsaved_prompt_btn_save")
+        Process.sleep(800)
+        {:ok, context}
+      end
+
+      then_ "the file is unchanged and the buffer is still open with its edit", context do
+        assert Query.text_visible?("Save failed: permission denied"),
+               "the Save click should have tried, and failed, to write"
+
+        assert File.read!(context.path) == "locked"
+        assert context.path in open_buffer_paths()
+        assert active_lines() == ["locked edit"]
+        {:ok, context}
+      end
+
+      then_ "cleanup", context do
+        File.chmod!(context.path, 0o644)
+        force_close_all_but_one()
+        File.rm(context.path)
+        {:ok, context}
+      end
+    end
+  end
+
+  spex "UnsavedClosePrompt - Save on an untitled buffer opens Save As and keeps it",
+    description: "An untitled buffer must not vanish under the Save As picker",
+    tags: [:unsaved_close_prompt, :save, :untitled, :regression] do
+    scenario "Ctrl+W on an edited untitled buffer, click Save" do
+      given_ "an edited untitled buffer beside a clean one", context do
+        Probes.send_keys("escape", [])
+        Process.sleep(200)
+        force_close_all_but_one()
+        Probes.send_keys("n", [:ctrl])
+        Process.sleep(400)
+        type_text("only copy")
+        {:ok, Map.put(context, :count, SemanticHelpers.get_tab_count())}
+      end
+
+      when_ "we press Ctrl+W and click Save", context do
+        Probes.send_keys("w", [:ctrl])
+        Process.sleep(400)
+        Probes.click_element("unsaved_prompt_btn_save")
+        Process.sleep(600)
+        {:ok, context}
+      end
+
+      then_ "the Save As picker is open and the buffer is still there", context do
+        state = :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
+        assert state.show_file_picker
+        assert SemanticHelpers.get_tab_count() == context.count
+        assert active_lines() == ["only copy"]
+        {:ok, context}
+      end
+
+      then_ "cleanup", context do
+        Probes.send_keys("escape", [])
+        Process.sleep(300)
+        force_close_all_but_one()
+        {:ok, context}
+      end
+    end
+  end
+
+  # ===========================================================================
+  # Ctrl+D and Shift+D are not Discard (QA B-009)
+  # ===========================================================================
+
+  spex "UnsavedClosePrompt - no letter key discards",
+    description:
+      "Ctrl+D (Sublime's add-next-occurrence) and Shift+D used to fire the " <>
+        "dialog's destructive button, closing the buffer unsaved (B-009); so " <>
+        "did a bare d, so a word typed straight after Ctrl+W threw the " <>
+        "buffer away (B-013)",
+    tags: [:unsaved_close_prompt, :discard, :qa] do
+    scenario "Ctrl+D and Shift+D, pressed as real keys, leave the dialog up" do
+      given_ "a dirty buffer beside another tab, with the close prompt open", context do
+        Probes.send_keys("escape", [])
+        Process.sleep(200)
+        Probes.send_keys("n", [:ctrl])
+        Process.sleep(400)
+        type_text("keep me")
+        count = SemanticHelpers.get_tab_count()
+        Probes.send_keys("w", [:ctrl])
+        Process.sleep(400)
+        assert Query.text_visible?("Unsaved Changes")
+        {:ok, Map.put(context, :count, count)}
+      end
+
+      when_ "we press Ctrl+D", context do
+        RealKeys.letter("d", [:ctrl])
+        Process.sleep(500)
+        {:ok, context}
+      end
+
+      then_ "the prompt is still up and the buffer untouched", context do
+        assert Query.text_visible?("Unsaved Changes"),
+               "Ctrl+D must not answer the prompt"
+
+        assert SemanticHelpers.get_tab_count() == context.count
+        assert active_lines() == ["keep me"]
+        {:ok, context}
+      end
+
+      when_ "we press Shift+D", context do
+        RealKeys.letter("d", [:shift])
+        Process.sleep(500)
+        {:ok, context}
+      end
+
+      then_ "the prompt is still up and no D was typed", context do
+        assert Query.text_visible?("Unsaved Changes"),
+               "Shift+D must not answer the prompt"
+
+        assert SemanticHelpers.get_tab_count() == context.count
+        assert active_lines() == ["keep me"]
+        {:ok, context}
+      end
+
+      when_ "we type the word dog, as if Ctrl+W had been a slip", context do
+        for letter <- ["d", "o", "g"], do: RealKeys.letter(letter, [])
+        Process.sleep(500)
+        {:ok, context}
+      end
+
+      then_ "the prompt is still up, the buffer kept, and nothing was typed", context do
+        assert Query.text_visible?("Unsaved Changes"),
+               "a bare d must not answer the prompt (B-013)"
+
+        assert SemanticHelpers.get_tab_count() == context.count
+        assert active_lines() == ["keep me"]
+        {:ok, context}
+      end
+
+      then_ "cleanup", context do
+        Probes.send_keys("escape", [])
+        Process.sleep(300)
+        force_close_all_but_one()
+        {:ok, context}
+      end
+    end
+  end
+
+  # ===========================================================================
+  # A button click answers the prompt only (QA B-097, B-038's sibling)
+  # ===========================================================================
+
+  spex "UnsavedClosePrompt - clicking a button does not click the document under it",
+    description:
+      "The editor hears every click in the window; the Cancel button sits " <>
+        "over the document, below its last line, so the click also moved the caret",
+    tags: [:unsaved_close_prompt, :mouse, :qa] do
+    scenario "Ctrl+W on a dirty two-line buffer, click Cancel" do
+      given_ "a dirty two-line buffer beside another tab, caret at the start", context do
+        Probes.send_keys("escape", [])
+        Process.sleep(200)
+        Probes.send_keys("n", [:ctrl])
+        Process.sleep(400)
+        type_text("one")
+        Probes.send_keys("enter", [])
+        type_text("two")
+        Probes.send_keys("home", [:ctrl])
+        Process.sleep(300)
+        assert active_cursor() == {1, 1}
+        {:ok, Map.put(context, :count, SemanticHelpers.get_tab_count())}
+      end
+
+      when_ "we press Ctrl+W and click the prompt's Cancel", context do
+        Probes.send_keys("w", [:ctrl])
+        Process.sleep(400)
+        assert Query.text_visible?("Unsaved Changes")
+        Probes.click_element("unsaved_prompt_btn_cancel")
+        Process.sleep(500)
+        {:ok, context}
+      end
+
+      then_ "the prompt is gone, the buffer kept, and the caret has not moved", context do
+        refute Query.text_visible?("Unsaved Changes")
+        assert SemanticHelpers.get_tab_count() == context.count
+        assert active_lines() == ["one", "two"]
+
+        assert active_cursor() == {1, 1},
+               "the Cancel click reached the document: caret at #{inspect(active_cursor())}"
+
+        {:ok, context}
+      end
+
+      then_ "cleanup", context do
+        force_close_all_but_one()
+        {:ok, context}
+      end
+    end
+  end
+
+  defp active_cursor do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active_buf())
+    snapshot.cursor
+  end
+
+  defp wait_for_active_lines(expected, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active_buf())
+
+    cond do
+      snapshot.lines == expected ->
+        snapshot.lines
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        snapshot.lines
+
+      true ->
+        Process.sleep(50)
+        wait_for_active_lines(expected, deadline)
     end
   end
 end

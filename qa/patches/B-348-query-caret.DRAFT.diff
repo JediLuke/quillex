@@ -1,0 +1,549 @@
+diff -ruN a/lib/gui/query_edit.ex b/lib/gui/query_edit.ex
+--- a/lib/gui/query_edit.ex	1970-01-01 08:00:00.000000000 +0800
++++ b/lib/gui/query_edit.ex	2026-10-18 20:29:11.227040763 +0800
+@@ -0,0 +1,78 @@
++defmodule Quillex.GUI.QueryEdit do
++  @moduledoc """
++  Editing for the one-line queries RootScene draws itself (Go to Line,
++  Search Filename): `{text, caret, all_selected}` in, `{text, caret}` out,
++  the caret a grapheme index. A selected query is replaced by typing and
++  deleted by Backspace/Delete; Left/Home collapse it to the start,
++  Right/End to the end, as a text field does (QA B-348).
++  """
++
++  @type field :: {String.t(), non_neg_integer(), boolean()}
++
++  @spec insert(field, String.t()) :: {String.t(), non_neg_integer()}
++  def insert({_text, _caret, true}, new), do: {new, String.length(new)}
++
++  def insert({text, caret, false}, new) do
++    {before, rest} = String.split_at(text, caret)
++    # Measured on the joined text: a combining mark typed after a letter
++    # joins its grapheme, so the caret must not run one past it.
++    {before <> new <> rest, String.length(before <> new)}
++  end
++
++  @spec backspace(field, [atom]) :: {String.t(), non_neg_integer()}
++  def backspace({_text, _caret, true}, _mods), do: {"", 0}
++
++  def backspace({text, caret, false}, mods) do
++    {before, rest} = String.split_at(text, caret)
++    kept = if :ctrl in mods, do: drop_word_back(before), else: String.slice(before, 0..-2//1)
++    {kept <> rest, String.length(kept)}
++  end
++
++  @spec delete(field, [atom]) :: {String.t(), non_neg_integer()}
++  def delete({_text, _caret, true}, _mods), do: {"", 0}
++
++  def delete({text, caret, false}, mods) do
++    {before, rest} = String.split_at(text, caret)
++    kept = if :ctrl in mods, do: drop_word_forward(rest), else: String.slice(rest, 1..-1//1)
++    {before <> kept, caret}
++  end
++
++  @spec move(field, :left | :right | :home | :end, [atom]) :: {String.t(), non_neg_integer()}
++  def move({text, _caret, true}, dir, _mods) when dir in [:left, :home], do: {text, 0}
++  def move({text, _caret, true}, dir, _mods) when dir in [:right, :end], do: {text, String.length(text)}
++  def move({text, _caret, false}, :home, _mods), do: {text, 0}
++  def move({text, _caret, false}, :end, _mods), do: {text, String.length(text)}
++
++  def move({text, caret, false}, :left, mods) do
++    {before, _} = String.split_at(text, caret)
++    if :ctrl in mods, do: {text, String.length(drop_word_back(before))}, else: {text, max(caret - 1, 0)}
++  end
++
++  def move({text, caret, false}, :right, mods) do
++    {_before, rest} = String.split_at(text, caret)
++
++    if :ctrl in mods,
++      do: {text, String.length(text) - String.length(drop_word_forward(rest))},
++      else: {text, min(caret + 1, String.length(text))}
++  end
++
++  # The find bar's word rule (QA B-173): trailing spaces, then back to the
++  # previous space; forward, the mirror image.
++  defp drop_word_back(text) do
++    text
++    |> String.graphemes()
++    |> Enum.reverse()
++    |> Enum.drop_while(&(&1 == " "))
++    |> Enum.drop_while(&(&1 != " "))
++    |> Enum.reverse()
++    |> Enum.join()
++  end
++
++  defp drop_word_forward(text) do
++    text
++    |> String.graphemes()
++    |> Enum.drop_while(&(&1 == " "))
++    |> Enum.drop_while(&(&1 != " "))
++    |> Enum.join()
++  end
++end
+diff -ruN a/lib/gui/radix_cache/fluxus/radix/qlx_root_scene_state.ex b/lib/gui/radix_cache/fluxus/radix/qlx_root_scene_state.ex
+--- a/lib/gui/radix_cache/fluxus/radix/qlx_root_scene_state.ex	2026-10-18 20:28:08.425048407 +0800
++++ b/lib/gui/radix_cache/fluxus/radix/qlx_root_scene_state.ex	2026-10-18 20:28:42.093948571 +0800
+@@ -121,6 +121,8 @@
+             goto_line_input: "",
+             # Ctrl+A selected the whole number: the next digit replaces it (QA B-334).
+             goto_line_all_selected: false,
++            # Where typing lands in the number, a grapheme index (QA B-348).
++            goto_line_caret: 0,
+             # Search Filename (Mod+P). Same scene-owned popup contract as Go
+             # to Line: RootScene collects the keystrokes and draws the prompt
+             # itself. The file listing is taken once, when the popup opens —
+@@ -129,6 +131,8 @@
+             file_finder_input: "",
+             # Ctrl+A selected the whole query, as goto_line_all_selected.
+             file_finder_all_selected: false,
++            # Where typing lands in the query, as goto_line_caret.
++            file_finder_caret: 0,
+             file_finder_root: nil,
+             file_finder_index: [],
+             file_finder_results: [],
+diff -ruN a/lib/gui/scenes/root/qlx_root_scene.ex b/lib/gui/scenes/root/qlx_root_scene.ex
+--- a/lib/gui/scenes/root/qlx_root_scene.ex	2026-10-18 20:28:08.424646780 +0800
++++ b/lib/gui/scenes/root/qlx_root_scene.ex	2026-10-18 20:29:36.318889404 +0800
+@@ -1,6 +1,7 @@
+ defmodule Quillex.RootScene do
+   use Scenic.Scene
+   alias Quillex.RootScene
++  alias Quillex.GUI.QueryEdit
+   require Logger
+ 
+   # Layout constants — must stay in sync with qlx_root_scene_renderizer.ex
+@@ -27,6 +28,11 @@
+   # narrower query away, and the popup should never cover the document.
+   @file_finder_max_rows 8
+ 
++  # The keys that move the caret in Go to Line's number and the file
++  # finder's query, and which way (QA B-348).
++  @query_move_dirs %{key_left: :left, key_right: :right, key_home: :home, key_end: :end}
++  @query_moves Map.keys(@query_move_dirs)
++
+   # Tab context menu (right-click on a tab): the popup's row geometry, shared
+   # by the renderer and the click hit-test below.
+   @tab_ctx_menu_width 220
+@@ -143,11 +149,7 @@
+          true <- digits =~ ~r/\A[0-9]+\z/ do
+       state = scene.assigns.state
+ 
+-      {:noreply,
+-       update_goto_line(
+-         scene,
+-         typed_into(state.goto_line_input, state.goto_line_all_selected, digits)
+-       )}
++      {:noreply, update_goto_line(scene, QueryEdit.insert(goto_line_field(state), digits))}
+     else
+       {:error, reason} -> clipboard_failed(scene, :paste, reason)
+       false -> clipboard_failed(scene, :paste, "the clipboard does not hold a line number")
+@@ -162,7 +164,14 @@
+          %{assigns: %{state: %{show_goto_line: true}}} = scene
+        )
+        when action in [1, 2] do
+-    new_state = %{scene.assigns.state | goto_line_all_selected: true}
++    state = scene.assigns.state
++
++    new_state = %{
++      state
++      | goto_line_all_selected: true,
++        goto_line_caret: String.length(state.goto_line_input)
++    }
++
+     graph = goto_line_graph(scene.assigns.graph, new_state)
+     {:noreply, scene |> assign(state: new_state) |> assign(graph: graph) |> push_graph(graph)}
+   end
+@@ -190,11 +199,14 @@
+         {:noreply, hide_goto_line(scene)}
+ 
+       :key_backspace ->
+-        {:noreply,
+-         update_goto_line(
+-           scene,
+-           backspace(state.goto_line_input, state.goto_line_all_selected, mods)
+-         )}
++        {:noreply, update_goto_line(scene, QueryEdit.backspace(goto_line_field(state), mods))}
++
++      :key_delete ->
++        {:noreply, update_goto_line(scene, QueryEdit.delete(goto_line_field(state), mods))}
++
++      k when k in @query_moves and mods in [[], [:ctrl]] ->
++        dir = Map.fetch!(@query_move_dirs, k)
++        {:noreply, update_goto_line(scene, QueryEdit.move(goto_line_field(state), dir, mods))}
+ 
+       _ ->
+         case goto_line_digit(key) do
+@@ -202,11 +214,7 @@
+             {:noreply, scene}
+ 
+           d ->
+-            {:noreply,
+-             update_goto_line(
+-               scene,
+-               typed_into(state.goto_line_input, state.goto_line_all_selected, d)
+-             )}
++            {:noreply, update_goto_line(scene, QueryEdit.insert(goto_line_field(state), d))}
+         end
+     end
+   end
+@@ -260,12 +268,7 @@
+       text ->
+         [line | _] = String.split(text, ["\r\n", "\n", "\r"])
+         state = scene.assigns.state
+-
+-        {:noreply,
+-         update_file_finder(
+-           scene,
+-           typed_into(state.file_finder_input, state.file_finder_all_selected, line)
+-         )}
++        {:noreply, update_file_finder(scene, QueryEdit.insert(file_finder_field(state), line))}
+     end
+   end
+ 
+@@ -276,7 +279,14 @@
+          %{assigns: %{state: %{show_file_finder: true}}} = scene
+        )
+        when action in [1, 2] do
+-    new_state = %{scene.assigns.state | file_finder_all_selected: true}
++    state = scene.assigns.state
++
++    new_state = %{
++      state
++      | file_finder_all_selected: true,
++        file_finder_caret: String.length(state.file_finder_input)
++    }
++
+     graph = file_finder_graph(scene.assigns.graph, new_state)
+     {:noreply, scene |> assign(state: new_state) |> assign(graph: graph) |> push_graph(graph)}
+   end
+@@ -300,11 +310,15 @@
+         {:noreply, hide_file_finder(scene)}
+ 
+       :key_backspace ->
+-        {:noreply,
+-         update_file_finder(
+-           scene,
+-           backspace(state.file_finder_input, state.file_finder_all_selected, mods)
+-         )}
++        {:noreply, update_file_finder(scene, QueryEdit.backspace(file_finder_field(state), mods))}
++
++      :key_delete ->
++        {:noreply, update_file_finder(scene, QueryEdit.delete(file_finder_field(state), mods))}
++
++      k when k in @query_moves and mods in [[], [:ctrl]] ->
++        dir = Map.fetch!(@query_move_dirs, k)
++        {_text, caret} = QueryEdit.move(file_finder_field(state), dir, mods)
++        {:noreply, move_file_finder_caret(scene, caret)}
+ 
+       :key_up ->
+         {:noreply, move_file_finder_selection(scene, -1)}
+@@ -331,38 +345,17 @@
+        )
+        when is_binary(char) do
+     state = scene.assigns.state
+-
+-    {:noreply,
+-     update_file_finder(
+-       scene,
+-       typed_into(state.file_finder_input, state.file_finder_all_selected, char)
+-     )}
+-  end
+-
+-  # What Go to Line and the file finder hold after a key that types: a query
+-  # Ctrl+A selected is replaced, as in a text field (QA B-334).
+-  defp typed_into(_text, true = _all_selected, new), do: new
+-  defp typed_into(text, false, new), do: text <> new
+-
+-  # Backspace in those two boxes: a selected query goes whole, Ctrl takes the
+-  # last word by the find bar's rule (trailing spaces, then back to the
+-  # previous space; QA B-173), and a bare Backspace one character.
+-  defp backspace(_text, true = _all_selected, _mods), do: ""
+-
+-  defp backspace(text, false, mods) do
+-    if :ctrl in mods do
+-      text
+-      |> String.graphemes()
+-      |> Enum.reverse()
+-      |> Enum.drop_while(&(&1 == " "))
+-      |> Enum.drop_while(&(&1 != " "))
+-      |> Enum.reverse()
+-      |> Enum.join()
+-    else
+-      String.slice(text, 0..-2//1)
+-    end
++    {:noreply, update_file_finder(scene, QueryEdit.insert(file_finder_field(state), char))}
+   end
+ 
++  # Go to Line's number and the file finder's query as QueryEdit edits them:
++  # the text, the caret, and whether Ctrl+A selected it all (QA B-334, B-348).
++  defp goto_line_field(state),
++    do: {state.goto_line_input, state.goto_line_caret, state.goto_line_all_selected}
++
++  defp file_finder_field(state),
++    do: {state.file_finder_input, state.file_finder_caret, state.file_finder_all_selected}
++
+   defp route_input(
+          {:cursor_button, {:btn_left, 1, _mods, coords}},
+          _context,
+@@ -1707,8 +1700,9 @@
+   # already in flight when the box closed finds it closed.
+   def handle_info({{Scenic.PubSub, :data}, {:radix_pane_main, _doc, _ts}}, scene) do
+     case scene.assigns.state do
+-      %{show_goto_line: true, goto_line_input: typed} ->
+-        {:noreply, update_goto_line(scene, typed)}
++      %{show_goto_line: true} = state ->
++        graph = goto_line_graph(scene.assigns.graph, state)
++        {:noreply, scene |> assign(graph: graph) |> push_graph(graph)}
+ 
+       %{show_goto_line: false} ->
+         {:noreply, scene}
+@@ -2194,6 +2188,7 @@
+       state
+       | show_goto_line: true,
+         goto_line_input: "",
++        goto_line_caret: 0,
+         goto_line_all_selected: false,
+         keyboard_owner: :goto_line
+     }
+@@ -2222,7 +2217,7 @@
+     total = length(active_buffer_lines(state))
+     {x, y, width, height} = goto_line_bounds(state)
+     palette = Quillex.GUI.Palette.get(state.theme)
+-    visible = field_tail(typed, width - 46)
++    {visible, before} = field_window(typed, state.goto_line_caret, width - 46)
+     field_text = if typed == "", do: "Line number", else: visible
+ 
+     graph
+@@ -2262,6 +2257,14 @@
+           fill: if(typed == "", do: palette.pane_dim, else: palette.pane_fg),
+           font_size: 14
+         )
++        |> field_caret(
++          :goto_line_caret,
++          state.goto_line_all_selected,
++          visible,
++          before,
++          {23, 72},
++          palette
++        )
+         |> goto_line_button(:goto_line_first, "First", {14, 89}, {70, 28}, palette)
+         |> goto_line_button(:goto_line_last, "End of file", {92, 89}, {100, 28}, palette)
+         |> goto_line_button(:goto_line_go, "Go", {width - 72, 89}, {58, 28}, palette, :primary)
+@@ -2287,21 +2290,48 @@
+     )
+   end
+ 
+-  # The END of a query wider than its field (between the field's 9 px
+-  # insets), as a text field scrolled to its caret shows it; drawn whole, a
+-  # long paste ran past the popup over the editor (QA B-335).
+-  defp field_tail(typed, max_width) do
++  # The part of a query its field shows (between the field's 9 px insets):
++  # the END, as a text field scrolled to its caret shows it, since a long
++  # paste drawn whole ran past the popup over the editor (QA B-335); or, with
++  # the caret left of that, the text from the caret on (QA B-348). Returns the
++  # drawn text and how many of its graphemes come before the caret.
++  defp field_window(typed, caret, max_width) do
++    graphemes = String.graphemes(typed)
++    tail = graphemes |> Enum.reverse() |> fit_graphemes(max_width) |> Enum.reverse()
++    start = length(graphemes) - length(tail)
++
++    if caret >= start,
++      do: {Enum.join(tail), caret - start},
++      else: {graphemes |> Enum.drop(caret) |> fit_graphemes(max_width) |> Enum.join(), 0}
++  end
++
++  # The leading graphemes that fit max_width at 14 px Roboto, in order.
++  defp fit_graphemes(graphemes, max_width) do
+     {:ok, {Scenic.Assets.Static.Font, metrics}} = Scenic.Assets.Static.meta(:roboto)
+ 
+-    typed
+-    |> String.graphemes()
+-    |> Enum.reverse()
++    graphemes
+     |> Enum.reduce_while({[], 0}, fn grapheme, {kept, used} ->
+       used = used + FontMetrics.width(grapheme, 14, metrics)
+       if used > max_width, do: {:halt, {kept, used}}, else: {:cont, {[grapheme | kept], used}}
+     end)
+     |> elem(0)
+-    |> Enum.join()
++    |> Enum.reverse()
++  end
++
++  # The caret: a thin bar before the grapheme typing goes in front of. None
++  # while Ctrl+A's band says the next key replaces the lot (QA B-334).
++  defp field_caret(graph, _id, true = _all_selected, _visible, _before, _baseline, _palette),
++    do: graph
++
++  defp field_caret(graph, id, false, visible, before, {x, y}, palette) do
++    {:ok, {Scenic.Assets.Static.Font, metrics}} = Scenic.Assets.Static.meta(:roboto)
++    prefix = visible |> String.graphemes() |> Enum.take(before) |> Enum.join()
++
++    Scenic.Primitives.rect(graph, {1.5, 18},
++      id: id,
++      translate: {x + FontMetrics.width(prefix, 14, metrics), y - 14},
++      fill: palette.pane_fg
++    )
+   end
+ 
+   defp goto_line_button(graph, id, label, {x, y}, {w, h}, palette, style \\ :normal) do
+@@ -2353,6 +2383,7 @@
+       scene.assigns.state
+       | show_goto_line: false,
+         goto_line_input: "",
++        goto_line_caret: 0,
+         goto_line_all_selected: false,
+         keyboard_owner: :buffer
+     }
+@@ -2375,8 +2406,14 @@
+     end
+   end
+ 
+-  defp update_goto_line(scene, typed) do
+-    new_state = %{scene.assigns.state | goto_line_input: typed, goto_line_all_selected: false}
++  defp update_goto_line(scene, {typed, caret}) do
++    new_state = %{
++      scene.assigns.state
++      | goto_line_input: typed,
++        goto_line_caret: caret,
++        goto_line_all_selected: false
++    }
++
+     graph = goto_line_graph(scene.assigns.graph, new_state)
+     scene |> assign(state: new_state) |> assign(graph: graph) |> push_graph(graph)
+   end
+@@ -2462,6 +2499,7 @@
+       state
+       | show_file_finder: true,
+         file_finder_input: "",
++        file_finder_caret: 0,
+         file_finder_all_selected: false,
+         file_finder_root: root,
+         file_finder_index: index,
+@@ -2498,6 +2536,7 @@
+       scene.assigns.state
+       | show_file_finder: false,
+         file_finder_input: "",
++        file_finder_caret: 0,
+         file_finder_all_selected: false,
+         file_finder_root: nil,
+         file_finder_index: [],
+@@ -2516,13 +2555,14 @@
+     keyboard_after_prompt(new_scene)
+   end
+ 
+-  defp update_file_finder(scene, typed) do
++  defp update_file_finder(scene, {typed, caret}) do
+     state = scene.assigns.state
+     results = Quillex.Search.Filename.match(state.file_finder_index, typed)
+ 
+     new_state = %{
+       state
+       | file_finder_input: typed,
++        file_finder_caret: caret,
+         file_finder_all_selected: false,
+         file_finder_results: results,
+         file_finder_selected: 0
+@@ -2532,6 +2572,18 @@
+     scene |> assign(state: new_state) |> assign(graph: graph) |> push_graph(graph)
+   end
+ 
++  # A caret move leaves the query, its results and the highlighted row alone.
++  defp move_file_finder_caret(scene, caret) do
++    new_state = %{
++      scene.assigns.state
++      | file_finder_caret: caret,
++        file_finder_all_selected: false
++    }
++
++    graph = file_finder_graph(scene.assigns.graph, new_state)
++    scene |> assign(state: new_state) |> assign(graph: graph) |> push_graph(graph)
++  end
++
+   defp move_file_finder_selection(scene, delta) do
+     state = scene.assigns.state
+     shown = min(length(state.file_finder_results), @file_finder_max_rows)
+@@ -2589,7 +2641,7 @@
+     shown = Enum.take(results, @file_finder_max_rows)
+     {x, y, width, height} = file_finder_bounds(state)
+     palette = Quillex.GUI.Palette.get(state.theme)
+-    visible = field_tail(typed, width - 46)
++    {visible, before} = field_window(typed, state.file_finder_caret, width - 46)
+     field_text = if typed == "", do: "File name", else: visible
+ 
+     graph
+@@ -2628,6 +2680,14 @@
+           fill: if(typed == "", do: palette.pane_dim, else: palette.pane_fg),
+           font_size: 14
+         )
++        |> field_caret(
++          :file_finder_caret,
++          state.file_finder_all_selected,
++          visible,
++          before,
++          {23, @file_finder_field_y + 21},
++          palette
++        )
+         |> file_finder_rows(shown, state, width, palette)
+       end,
+       id: :file_finder_prompt,
+diff -ruN a/test/gui/query_edit_test.exs b/test/gui/query_edit_test.exs
+--- a/test/gui/query_edit_test.exs	1970-01-01 08:00:00.000000000 +0800
++++ b/test/gui/query_edit_test.exs	2026-10-18 20:29:11.227205352 +0800
+@@ -0,0 +1,57 @@
++defmodule Quillex.GUI.QueryEditTest do
++  use ExUnit.Case, async: true
++
++  alias Quillex.GUI.QueryEdit
++
++  test "typing goes in at the caret, and the caret follows it" do
++    assert QueryEdit.insert({"abc", 1, false}, "X") == {"aXbc", 2}
++    assert QueryEdit.insert({"abc", 0, false}, "Y") == {"Yabc", 1}
++    assert QueryEdit.insert({"abc", 3, false}, "d") == {"abcd", 4}
++  end
++
++  test "a combining mark joins the grapheme before it without pushing the caret past" do
++    assert QueryEdit.insert({"eb", 1, false}, "́") == {"éb", 1}
++  end
++
++  test "typing or pasting over a Ctrl+A selection replaces it" do
++    assert QueryEdit.insert({"abc", 3, true}, "12") == {"12", 2}
++  end
++
++  test "Backspace and Delete take the grapheme on their side of the caret" do
++    assert QueryEdit.backspace({"aXbc", 2, false}, []) == {"abc", 1}
++    assert QueryEdit.backspace({"abc", 0, false}, []) == {"abc", 0}
++    assert QueryEdit.delete({"aXbc", 1, false}, []) == {"abc", 1}
++    assert QueryEdit.delete({"abc", 3, false}, []) == {"abc", 3}
++    assert QueryEdit.backspace({"🇫🇷x", 1, false}, []) == {"x", 0}
++  end
++
++  test "Ctrl+Backspace and Ctrl+Delete take a word by the find bar's rule" do
++    assert QueryEdit.backspace({"lib/foo bar.ex", 7, false}, [:ctrl]) == {" bar.ex", 0}
++    assert QueryEdit.backspace({"foo bar  baz", 9, false}, [:ctrl]) == {"foo baz", 4}
++    assert QueryEdit.delete({"foo bar baz", 3, false}, [:ctrl]) == {"foo baz", 3}
++  end
++
++  test "a selected query goes whole on Backspace or Delete" do
++    assert QueryEdit.backspace({"abc", 3, true}, []) == {"", 0}
++    assert QueryEdit.delete({"abc", 3, true}, [:ctrl]) == {"", 0}
++  end
++
++  test "Left/Right step a grapheme and stop at the ends; Home/End jump" do
++    assert QueryEdit.move({"abc", 3, false}, :left, []) == {"abc", 2}
++    assert QueryEdit.move({"abc", 0, false}, :left, []) == {"abc", 0}
++    assert QueryEdit.move({"abc", 2, false}, :right, []) == {"abc", 3}
++    assert QueryEdit.move({"abc", 3, false}, :right, []) == {"abc", 3}
++    assert QueryEdit.move({"abc", 2, false}, :home, []) == {"abc", 0}
++    assert QueryEdit.move({"abc", 0, false}, :end, []) == {"abc", 3}
++  end
++
++  test "Ctrl+Left/Right move a word" do
++    assert QueryEdit.move({"foo bar baz", 11, false}, :left, [:ctrl]) == {"foo bar baz", 8}
++    assert QueryEdit.move({"foo bar baz", 0, false}, :right, [:ctrl]) == {"foo bar baz", 3}
++  end
++
++  test "an arrow collapses a selection to its side, as a text field does" do
++    assert QueryEdit.move({"abc", 3, true}, :left, []) == {"abc", 0}
++    assert QueryEdit.move({"abc", 0, true}, :right, []) == {"abc", 3}
++  end
++end

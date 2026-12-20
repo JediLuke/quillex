@@ -83,10 +83,9 @@ defmodule Quillex.SavedSettingsSpex do
       end
 
       then_ "confirming writes the settings that are on screen", context do
-        # ConfirmDialog answers to the keyboard: its buttons carry the
-        # actions :save, :discard and :cancel, and "d" is the one this dialog
-        # labels "Save as Default".
-        Probes.send_keys("d", [])
+        # The dialog's buttons carry the actions :discard and :cancel;
+        # :discard is the one this dialog labels "Save as Default".
+        Probes.click_element("save_settings_prompt_btn_discard")
         Process.sleep(900)
 
         refute root_state().show_save_settings_prompt

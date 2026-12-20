@@ -16,6 +16,7 @@ defmodule Quillex.BasicTextEditingSpex do
 
   alias ScenicMcp.Query
   alias ScenicMcp.Probes
+  alias Quillex.TestHelpers.ScriptInspector
 
   setup_all do
     # Start Quillex application
@@ -35,6 +36,36 @@ defmodule Quillex.BasicTextEditingSpex do
     :ok
   end
 
+  # The spex blocks run in seed order with no buffer reset between them, so a
+  # scenario that relies on "whatever the last one left" can be satisfied by a
+  # different block's text. Each exact check below starts from text it set
+  # itself and reads the buffer's lines, not a substring of the screen (QA B-283).
+  defp replace_buffer_text(text) do
+    Probes.send_keys("a", [:ctrl])
+    Process.sleep(50)
+    Probes.send_keys("backspace", [])
+    Process.sleep(50)
+    if text != "", do: Probes.send_text(text)
+    assert wait_for_lines([text]) == [text], "could not set the buffer to #{inspect(text)}"
+  end
+
+  # Polls up to 1.5 s for the active buffer to hold `expected`; returns the
+  # lines it last saw, so a failing assert shows them.
+  defp wait_for_lines(expected, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+
+    cond do
+      snapshot.lines == expected -> snapshot.lines
+      System.monotonic_time(:millisecond) >= deadline -> snapshot.lines
+      true -> wait_again(expected, deadline)
+    end
+  end
+
+  defp wait_again(expected, deadline) do
+    Process.sleep(50)
+    wait_for_lines(expected, deadline)
+  end
+
   spex "Basic Text Editing - Character Input",
     description: "Validates that typing characters works correctly",
     tags: [:phase_2, :text_editing, :input] do
@@ -45,6 +76,7 @@ defmodule Quillex.BasicTextEditingSpex do
     scenario "Typing single characters appears at cursor" do
       given_ "Quillex has launched with empty buffer", context do
         Process.sleep(300)
+        replace_buffer_text("")
         {:ok, context}
       end
 
@@ -56,6 +88,7 @@ defmodule Quillex.BasicTextEditingSpex do
 
       then_ "the character 'H' should appear in the text" do
         assert Query.text_visible?("H"), "Character 'H' should be visible after typing"
+        assert wait_for_lines(["H"]) == ["H"]
         :ok
       end
     end
@@ -149,6 +182,7 @@ defmodule Quillex.BasicTextEditingSpex do
     scenario "Enter creates new line and moves cursor" do
       given_ "Quillex has launched", context do
         Process.sleep(300)
+        replace_buffer_text("")
         {:ok, context}
       end
 
@@ -165,12 +199,14 @@ defmodule Quillex.BasicTextEditingSpex do
       then_ "both lines should be visible" do
         assert Query.text_visible?("Line1"), "First line should be visible"
         assert Query.text_visible?("Line2"), "Second line should be visible"
+        assert wait_for_lines(["Line1", "Line2"]) == ["Line1", "Line2"]
         :ok
       end
 
       then_ "line number 2 should be visible" do
-        # With 2 lines, line number 2 should now appear
-        assert Query.text_visible?("2"), "Line number 2 should be visible"
+        # With 2 lines, line number 2 should now appear. The gutter draws
+        # each number as its own text; a substring "2" is in "Line2" itself.
+        assert "2" in ScriptInspector.extract_rendered_text(), "Line number 2 should be visible"
         :ok
       end
     end
@@ -211,6 +247,7 @@ defmodule Quillex.BasicTextEditingSpex do
 
     scenario "Right arrow moves cursor right" do
       given_ "cursor is somewhere in text", context do
+        replace_buffer_text("Line1_modified")
         # Move to start of line first
         Probes.send_keys("home", [])
         Process.sleep(50)
@@ -231,11 +268,7 @@ defmodule Quillex.BasicTextEditingSpex do
       then_ "the text should show the insertion at correct position" do
         # Starting from "Line1_modified", moving right 4 times puts cursor after "Line"
         # Then typing X gives us "LineX1_modified"
-        rendered = Query.rendered_text()
-        # Check that the X was inserted (we don't know exact position without more state)
-        assert String.contains?(rendered, "X"),
-               "X should be inserted somewhere in the text"
-
+        assert wait_for_lines(["LineX1_modified"]) == ["LineX1_modified"]
         :ok
       end
     end
@@ -246,6 +279,7 @@ defmodule Quillex.BasicTextEditingSpex do
 
     scenario "Delete key removes character at cursor" do
       given_ "cursor is positioned in text", context do
+        replace_buffer_text("Line1_modified")
         # Move to start of current line
         Probes.send_keys("home", [])
         Process.sleep(50)
@@ -253,19 +287,14 @@ defmodule Quillex.BasicTextEditingSpex do
       end
 
       when_ "we press Delete key", context do
-        initial_text = Query.rendered_text()
-        context = Map.put(context, :initial_text, initial_text)
-
         Probes.send_keys("delete", [])
         Process.sleep(100)
         {:ok, context}
       end
 
       then_ "the character at cursor should be deleted" do
-        # After delete, text length should have decreased
-        current_text = Query.rendered_text()
-        # Just verify we can still render (delete worked without crashing)
-        assert is_binary(current_text), "Text should still be renderable after delete"
+        # Delete at Home of "Line1_modified" removes the "L" under the caret.
+        assert wait_for_lines(["ine1_modified"]) == ["ine1_modified"]
         :ok
       end
     end

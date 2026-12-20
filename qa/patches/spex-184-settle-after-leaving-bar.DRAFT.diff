@@ -1,0 +1,16 @@
+--- a/test/spex/quillex/184_menubar_ignores_the_pointer_under_a_modal_spex.exs
++++ b/test/spex/quillex/184_menubar_ignores_the_pointer_under_a_modal_spex.exs
+@@ -33,9 +33,12 @@
+   defp tooltip_shown?, do: @tooltip in ScriptInspector.extract_rendered_text()
+ 
+   # Rest the pointer on the Edit icon for longer than the tooltip delay.
++  # The move off the bar first: when the pointer was already on the bar, the
++  # root relays a `:clear_hover` for it, and under load that can land after
++  # the move back onto the icon and cancel its tooltip (run 100). Let it land.
+   defp rest_on_edit_icon do
+     Probes.send_mouse_move(300, 300)
+-    Process.sleep(100)
++    Process.sleep(500)
+     {:ok, {x, y}} = SemanticProbe.screen_centre(:icon_menu_edit)
+     Probes.send_mouse_move(x, y)
+     Process.sleep(1_000)

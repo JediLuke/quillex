@@ -1,0 +1,38 @@
+# DRAFT (shift 20261017-042501): Ctrl+Home/End (+Shift) in a direct-mode TextField. NOT applied,
+# NOT compiled, symptom NOT yet seen on :78 (check first: does the root take Ctrl+Home from the
+# find bar before the field sees it?). Contrib, patch -p1 in ../scenic-widget-contrib.
+diff -ru a/lib/components/text_field/reducer.ex b/lib/components/text_field/reducer.ex
+--- a/lib/components/text_field/reducer.ex	2026-10-17 04:40:02.215021936 +0800
++++ b/lib/components/text_field/reducer.ex	2026-10-17 04:40:02.215649332 +0800
+@@ -280,6 +280,18 @@
+     {:noop, move_cursor_with_selection(state, :line_end)}
+   end
+ 
++  # Ctrl+Home / Ctrl+End go to the very start and end of the field (of its
++  # only line, in a one-line field), Ctrl+Shift selecting, as in the
++  # document. They matched no clause and did nothing.
++  def process_input(%State{focused: true} = state, {:key, {key, 1, mods}})
++      when key in [:key_home, :key_end] and mods in [[:ctrl], [:ctrl, :shift], [:shift, :ctrl]] do
++    target = if key == :key_home, do: :doc_start, else: :doc_end
++
++    if :shift in mods,
++      do: {:noop, move_cursor_with_selection(state, target)},
++      else: {:noop, state |> move_cursor(target) |> clear_selection()}
++  end
++
+   # Escape - lose focus and notify parent of escape (distinct from click-outside focus_lost)
+   # Parents like HyperCard listen for {:escape_pressed, id} to cancel edit mode.
+   def process_input(%State{focused: true} = state, @escape_key) do
+@@ -1708,6 +1720,12 @@
+     State.ensure_cursor_visible(%{state | cursor: {line, word_end(graphemes, col - 1) + 1}})
+   end
+ 
++  defp move_cursor(%State{} = state, :doc_start),
++    do: State.ensure_cursor_visible(%{state | cursor: {1, 1}})
++
++  defp move_cursor(%State{lines: lines} = state, :doc_end),
++    do: State.ensure_cursor_visible(%{state | cursor: {length(lines), String.length(List.last(lines)) + 1}})
++
+   defp move_cursor(%State{cursor: {line, _col}} = state, :line_start) do
+     new_state = %{state | cursor: {line, 1}}
+     State.ensure_cursor_visible(new_state)

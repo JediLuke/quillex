@@ -41,8 +41,14 @@ defmodule Quillex.API.FileAPI do
   - `{:error, reason}` on failure
   """
   def open(file_path) when is_binary(file_path) do
+    requested = file_path
     file_path = Quillex.Buffer.PathIdentity.canonical(file_path)
-    existing = Enum.find(Quillex.Buffer.BufferManager.list_buffers(), &(&1.path == file_path))
+
+    existing =
+      Enum.find(
+        Quillex.Buffer.BufferManager.list_buffers(),
+        &(is_binary(&1.path) and Quillex.Buffer.PathIdentity.same_file?(&1.path, file_path))
+      )
 
     if existing do
       buf_ref = existing
@@ -58,13 +64,16 @@ defmodule Quillex.API.FileAPI do
          bytes: snapshot.lines |> Enum.join("\n") |> byte_size()
        }}
     else
-      do_open_new(file_path)
+      do_open_new(file_path, requested)
     end
   end
 
-  defp do_open_new(file_path) do
+  # A failure names the file the user picked: for a link that is the link,
+  # not the target `canonical/1` resolved it to (the tree does the same).
+  defp do_open_new(file_path, requested) do
     case TextFile.read(file_path) do
       {:ok, content} ->
+        {lines, ending} = TextFile.split(content)
         # File exists, create buffer with content.
         # Buffer.new/1 triggers BufferManager which broadcasts {:new_buffer_opened, buf_ref}
         # via PubSub. RootScene.handle_info/2 adds AND activates the buffer automatically.
@@ -75,7 +84,8 @@ defmodule Quillex.API.FileAPI do
           Buffer.new(%{
             name: Path.basename(file_path),
             source: %{filepath: file_path},
-            data: String.split(content, "\n"),
+            data: lines,
+            line_ending: ending,
             dirty: false
           })
 
@@ -83,7 +93,7 @@ defmodule Quillex.API.FileAPI do
          %{
            buffer_ref: buf_ref,
            file_path: file_path,
-           lines: length(String.split(content, "\n")),
+           lines: length(lines),
            bytes: byte_size(content)
          }}
 
@@ -107,11 +117,10 @@ defmodule Quillex.API.FileAPI do
            created: true
          }}
 
-      {:error, :binary_file} ->
-        {:error, "Cannot open #{Path.basename(file_path)}: file is not UTF-8 text"}
-
+      # In a user's words, as every other open and read failure says it:
+      # "permission denied", not "eacces" (QA B-349).
       {:error, reason} ->
-        {:error, "Failed to open #{file_path}: #{reason}"}
+        {:error, "Cannot open #{Path.basename(requested)}: #{TextFile.describe_error(reason)}"}
     end
   end
 
@@ -130,13 +139,13 @@ defmodule Quillex.API.FileAPI do
       {:ok, %{file_path: nil}} ->
         {:error, "No file path associated with current buffer. Use save_as/1 instead."}
 
-      {:ok, %{file_path: file_path, data: lines}} ->
-        content = Enum.join(lines, "\n")
+      {:ok, %{file_path: file_path, data: lines, line_ending: ending, buffer_ref: buf_ref}} ->
+        content = TextFile.join(lines, ending)
 
-        case File.write(file_path, content) do
+        case TextFile.write(file_path, content) do
           :ok ->
-            # Mark buffer as clean (not dirty)
-            mark_buffer_clean()
+            # Clean as of the lines written: an edit made meanwhile stays dirty
+            mark_buffer_clean(buf_ref, lines)
 
             {:ok,
              %{
@@ -166,14 +175,14 @@ defmodule Quillex.API.FileAPI do
   """
   def save_as(file_path) when is_binary(file_path) do
     case get_active_buffer_data() do
-      {:ok, %{data: lines}} ->
-        content = Enum.join(lines, "\n")
+      {:ok, %{data: lines, line_ending: ending, buffer_ref: buf_ref}} ->
+        content = TextFile.join(lines, ending)
 
-        case File.write(file_path, content) do
+        case TextFile.write(file_path, content) do
           :ok ->
             # Update buffer to associate with new file path and mark clean
             update_buffer_file_path(file_path)
-            mark_buffer_clean()
+            mark_buffer_clean(buf_ref, lines)
 
             {:ok,
              %{
@@ -290,14 +299,19 @@ defmodule Quillex.API.FileAPI do
       {:ok, %{file_path: file_path, buffer_ref: buf_ref}} ->
         case TextFile.read(file_path) do
           {:ok, content} ->
-            new_lines = String.split(content, "\n")
+            {new_lines, ending} = TextFile.split(content)
             # Send three actions as a list so the buffer process applies them atomically:
-            #   {:set_data, lines}    — replace buffer content
-            #   {:set_cursor, {1,1}}  — reset cursor to start of document
-            #   :mark_clean           — clear dirty flag (reload from disk is not a user edit)
+            #   {:revert_to_disk, lines} — replace content, clean; one undo step
+            #   {:set_line_ending, e}    — the ending the file uses now
+            #   {:set_cursor, {1,1}}     — reset cursor to start of document
             Quillex.Buffer.BufferManager.call_buffer(
               buf_ref,
-              {:action, [{:set_data, new_lines}, {:set_cursor, {1, 1}}, :mark_clean]}
+              {:action,
+               [
+                 {:revert_to_disk, new_lines},
+                 {:set_line_ending, ending},
+                 {:set_cursor, {1, 1}}
+               ]}
             )
 
             {:ok,
@@ -369,7 +383,7 @@ defmodule Quillex.API.FileAPI do
       when is_list(buffer_lines) and is_binary(file_path) do
     case TextFile.read(file_path) do
       {:ok, disk_content} ->
-        disk_lines = String.split(disk_content, "\n")
+        {disk_lines, _ending} = TextFile.split(disk_content)
 
         if buffer_lines == disk_lines do
           {:ok, :unchanged}
@@ -439,6 +453,7 @@ defmodule Quillex.API.FileAPI do
                %{
                  file_path: file_path,
                  data: buf_state.data,
+                 line_ending: buf_state.line_ending,
                  buffer_ref: buf_ref,
                  dirty: buf_state.dirty?
                }}
@@ -456,16 +471,10 @@ defmodule Quillex.API.FileAPI do
     end
   end
 
-  defp mark_buffer_clean() do
-    # Send :save action to the active buffer's process, which sets dirty?: false
-    case Quillex.Buffer.active_buf() do
-      nil ->
-        :ok
-
-      buf_ref ->
-        Quillex.Buffer.BufferManager.call_buffer(buf_ref, {:action, [:mark_clean]})
-        :ok
-    end
+  # Mark the buffer that was written clean as of the lines written (QA B-154)
+  defp mark_buffer_clean(buf_ref, written) do
+    Quillex.Buffer.BufferManager.call_buffer(buf_ref, {:action, [{:mark_clean, written}]})
+    :ok
   end
 
   defp update_buffer_file_path(file_path) do

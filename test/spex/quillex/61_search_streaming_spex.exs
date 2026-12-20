@@ -57,7 +57,7 @@ defmodule Quillex.SearchStreamingSpex do
     |> Enum.map(& &1.data)
     |> Enum.find(
       &(&1 =~
-          ~r/^(\d+ in \d+ files?  \(\d+ms\)|no matches|searching…|typing…|Type to search|Search [~\/…])/)
+          ~r/^(\d+ of \d+$|no matches$|searching…|typing…|Type to search|Search [~\/…])/)
     )
   end
 
@@ -86,7 +86,7 @@ defmodule Quillex.SearchStreamingSpex do
   end
 
   defp in_flight?(status), do: status in ["typing…", "searching…"]
-  defp done?(status), do: is_binary(status) and status =~ ~r/^(\d+ in \d+ files?|no matches)/
+  defp done?(status), do: is_binary(status) and status =~ ~r/^(\d+ of \d+|no matches)$/
 
   # An empty pane now names the project it is about to search, rather than
   # describing what searching is. It still says the old thing when there is no
@@ -256,12 +256,11 @@ defmodule Quillex.SearchStreamingSpex do
       then_ "and the finished pane agrees with its own status line", context do
         assert wait_until(fn -> done?(status_text()) end), "the search never finished"
 
-        [_, n, files] = Regex.run(~r/^(\d+) in (\d+) files?/, status_text())
+        # "i of N": the status counts matches, not files, since August.
+        [_, n] = Regex.run(~r/^\d+ of (\d+)$/, status_text())
 
         assert String.to_integer(n) == @files,
                "every file has one match, so the count should be #{@files}: #{status_text()}"
-
-        assert String.to_integer(files) == @files
 
         {:ok, context}
       end

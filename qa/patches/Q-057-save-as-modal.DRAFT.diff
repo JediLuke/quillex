@@ -1,0 +1,24 @@
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ -343,6 +343,21 @@
+     maybe_open_tab_context_menu(scene, point)
+   end
+ 
++  # Save As is modal, as the Open picker is (that one captures the keyboard)
++  # and as Sublime's dialog is: no app chord acts behind it (Q-057). Chords
++  # acting under it caused B-209, B-211, B-213 and B-214. The name box still
++  # hears its own (select all, copy, paste, word moves) through its own input
++  # request; only the root stops acting on them. Mods are normalized, so
++  # anything but none or Shift alone holds Ctrl, Alt or Meta.
++  defp route_input(
++         {:key, {_key, 1, mods}},
++         _context,
++         %{assigns: %{state: %{show_file_picker: true}}} = scene
++       )
++       when mods not in [[], [:shift]] do
++    {:noreply, scene}
++  end
++
+   # Handle Ctrl+N keyboard shortcut for New Buffer
+   # Creates a new empty buffer, equivalent to File → New Buffer.
+   defp route_input({:key, {:key_n, 1, [:ctrl]}}, _context, scene) do

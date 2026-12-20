@@ -1,0 +1,7 @@
+  # Append to test/gui/search_pane_model_test.exs (QA B-264).
+  test "a tab in a result row is shown as a space, the match offset unmoved" do
+    {text, at} = Model.excerpt("tab\tseparated\tvalues\there", 15)
+    refute String.contains?(text, "\t")
+    assert text == "tab separated values here"
+    assert String.slice(text, at, 6) == "values"
+  end

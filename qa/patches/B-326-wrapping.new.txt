@@ -1,0 +1,8 @@
+      # A token wider than the row is cut between graphemes, but its trailing
+      # tabs still hang off its last row: cut with it, a tab that did not fit
+      # started the next row and pushed that row's text a tab stop right.
+      true ->
+        body = String.trim_trailing(word, "\t")
+        tabs = binary_part(word, byte_size(body), byte_size(word) - byte_size(body))
+        chunks = split_graphemes(body, max_width, measure)
+        {lines ++ Enum.drop(chunks, -1), List.last(chunks, "") <> tabs}

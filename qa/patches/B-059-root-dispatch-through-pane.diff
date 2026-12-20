@@ -1,0 +1,21 @@
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ -863,11 +863,14 @@
+       is_nil(state.active_buf) ->
+         {:noreply, scene}
+ 
+-      # QA B-059 (open): this direct call can overtake text still queued in
+-      # the document pane on a big file. qa/patches/B-059-* routes it
+-      # through the pane instead.
++      # Through the document's own pane, not straight to the buffer. Typed
++      # characters reach the buffer by that route, and on a big file they
++      # can queue there for seconds; a direct call overtook them, so text
++      # typed just before Ctrl+Home landed at the top of the file (QA
++      # B-059). The pane forwards in the order it received things.
+       true ->
+-        do_dispatch_to_active_buffer(scene, action)
++        Scenic.Scene.put_child(scene, :buffer_pane, {:action, action})
++        {:noreply, scene}
+     end
+   end
+ 

@@ -1,0 +1,83 @@
+--- a/test/side_nav/rename_editing_test.exs
++++ b/test/side_nav/rename_editing_test.exs
+@@ -217,4 +217,80 @@
+       assert Reducer.rename_insert(state, "x").rename_value == "x"
+     end
+   end
++
++  # QA B-193: the box ignored Shift and Ctrl, so Shift+Home selected nothing
++  # (typing then prefixed the old name) and Ctrl+← stepped one letter.
++  describe "Shift and Ctrl with the arrows, Home and End" do
++    test "Shift+Home from the end selects the whole name, and typing replaces it" do
++      state = renaming("empty_dir", 9) |> Reducer.rename_select_to(:home)
++
++      assert Reducer.rename_selection(state) == {0, 9}
++      assert Reducer.rename_insert(state, "Q").rename_value == "Q"
++    end
++
++    test "Shift+End from the start selects to the end" do
++      state = renaming("notes.txt", 0) |> Reducer.rename_select_to(:end)
++
++      assert Reducer.rename_selected_text(state) == "notes.txt"
++    end
++
++    test "Shift+← twice selects the last two graphemes, keeping the anchor" do
++      state =
++        renaming("café", 4)
++        |> Reducer.rename_select_to(:left)
++        |> Reducer.rename_select_to(:left)
++
++      assert {caret(state), state.rename_anchor} == {2, 4}
++      assert Reducer.rename_selected_text(state) == "fé"
++    end
++
++    test "Shift+→ back onto the anchor leaves nothing selected" do
++      state =
++        renaming("notes", 3)
++        |> Reducer.rename_select_to(:left)
++        |> Reducer.rename_select_to(:right)
++
++      assert Reducer.rename_selection(state) == nil
++      assert Reducer.rename_insert(state, "x").rename_value == "notxes"
++
++      backspaced = Reducer.rename_backspace(state)
++      assert {backspaced.rename_value, Reducer.rename_selection(backspaced)} == {"noes", nil}
++    end
++
++    test "a Shift move after Ctrl+A extends from the far end of the selection" do
++      state = selected_all("notes.txt") |> Reducer.rename_select_to(:left)
++
++      assert Reducer.rename_selection(state) == {0, 8}
++    end
++
++    test "Ctrl+← and Ctrl+→ step a word, as the one-line TextField does" do
++      state = renaming("dir with spaces", 15)
++
++      once = Reducer.rename_move(state, :word_left)
++      assert caret(once) == 9
++      assert once |> Reducer.rename_move(:word_left) |> caret() == 4
++      assert renaming("dir with spaces", 0) |> Reducer.rename_move(:word_right) |> caret() == 4
++      assert renaming("dir with spaces", 15) |> Reducer.rename_move(:word_right) |> caret() == 15
++      assert renaming("dir with spaces", 0) |> Reducer.rename_move(:word_left) |> caret() == 0
++    end
++
++    test "a word move drops the selection and steps from the caret" do
++      state = selected_all("dir with spaces") |> Reducer.rename_move(:word_left)
++
++      assert {caret(state), Reducer.rename_selection(state)} == {9, nil}
++    end
++
++    test "Ctrl+Shift+← selects the word before the caret" do
++      state = renaming("dir with spaces", 15) |> Reducer.rename_select_to(:word_left)
++
++      assert Reducer.rename_selected_text(state) == "spaces"
++    end
++
++    test "the plain moves still collapse a selection to its edge" do
++      assert selected_all("notes") |> Reducer.rename_move(:left) |> caret() == 0
++      assert selected_all("notes") |> Reducer.rename_move(:right) |> caret() == 5
++      assert renaming("notes", 2) |> Reducer.rename_move(:home) |> caret() == 0
++      assert renaming("notes", 2) |> Reducer.rename_move(:end) |> caret() == 5
++    end
++  end
+ end

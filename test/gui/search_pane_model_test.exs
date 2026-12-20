@@ -195,6 +195,21 @@ defmodule Quillex.GUI.SearchPaneModelTest do
     assert String.slice(row.text, row.match_start, row.match_len) == "needle"
   end
 
+  # QA B-376: zero-width characters draw nothing, but each one counted
+  # against the excerpt's length and its lead: the line was cut behind a "…"
+  # where the same visible text was shown from its start.
+  test "zero-width characters take no room in a long line's excerpt" do
+    tail = String.duplicate("word ", 20)
+    plain = "ab zqclip " <> tail
+    zero_wide = "ab" <> String.duplicate("​", 30) <> " zqclip " <> tail
+
+    {plain_text, plain_at} = Model.excerpt(plain, 4)
+    {zero_wide_text, zero_wide_at} = Model.excerpt(zero_wide, 34)
+
+    assert String.replace(zero_wide_text, "​", "") == plain_text
+    assert zero_wide_at == plain_at + 30
+  end
+
   test "the excerpt of an unindented short line is the line itself" do
     assert Model.excerpt("defmodule Foo do", 11) == {"defmodule Foo do", 10}
   end
@@ -312,5 +327,13 @@ defmodule Quillex.GUI.SearchPaneModelTest do
     assert String.length(row.text) <= 73, "the row is wider than the pane can draw"
     assert String.ends_with?(row.text, "needle.ex")
     assert String.slice(row.text, row.match_start, row.match_len) == "needle"
+  end
+
+  # QA B-264: the pane's font has no glyph for a tab.
+  test "a tab in a result row is shown as a space, the match offset unmoved" do
+    {text, at} = Model.excerpt("tab\tseparated\tvalues\there", 15)
+    refute String.contains?(text, "\t")
+    assert text == "tab separated values here"
+    assert String.slice(text, at, 6) == "values"
   end
 end

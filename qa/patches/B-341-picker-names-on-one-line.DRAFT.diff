@@ -1,0 +1,33 @@
+--- a/lib/components/file_picker/renderer.ex
++++ b/lib/components/file_picker/renderer.ex
+@@ -9,6 +9,7 @@
+   alias Scenic.Primitives
+   alias Scenic.Components
+   alias Widgex.Frame
++  alias ScenicWidgets.DisplayText
+   alias ScenicWidgets.FilePicker.State
+ 
+   # Colors
+@@ -144,8 +145,9 @@
+     {width, _height} = modal_frame.size.box
+     {x, y} = modal_frame.pin.point
+ 
+-    # Truncate path if too long
+-    display_path = truncate_path(state.current_path, width - 36)
++    # Truncate path if too long; a newline in a folder name is drawn as ␊ on
++    # the one line (QA B-341)
++    display_path = state.current_path |> DisplayText.visible() |> truncate_path(width - 36)
+ 
+     graph
+     # Header background
+@@ -255,8 +257,8 @@
+           fill: bg_color
+         )
+         |> maybe_render_entry_icon(entry.type, text_color)
+-        # Name
+-        |> Primitives.text(entry.name,
++        # Name, on one line (QA B-341)
++        |> Primitives.text(DisplayText.visible(entry.name),
+           id: :"entry_text_#{idx}",
+           font_size: 14,
+           fill: text_color,

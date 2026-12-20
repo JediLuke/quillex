@@ -17,7 +17,7 @@ defmodule Quillex.Search.IgnoreFile do
 
   - `# comment` and blank lines are dropped
   - a trailing `/` means "a directory", which for a search means the
-    directory AND everything under it
+    directory AND everything under it, but never a file of that name
   - a leading `!` un-ignores something an earlier rule caught
 
   What it does NOT do is git's ordering. In git, later rules win over earlier
@@ -29,6 +29,7 @@ defmodule Quillex.Search.IgnoreFile do
   which is the safe direction for a search to be wrong in.
   """
 
+  alias Quillex.Files.TextFile
   alias Quillex.Search.Glob
 
   @ignore_files [".gitignore", ".ignore"]
@@ -54,8 +55,10 @@ defmodule Quillex.Search.IgnoreFile do
     {Glob.compile_list(ignore), Glob.compile_list(unignore)}
   end
 
+  # TextFile.read refuses a FIFO in a .gitignore's place, which File.read
+  # would wait on forever, wedging every search (QA B-105).
   defp read_lines(path) do
-    case File.read(path) do
+    case TextFile.read(path) do
       {:ok, contents} -> String.split(contents, "\n")
       {:error, _} -> []
     end
@@ -79,20 +82,15 @@ defmodule Quillex.Search.IgnoreFile do
     end
   end
 
-  # A directory rule has to catch the directory itself and everything in it,
-  # and a leading slash is gitignore's way of anchoring to the root — which is
-  # what Glob already does for any pattern containing a separator, so the
-  # slash is simply removed.
-  defp expand(""), do: []
-
+  # A directory rule has to catch the directory itself and everything in it.
+  # A leading slash is gitignore's anchor and Glob reads it as one, so it is
+  # kept: stripping it turned `/build` into `build`, every `build` folder at
+  # any depth (QA B-268). A trailing `/` keeps a FILE of that name (QA B-276).
   defp expand(pattern) do
-    pattern = String.trim_leading(pattern, "/")
-
-    if String.ends_with?(pattern, "/") do
-      base = String.trim_trailing(pattern, "/")
-      [base, base <> "/**"]
-    else
-      [pattern, pattern <> "/**"]
+    case {String.trim_trailing(pattern, "/"), String.ends_with?(pattern, "/")} do
+      {"", _} -> []
+      {base, true} -> Glob.directory_only(base)
+      {base, false} -> Glob.and_contents(base)
     end
   end
 end

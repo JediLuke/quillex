@@ -1,0 +1,57 @@
+--- a/lib/components/side_nav/reducer.ex
++++ b/lib/components/side_nav/reducer.ex
+@@ -378,6 +378,26 @@
+   end
+ 
+   @doc """
++  Scroll the tree sideways, if need be, so the label of the row being renamed
++  is in the pane with room for its box. A long name further down can have the
++  tree scrolled so far right that the label, and the box drawn over it, were
++  off the pane's left edge, and the new name was typed blind; a row deep
++  enough started its box past half the pane (QA B-378). Like VS Code, the
++  label is brought to where a top-level name sits.
++  """
++  def show_rename_label(%State{scroll: scroll, theme: theme} = state, item_id) do
++    %{depth: depth} = Map.fetch!(state.item_bounds, item_id)
++    left = theme.padding_left + depth * theme.indent + theme.chevron_size + theme.chevron_margin
++    shown_at = left - scroll.offset_x
++
++    if shown_at >= 0 and shown_at <= state.frame.size.width / 2 do
++      state
++    else
++      %{state | scroll: ScrollReducer.scroll_to(scroll, depth * theme.indent, scroll.offset_y)}
++    end
++  end
++
++  @doc """
+   Select the whole name (Ctrl+A), so the next edit replaces it.
+ 
+   The selection runs from the anchor to the caret; any edit consumes it and
+--- a/lib/components/side_nav/renderizer.ex
++++ b/lib/components/side_nav/renderizer.ex
+@@ -626,7 +626,10 @@
+     Enum.min_by(0..String.length(value), &abs(grapheme_offset(value, &1, theme) - name_x))
+   end
+ 
+-  defp rename_box_width(state, text_x), do: max(state.frame.size.width - text_x - 6, 20)
++  # To the pane's right edge as it is SHOWN: `text_x` is in the tree's
++  # content, which is scrolled `offset_x` to the left (QA B-378).
++  defp rename_box_width(state, text_x),
++    do: max(state.frame.size.width + state.scroll.offset_x - text_x - 6, 20)
+ 
+   # How far the name is scrolled left inside the rename box: not at all until
+   # the caret would pass the box's right edge, then just enough to keep it in.
+--- a/lib/components/side_nav/side_nav.ex
++++ b/lib/components/side_nav/side_nav.ex
+@@ -680,8 +680,11 @@
+     new_state =
+       %{state | context_menu: nil, focused: true}
+       |> Reducer.start_rename(item_id)
++      |> Reducer.show_rename_label(item_id)
+ 
+     graph = Renderizer.update_render(scene.assigns.graph, state, new_state)
++    # Bringing the label into view may have scrolled the tree sideways.
++    if new_state.scroll != state.scroll, do: register_semantic_elements(scene, new_state)
+     {:noreply, scene |> assign(state: new_state, graph: graph) |> push_graph(graph)}
+   end
+ 

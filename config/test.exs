@@ -17,7 +17,7 @@ config :quillex,
 # Use different port for scenic_mcp in Quillex test environment
 # Using 9987 to avoid conflicts with running apps (Quillex=9997, Flamelex=9999)
 config :scenic_mcp,
-  port: 9987,
+  port: String.to_integer(System.get_env("SCENIC_MCP_TEST_PORT") || "9987"),
   app_name: "Quillex"
 
 # The spex reporter is quiet unless `mix spex --verbose` asks for the

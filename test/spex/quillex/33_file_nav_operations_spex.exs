@@ -12,8 +12,12 @@ defmodule Quillex.FileNavOperationsSpex do
   operation itself did not happen.
   """
   use SexySpex
+  # One test holds every scenario; past 60 s once B-119's was added.
+  @moduletag timeout: 180_000
 
   alias Quillex.RadixCache.ViewStore
+  alias Quillex.TestHelpers.RealKeys
+  alias Quillex.TestHelpers.ScriptInspector
   alias Quillex.TestHelpers.SemanticProbe
 
   setup_all do
@@ -227,17 +231,65 @@ defmodule Quillex.FileNavOperationsSpex do
 
   defp let_tree_poll, do: Process.sleep(1_200)
 
-  defp wait_until(predicate, timeout \\ 3_000) do
-    deadline = System.monotonic_time(:millisecond) + timeout
-    do_wait(predicate, deadline)
+  # The scenarios from B-032 on were written against a refresh_tree/0 that
+  # kicked the tree's poller. Like everything above, it now waits the poller
+  # out instead.
+  defp refresh_tree, do: let_tree_poll()
+
+  defp wait_until(fun, attempts \\ 30) do
+    cond do
+      fun.() -> true
+      attempts == 0 -> false
+      true -> Process.sleep(100) && wait_until(fun, attempts - 1)
+    end
   end
 
-  defp do_wait(predicate, deadline) do
-    cond do
-      predicate.() -> true
-      System.monotonic_time(:millisecond) >= deadline -> false
-      true -> Process.sleep(25) && do_wait(predicate, deadline)
-    end
+  # B-092: a fresh folder (one file inside) clicked open, so the tree holds
+  # the keyboard with its row cursor on the folder: a Down that reaches the
+  # tree lands on the file. Returns the active buffer's path before.
+  defp focus_tree_on_new_folder(root, name) do
+    dir = Path.join(root, name)
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "child.txt"), "child")
+    refresh_tree()
+
+    {:ok, before} = Quillex.Buffer.fetch(root_state().active_buf)
+    click(dir)
+    Process.sleep(300)
+    assert root_state().keyboard_owner == :side_pane
+    before.ref.path
+  end
+
+  # `open` raises the popup; `shown` is the root-state flag proving it did, so
+  # the scenario cannot pass by the popup never appearing.
+  defp esc_popup_then_down_enter(open, shown) do
+    open.()
+    Process.sleep(600)
+    assert Map.fetch!(root_state(), shown), "the popup (#{shown}) never opened"
+    RealKeys.key(:key_esc)
+    Process.sleep(600)
+
+    RealKeys.key(:key_down)
+    RealKeys.key(:key_enter)
+    Process.sleep(700)
+  end
+
+  # Ctrl+G belongs to the document's TextField, so it does nothing while the
+  # tree holds the keyboard (B-093); Go to Line is reached from the tree by
+  # clicking the caret position in the status bar.
+  defp click_caret_position do
+    %{entry: %{screen_bounds: label}} = SemanticProbe.dump(:cursor_pos_label)
+    %{entry: %{screen_bounds: backdrop}} = SemanticProbe.dump(:cursor_pos_background)
+    point = {label.left + backdrop.width / 2, label.top + backdrop.height / 2}
+    pointer(:btn_left, 1, [], point)
+    pointer(:btn_left, 0, [], point)
+  end
+
+  defp click_id(id) do
+    %{entry: %{screen_bounds: b}} = SemanticProbe.dump(id)
+    point = {b.left + b.width / 2, b.top + b.height / 2}
+    pointer(:btn_left, 1, [], point)
+    pointer(:btn_left, 0, [], point)
   end
 
   spex "Navigator selection and filesystem operations",
@@ -336,6 +388,11 @@ defmodule Quillex.FileNavOperationsSpex do
         state = nav_state()
         assert MapSet.member?(state.expanded, opened)
         assert MapSet.member?(state.selected_ids, gamma)
+
+        # A status left by an earlier file ("Renamed to …") clears itself 8 s
+        # after it was shown; this scenario starts with none showing (QA B-201).
+        assert wait_until(fn -> is_nil(root_state().status_message) end, 100),
+               "setup: a status stayed up: #{inspect(root_state().status_message)}"
 
         {:ok, Map.merge(context, %{opened: opened, gamma: gamma, nav_pid: nav_pid()})}
       end
@@ -525,14 +582,20 @@ defmodule Quillex.FileNavOperationsSpex do
         {:ok, context}
       end
 
-      then_ "a confirmation is shown and the file still exists", context do
+      then_ "a confirmation naming the file is shown and the file still exists", context do
         assert root_state().show_nav_delete_prompt
         assert File.regular?(context.doomed)
+
+        # B-010: the prompt said only "Delete 1 entry?", so a right-click
+        # that hit the wrong row deleted the wrong file unseen.
+        assert ScriptInspector.rendered_text_contains?("\"doomed.txt\""),
+               "the Delete prompt does not name the file it deletes"
+
         {:ok, context}
       end
 
       when_ "the destructive action is confirmed", context do
-        ScenicMcp.Probes.send_keys("d", [])
+        ScenicMcp.Probes.click_element("nav_delete_prompt_btn_discard")
         Process.sleep(500)
         wait_for_no_row(context.doomed)
         {:ok, context}
@@ -635,6 +698,433 @@ defmodule Quillex.FileNavOperationsSpex do
         refute File.exists?(context.rename_directory)
         assert File.read!(Path.join(context.renamed_directory, "child.txt")) == "child"
         assert String.starts_with?(ViewStore.get_state().status_message, "Renamed")
+        {:ok, context}
+      end
+    end
+
+    # B-032: the rename box had no selection, so Ctrl+A did nothing and the
+    # new name was typed onto the end of the old one ("notes.txtrenamed.txt").
+    # Real key sequences here: the key event and its codepoint, as a keyboard
+    # sends them, so a key that both selects and types would show up too.
+    scenario "Ctrl+A in the rename box selects the name, so typing replaces it" do
+      given_ "a file to rename", context do
+        file = Path.join(context.root, "old-name.txt")
+        File.write!(file, "kept")
+        refresh_tree()
+        {:ok, Map.put(context, :select_all_file, file)}
+      end
+
+      when_ "Rename is chosen, Ctrl+A pressed and a new name typed", context do
+        right_click(context.select_all_file)
+        choose_context_action(0)
+        assert nav_state().renaming_id == context.select_all_file
+
+        RealKeys.letter("a", [:ctrl])
+        Process.sleep(200)
+        assert nav_state().rename_value == "old-name.txt"
+
+        for letter <- String.graphemes("fresh"), do: RealKeys.letter(letter, [])
+        RealKeys.key(:key_dot, ".")
+        for letter <- String.graphemes("md"), do: RealKeys.letter(letter, [])
+        Process.sleep(200)
+        {:ok, context}
+      end
+
+      then_ "the box holds only the new name", context do
+        state = nav_state()
+
+        assert state.rename_value == "fresh.md",
+               "the rename box holds #{inspect(state.rename_value)}"
+
+        assert state.rename_caret == String.length("fresh.md")
+        {:ok, context}
+      end
+
+      when_ "the rename is committed with Enter", context do
+        RealKeys.key(:key_enter)
+        Process.sleep(700)
+        refresh_tree()
+        {:ok, context}
+      end
+
+      then_ "the file on disk carries only the new name", context do
+        refute File.exists?(context.select_all_file)
+        assert File.read!(Path.join(context.root, "fresh.md")) == "kept"
+        refute File.exists?(Path.join(context.root, "old-name.txtfresh.md"))
+        {:ok, context}
+      end
+    end
+
+    # B-075: the rename box had no paste. Ctrl+V did nothing, so a name could
+    # only be typed, key by key. Real key sequences, as in B-032's scenario.
+    scenario "Ctrl+V in the rename box pastes the clipboard into the name" do
+      given_ "a file to rename and a name on the clipboard", context do
+        file = Path.join(context.root, "paste-me.txt")
+        File.write!(file, "pasted")
+        refresh_tree()
+        # The test environment's clipboard is this file (config/test.exs).
+        File.write!("/tmp/quillex_test_clipboard", "from-clip.md")
+        {:ok, Map.put(context, :paste_file, file)}
+      end
+
+      when_ "Rename is chosen, the name selected with Ctrl+A, Ctrl+V and Enter pressed",
+            context do
+        right_click(context.paste_file)
+        choose_context_action(0)
+        Process.sleep(200)
+        RealKeys.letter("a", [:ctrl])
+        RealKeys.letter("v", [:ctrl])
+        Process.sleep(200)
+        RealKeys.key(:key_enter)
+        Process.sleep(700)
+        refresh_tree()
+        {:ok, context}
+      end
+
+      then_ "the file on disk carries the pasted name", context do
+        refute File.exists?(context.paste_file), "paste-me.txt was not renamed"
+        assert File.read!(Path.join(context.root, "from-clip.md")) == "pasted"
+        {:ok, context}
+      end
+    end
+
+    # B-074: a paste the rename box refused (bytes that are not UTF-8) left the
+    # name alone and said nothing; the document says "Paste failed: …".
+    scenario "Ctrl+V of bytes that are not UTF-8 in the rename box says why nothing was pasted" do
+      given_ "a file to rename and a clipboard holding invalid UTF-8", context do
+        file = Path.join(context.root, "bad-clip.txt")
+        File.write!(file, "kept")
+        refresh_tree()
+        File.write!("/tmp/quillex_test_clipboard", <<"caf", 0xE9, " ", 0xFF, 0xFE>>)
+        {:ok, Map.put(context, :bad_clip_file, file)}
+      end
+
+      when_ "Rename is chosen and Ctrl+V pressed", context do
+        right_click(context.bad_clip_file)
+        choose_context_action(0)
+        Process.sleep(200)
+        RealKeys.letter("v", [:ctrl])
+        {:ok, context}
+      end
+
+      then_ "the status line says the paste failed, and why; Esc leaves the file", context do
+        words = "Paste failed: the clipboard does not hold UTF-8 text"
+
+        assert wait_until(fn -> ScenicMcp.Query.text_visible?(words) end),
+               "the rename box refused the paste silently"
+
+        RealKeys.key(:key_esc)
+        Process.sleep(300)
+        assert File.read!(context.bad_clip_file) == "kept"
+        {:ok, context}
+      end
+    end
+
+    # B-036: clicking the document mid-rename left the rename box holding the
+    # keyboard, so the keys meant for the document went into the name and
+    # Enter renamed the file to it.
+    scenario "Clicking the document mid-rename ends the rename and the keys reach the document" do
+      given_ "a file to rename", context do
+        file = Path.join(context.root, "click-away.txt")
+        File.write!(file, "kept")
+        refresh_tree()
+        {:ok, Map.put(context, :click_away_file, file)}
+      end
+
+      # Opening it from the tree gives the document the keyboard, the usual
+      # place a rename starts from.
+      when_ "the file is opened, then Rename chosen, a name typed, then the document clicked and typed into",
+            context do
+        click(context.click_away_file)
+        Process.sleep(300)
+        right_click(context.click_away_file)
+        choose_context_action(0)
+        assert nav_state().renaming_id == context.click_away_file
+
+        for letter <- String.graphemes("zzz"), do: RealKeys.letter(letter, [])
+        Process.sleep(200)
+
+        %{x: fx, y: fy} = Quillex.TestHelpers.SemanticHelpers.get_buffer_frame()
+        ScenicMcp.Probes.click(trunc(fx + 70), trunc(fy + 16))
+        Process.sleep(300)
+
+        for letter <- String.graphemes("qq"), do: RealKeys.letter(letter, [:shift])
+        RealKeys.key(:key_enter)
+        Process.sleep(700)
+        refresh_tree()
+        {:ok, context}
+      end
+
+      then_ "the rename is gone, the file keeps its name, and the document got the keys",
+            context do
+        assert nav_state().renaming_id == nil,
+               "the rename box is still open, holding #{inspect(nav_state().rename_value)}"
+
+        assert File.read!(context.click_away_file) == "kept"
+        refute File.exists?(Path.join(context.root, "click-away.txtzzzQQ"))
+
+        root = :sys.get_state(Process.whereis(Quillex.RootScene))
+        {:ok, buffer} = Quillex.Buffer.fetch(root.assigns.state.active_buf)
+
+        assert Enum.any?(buffer.lines, &String.contains?(&1, "QQ")),
+               "the document holds #{inspect(buffer.lines)}"
+
+        {:ok, context}
+      end
+    end
+
+    # B-119: the rename box has no hit area; a click on it reached the row
+    # under it, which opened the file, ended the rename and sent the keys
+    # meant for the name into the document.
+    scenario "A click on the rename box keeps the rename going" do
+      given_ "a file to rename", context do
+        file = Path.join(context.root, "click-in.txt")
+        File.write!(file, "kept")
+        refresh_tree()
+        {:ok, Map.put(context, :click_in_file, file)}
+      end
+
+      when_ "Rename is chosen, the name clicked, `q` typed and Enter pressed", context do
+        right_click(context.click_in_file)
+        choose_context_action(0)
+        Process.sleep(300)
+        click(context.click_in_file)
+        Process.sleep(300)
+        RealKeys.letter("q", [])
+        RealKeys.key(:key_enter)
+        Process.sleep(700)
+        refresh_tree()
+        {:ok, context}
+      end
+
+      then_ "the file is renamed with the `q`, and it was never opened", context do
+        # The click places the caret (B-197), so the `q` goes where it fell.
+        renamed =
+          Enum.find(File.ls!(context.root), fn name ->
+            name != "click-in.txt" and
+              String.replace(name, "q", "", global: false) == "click-in.txt"
+          end)
+
+        assert renamed,
+               "not renamed: the click on the box ended the rename " <>
+                 "(open: #{inspect(Enum.map(Quillex.Buffer.list(), & &1.name))})"
+
+        assert File.read!(Path.join(context.root, renamed)) == "kept"
+        refute Enum.any?(Quillex.Buffer.list(), &(&1.name =~ "click-in"))
+        {:ok, context}
+      end
+    end
+
+    # B-037: closing the Delete prompt focused the document directly, leaving
+    # the tree focused too, so Down moved both and Enter both typed a newline
+    # and opened the file under the tree's (undrawn) cursor.
+    scenario "After Esc on the Delete prompt, the keys go to the document only" do
+      given_ "two files, the first open from the tree", context do
+        first = Path.join(context.root, "del-a.txt")
+        second = Path.join(context.root, "del-b.txt")
+        File.write!(first, "first")
+        File.write!(second, "second")
+        refresh_tree()
+        click(first)
+        Process.sleep(300)
+        {:ok, Map.merge(context, %{del_first: first, del_second: second})}
+      end
+
+      when_ "Delete is chosen for the open file, the prompt cancelled with Esc, then Down and Enter pressed",
+            context do
+        right_click(context.del_first)
+        choose_context_action(1)
+        assert root_state().show_nav_delete_prompt
+
+        RealKeys.key(:key_esc)
+        Process.sleep(300)
+        refute root_state().show_nav_delete_prompt
+
+        RealKeys.key(:key_down)
+        RealKeys.key(:key_enter)
+        Process.sleep(700)
+        {:ok, context}
+      end
+
+      then_ "the open file is still the active tab and nothing else was opened", context do
+        assert File.regular?(context.del_first)
+        {:ok, snapshot} = Quillex.Buffer.fetch(root_state().active_buf)
+
+        assert snapshot.ref.path == context.del_first,
+               "Enter opened #{inspect(snapshot.ref.path)} from the tree"
+
+        {:ok, context}
+      end
+    end
+
+    # B-038: the document hears every click (it requests :cursor_button
+    # globally), and the Delete prompt never told it a dialog was on top, so
+    # clicking Cancel also placed the caret on the line under the button.
+    scenario "Clicking Cancel on the Delete prompt leaves the document's caret alone" do
+      given_ "a three-line file open from the tree, caret at the start", context do
+        lines = Path.join(context.root, "del-lines.txt")
+        File.write!(lines, "one\ntwo\nthree\n")
+        refresh_tree()
+        click(lines)
+        Process.sleep(300)
+
+        {:ok, snapshot} = Quillex.Buffer.fetch(root_state().active_buf)
+        assert snapshot.cursor == {1, 1}, "setup: the caret is at #{inspect(snapshot.cursor)}"
+        {:ok, Map.put(context, :del_lines, lines)}
+      end
+
+      when_ "Delete is chosen for it and the prompt's Cancel button clicked", context do
+        right_click(context.del_lines)
+        choose_context_action(1)
+        assert root_state().show_nav_delete_prompt
+
+        ScenicMcp.Probes.click_element("nav_delete_prompt_btn_cancel")
+        Process.sleep(500)
+        {:ok, context}
+      end
+
+      then_ "the prompt is gone, the file kept, and the caret has not moved", context do
+        refute root_state().show_nav_delete_prompt
+        assert File.regular?(context.del_lines)
+
+        {:ok, snapshot} = Quillex.Buffer.fetch(root_state().active_buf)
+        assert snapshot.ref.path == context.del_lines
+
+        assert snapshot.cursor == {1, 1},
+               "the Cancel click reached the document: caret at #{inspect(snapshot.cursor)}"
+
+        {:ok, context}
+      end
+    end
+
+    # B-092: B-037's sibling. Ctrl+P's popup handed the keyboard back to the
+    # document without taking it off the tree, so both moved on Down and
+    # Enter opened the tree's row on top of the file just picked.
+    scenario "After Ctrl+P opens a file from a focused tree, the keys go to the document only" do
+      given_ "a folder holding one file, clicked open, so the tree holds the keyboard", context do
+        target = Path.join(context.root, "picktarget.txt")
+        File.write!(target, "target")
+        focus_tree_on_new_folder(context.root, "pickdir")
+        {:ok, Map.put(context, :pick_target, target)}
+      end
+
+      when_ "Ctrl+P picks picktarget.txt by name, then Down and Enter are pressed", context do
+        RealKeys.letter("p", [:ctrl])
+        Process.sleep(500)
+        "picktarget" |> String.graphemes() |> Enum.each(&RealKeys.letter(&1, []))
+        Process.sleep(500)
+        RealKeys.key(:key_enter)
+        Process.sleep(700)
+
+        RealKeys.key(:key_down)
+        RealKeys.key(:key_enter)
+        Process.sleep(700)
+        {:ok, context}
+      end
+
+      then_ "picktarget.txt is still the active tab and nothing else was opened", context do
+        {:ok, snapshot} = Quillex.Buffer.fetch(root_state().active_buf)
+
+        assert snapshot.ref.path == context.pick_target,
+               "Enter opened #{inspect(snapshot.ref.path)} from the tree"
+
+        {:ok, context}
+      end
+    end
+
+    # B-092, the other two popups: Go to Line and the Open picker.
+    scenario "After Esc on Go to Line from a focused tree, the keys go to the document only" do
+      given_ "a folder holding one file, clicked open, so the tree holds the keyboard", context do
+        {:ok, Map.put(context, :before_path, focus_tree_on_new_folder(context.root, "gotodir"))}
+      end
+
+      when_ "Go to Line is opened from the status bar, dismissed with Esc, then Down and Enter pressed",
+            context do
+        esc_popup_then_down_enter(&click_caret_position/0, :show_goto_line)
+        {:ok, context}
+      end
+
+      then_ "the active tab is unchanged and nothing was opened from the tree", context do
+        {:ok, snapshot} = Quillex.Buffer.fetch(root_state().active_buf)
+
+        assert snapshot.ref.path == context.before_path,
+               "Enter opened #{inspect(snapshot.ref.path)} from the tree"
+
+        {:ok, context}
+      end
+    end
+
+    scenario "After Esc on Ctrl+O from a focused tree, the keys go to the document only" do
+      given_ "a folder holding one file, clicked open, so the tree holds the keyboard", context do
+        {:ok, Map.put(context, :before_path, focus_tree_on_new_folder(context.root, "opendir"))}
+      end
+
+      when_ "Ctrl+O is opened and dismissed with Esc, then Down and Enter pressed", context do
+        esc_popup_then_down_enter(fn -> RealKeys.letter("o", [:ctrl]) end, :show_file_picker)
+        {:ok, context}
+      end
+
+      then_ "the active tab is unchanged and nothing was opened from the tree", context do
+        {:ok, snapshot} = Quillex.Buffer.fetch(root_state().active_buf)
+
+        assert snapshot.ref.path == context.before_path,
+               "Enter opened #{inspect(snapshot.ref.path)} from the tree"
+
+        {:ok, context}
+      end
+    end
+
+    # B-094: the dialogs (About, Shortcuts, the close prompts) refocused the
+    # document by hand the same way. A menu click leaves the tree focused.
+    scenario "After the About box from a focused tree is closed, the keys go to the document only" do
+      given_ "a folder holding one file, clicked open, so the tree holds the keyboard", context do
+        {:ok, Map.put(context, :before_path, focus_tree_on_new_folder(context.root, "aboutdir"))}
+      end
+
+      when_ "Help ▸ About is clicked, dismissed with Esc, then Down and Enter pressed", context do
+        open_about = fn ->
+          click_id(:icon_menu_help)
+          Process.sleep(300)
+          click_id(:icon_menu_help_about)
+        end
+
+        esc_popup_then_down_enter(open_about, :show_about)
+        {:ok, context}
+      end
+
+      then_ "the active tab is unchanged and nothing was opened from the tree", context do
+        {:ok, snapshot} = Quillex.Buffer.fetch(root_state().active_buf)
+
+        assert snapshot.ref.path == context.before_path,
+               "Enter opened #{inspect(snapshot.ref.path)} from the tree"
+
+        {:ok, context}
+      end
+    end
+
+    # B-093: Ctrl+G / Ctrl+F / Ctrl+H are raised by the document's TextField,
+    # so with the tree holding the keyboard nothing heard them.
+    scenario "Ctrl+G, Ctrl+F and Ctrl+H from a focused tree act on the document" do
+      given_ "the tree holds the keyboard", context do
+        {:ok, Map.put(context, :before_path, focus_tree_on_new_folder(context.root, "keysdir"))}
+      end
+
+      then_ "each chord opens its prompt and takes the keyboard off the tree", context do
+        for {letter, shown, owner, folder} <- [
+              {"g", :show_goto_line, :goto_line, "keysg"},
+              {"f", :show_search_bar, :search_bar, "keysf"},
+              {"h", :show_replace, :search_bar, "keysh"}
+            ] do
+          focus_tree_on_new_folder(context.root, folder)
+          RealKeys.letter(letter, [:ctrl])
+          Process.sleep(600)
+          state = root_state()
+          assert Map.fetch!(state, shown), "Ctrl+#{letter} from the tree did nothing"
+          assert state.keyboard_owner == owner
+          RealKeys.key(:key_esc)
+          Process.sleep(500)
+        end
+
         {:ok, context}
       end
     end

@@ -474,13 +474,13 @@ defmodule Quillex.GlobalSearchJourneySpex do
       end
 
       then_ "the scope summary says the whole project is being searched", context do
-        assert wait_until(fn -> drawn?("Setup search domain") end),
+        assert wait_until(fn -> drawn?("Choose search scope") end),
                "the settings section has no scope line: #{inspect(drawn_text())}"
 
         # The row is a generic Menu.Model.Tree now, and says how many of its
         # nodes are switched off — a tree of anything can count that, where
         # "excluded" only means something to a search.
-        refute Enum.any?(drawn_text(), &String.contains?(&1, "off)")),
+        refute Enum.any?(drawn_text(), &(&1 =~ ~r/(off|excluded)\)/)),
                "nothing is switched off yet, so nothing should be counted: #{inspect(drawn_text())}"
 
         {:ok, context}
@@ -624,7 +624,7 @@ defmodule Quillex.GlobalSearchJourneySpex do
                end),
                "re-ticking the root did not restore the search: #{inspect(drawn_file_paths())}"
 
-        refute Enum.any?(drawn_text(), &String.contains?(&1, "off)")),
+        refute Enum.any?(drawn_text(), &(&1 =~ ~r/(off|excluded)\)/)),
                "and nothing should be counted as off again: #{inspect(drawn_text())}"
 
         {:ok, context}

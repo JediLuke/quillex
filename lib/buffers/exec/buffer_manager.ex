@@ -209,8 +209,15 @@ defmodule Quillex.Buffer.BufferManager do
       {buf_uuid, Quillex.Buffer.Process}
     )
     |> case do
+      # The Registry forgets a dead process some time after the death, so a
+      # buffer closed a moment ago can still be found: the call then finds
+      # no process, the same answer as finding none (QA B-322).
       [{pid, _meta}] ->
-        GenServer.call(pid, msg)
+        try do
+          GenServer.call(pid, msg)
+        catch
+          :exit, {:noproc, _} -> {:error, :not_found}
+        end
 
       [] ->
         {:error, :not_found}
@@ -306,7 +313,13 @@ defmodule Quillex.Buffer.BufferManager do
   end
 
   defp existing_for_path(_state, nil), do: nil
-  defp existing_for_path(state, path), do: Enum.find(state.buffers, &(&1.path == path))
+
+  defp existing_for_path(state, path),
+    do:
+      Enum.find(
+        state.buffers,
+        &(is_binary(&1.path) and Quillex.Buffer.PathIdentity.same_file?(&1.path, path))
+      )
 
   defp terminate_buffer_process(%{uuid: uuid}) do
     case Registry.lookup(Quillex.BufferRegistry, {uuid, Quillex.Buffer.Process}) do

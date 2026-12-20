@@ -1,0 +1,15 @@
+diff -ru a/lib/components/search_pane/renderizer.ex b/lib/components/search_pane/renderizer.ex
+--- a/lib/components/search_pane/renderizer.ex	2026-10-17 04:29:23.059344026 +0800
++++ b/lib/components/search_pane/renderizer.ex	2026-10-17 04:29:23.059655004 +0800
+@@ -930,7 +930,10 @@
+   defp render_header_widget(graph, %{id: :status} = w, %State{theme: theme} = state) do
+     {text, colour} = status_line(state)
+ 
+-    Primitives.text(graph, text,
++    # Whatever the line says stays in its slot. An invalid regex's message
++    # ran on through the ‹ › ⚙ ⊘ buttons and off the pane (B-049); its start
++    # is the part that says what is wrong, so that is the part kept.
++    Primitives.text(graph, clip(text, w.w, theme.small_font_size),
+       translate: {w.x, w.y + w.h - 6},
+       fill: colour,
+       font: theme.font,

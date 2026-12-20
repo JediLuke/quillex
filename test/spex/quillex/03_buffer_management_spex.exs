@@ -76,7 +76,7 @@ defmodule Quillex.BufferManagementSpex do
     Process.sleep(400)
     # If the buffer was dirty, a dialog appeared — discard changes and close.
     if Query.text_visible?("Unsaved Changes") do
-      Probes.send_keys("d", [])
+      Probes.click_element("unsaved_prompt_btn_discard")
       Process.sleep(400)
     end
   end

@@ -1,0 +1,67 @@
+# B-148 READY (shift 20261016-221501), NOT applied, NOT run: written while the full spex run held
+# the port. Contrib only. Applies on top of B-147 (line numbers as of that change). `patch -p1` in
+# ../scenic-widget-contrib, then: qa test ../scenic-widget-contrib/test/components/side_nav_keyboard_focus_test.exs,
+# qa up, replay B-148's repro (selected_ids must grow to the range), spex 10 + 138.
+# Unit test to add to side_nav_keyboard_focus_test.exs:
+#
+#   test "Shift+Down and Shift+Up extend the selection from the clicked row" do
+#     state =
+#       State.new(%{frame: Frame.new(pin: {0, 0}, size: {200, 400}), tree: tree()})
+#       |> State.select("file-2")
+#
+#     down = state |> Reducer.handle_key_down([:shift]) |> Reducer.handle_key_down([:shift])
+#     assert down.focused_id == "file-4"
+#     assert MapSet.equal?(down.selected_ids, MapSet.new(["file-2", "file-3", "file-4"]))
+#
+#     up = down |> Reducer.handle_key_up([:shift]) |> Reducer.handle_key_up([:shift]) |> Reducer.handle_key_up([:shift])
+#     assert up.focused_id == "file-1"
+#     assert MapSet.equal?(up.selected_ids, MapSet.new(["file-1", "file-2"]))
+#
+#     # A plain arrow moves the focus only, as before.
+#     assert Reducer.handle_key_down(up, []).selected_ids == up.selected_ids
+#   end
+--- a/lib/components/side_nav/reducer.ex
++++ b/lib/components/side_nav/reducer.ex
+@@ -94,6 +94,22 @@
+     end
+   end
+
++  @doc """
++  Down / Up with modifiers: Shift extends the selection from its anchor to the
++  newly focused row, as Shift+click does (B-148).
++  """
++  def handle_key_down(%State{} = state, mods) do
++    state |> handle_key_down() |> extend_selection(mods)
++  end
++
++  def handle_key_up(%State{} = state, mods) do
++    state |> handle_key_up() |> extend_selection(mods)
++  end
++
++  defp extend_selection(%State{focused_id: nil} = state, _mods), do: state
++
++  defp extend_selection(%State{} = state, mods) do
++    if :shift in mods, do: State.select(state, state.focused_id, [:shift]), else: state
++  end
++
+   @doc """
+   Handle Up arrow key - move focus to previous visible item.
+   """
+--- a/lib/components/side_nav/side_nav.ex
++++ b/lib/components/side_nav/side_nav.ex
+@@ -953,11 +953,11 @@
+     {:noreply, scene}
+   end
+
+-  def handle_input({:key, {:key_down, 1, _}}, _context, scene) do
+-    handle_keyboard(scene, &Reducer.handle_key_down/1)
++  def handle_input({:key, {:key_down, 1, mods}}, _context, scene) do
++    handle_keyboard(scene, &Reducer.handle_key_down(&1, mods))
+   end
+
+-  def handle_input({:key, {:key_up, 1, _}}, _context, scene) do
+-    handle_keyboard(scene, &Reducer.handle_key_up/1)
++  def handle_input({:key, {:key_up, 1, mods}}, _context, scene) do
++    handle_keyboard(scene, &Reducer.handle_key_up(&1, mods))
+   end
+

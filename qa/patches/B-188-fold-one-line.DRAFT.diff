@@ -1,0 +1,44 @@
+--- a/scenic-widget-contrib/lib/components/text_field/reducer.ex
++++ b/scenic-widget-contrib/lib/components/text_field/reducer.ex
+@@ -2170,7 +2170,7 @@
+         _ -> ""
+       end
+ 
+-    leading <> String.duplicate(" ", tab_width) <> "… #{count} lines"
++    leading <> String.duplicate(" ", tab_width) <> "… #{count} #{if count == 1, do: "line", else: "lines"}"
+   end
+ 
+   defp drag_offset(start_offset, pointer_delta, track_length, content_size, viewport_size) do
+--- a/scenic-widget-contrib/lib/components/text_field/renderer.ex
++++ b/scenic-widget-contrib/lib/components/text_field/renderer.ex
+@@ -2122,7 +2122,7 @@
+ 
+       {line, text, count} ->
+         indent = fold_summary_indent(text, state.tab_width || 2)
+-        [{line, text}, {line, indent <> "… #{count} lines"}]
++        [{line, text}, {line, indent <> "… #{count} #{if count == 1, do: "line", else: "lines"}"}]
+     end)
+   end
+ 
+--- a/quillex/test/spex/quillex/159_fold_follows_its_block_spex.exs
++++ b/quillex/test/spex/quillex/159_fold_follows_its_block_spex.exs
+@@ -29,7 +29,7 @@
+   # A folded block draws one placeholder row: "… N lines". `def greet` hides
+   # one line; `defmodule Hello` would hide seven.
+   defp folded?(hidden), do: Enum.any?(drawn(), &String.contains?(&1, "… #{hidden} lines"))
+-  defp placeholders, do: Enum.filter(drawn(), &String.contains?(&1, " lines"))
++  defp placeholders, do: Enum.filter(drawn(), &(&1 =~ ~r/… \d+ lines?$/))
+ 
+   defp snapshot(ref) do
+     {:ok, snapshot} = Quillex.Buffer.fetch(ref)
+--- a/quillex/test/spex/quillex/160_enter_at_folded_header_spex.exs
++++ b/quillex/test/spex/quillex/160_enter_at_folded_header_spex.exs
+@@ -28,7 +28,7 @@
+   defp drawn, do: ScriptInspector.extract_rendered_text()
+ 
+   # A folded block draws one placeholder row: "… N lines".
+-  defp placeholders, do: Enum.filter(drawn(), &String.contains?(&1, " lines"))
++  defp placeholders, do: Enum.filter(drawn(), &(&1 =~ ~r/… \d+ lines?$/))
+ 
+   defp snapshot(ref) do
+     {:ok, snapshot} = Quillex.Buffer.fetch(ref)

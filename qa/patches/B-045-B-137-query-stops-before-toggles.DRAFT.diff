@@ -1,0 +1,115 @@
+# B-045 + B-137 DRAFT (shift 20261016-203501): written during a full spex run, NOT compiled or tested.
+# Contrib only. Apply in ../scenic-widget-contrib with `patch -p1 < this-file`.
+# Design: `:search_field` stays the BOX (hit test, spacing test and tooltips unchanged);
+# only the query TextField's frame narrows to stop before the Aa toggle (text_width/2), with
+# `border_sides: [:top, :bottom, :left]`, and the chrome draws the box's end round the toggles
+# (query_box_end/3, lit by the bar's own focused/focused_field). A toggle click now falls
+# OUTSIDE the field: the field blurs keeping its selection, and the toggle hands focus back
+# (focus_fields), so a seeded, selected query stays selected (B-045). The field scrolls its
+# text to keep the caret inside the narrower frame (B-137).
+# To check when landing: (1) strip colour while a menu is open over the bar (field self-blurs,
+# bar still "focused"): acceptable? (2) shot at 1x and chrome zoom; (3) a click in the gap
+# between/after the toggles focuses the field without moving the caret; (4) the SAME layout
+# exists in SearchPane (state.ex:339, renderizer.ex:522/556): reproduce B-045/B-137 in the
+# project pane and give it the same treatment as a sibling bug if it reproduces.
+# Spex (black-box): file 'a=1, b=2', caret on '2', Ctrl+H (seeds "2", selected), click
+# regex_toggle, type (\w)=(\d), Tab, type $2:$1, Ctrl+Alt+Enter -> lines == ["1:a, 2:b"].
+# Red today: the query becomes "2(\w)=(\d)", nothing matches. Then drop spex 87's Ctrl+A.
+--- a/lib/components/search_bar/renderer.ex
++++ b/lib/components/search_bar/renderer.ex
+@@ -98,6 +98,7 @@
+       graph,
+       fn g ->
+         g
++        |> query_box_end(widgets, state)
+         |> render_widgets(drawn, state)
+         |> Tooltip.add(
+           tooltip_for(state.hovered, widgets, state),
+@@ -149,7 +150,7 @@
+ 
+       w ->
+         %{
+-          frame: Widgex.Frame.new(%{pin: {0, 0}, size: {w.w, w.h}}),
++          frame: Widgex.Frame.new(%{pin: {0, 0}, size: {text_width(w, state), w.h}}),
+           colors: field_colors(state.theme),
+           font: field_font(state)
+         }
+@@ -197,7 +198,7 @@
+ 
+     %{
+       id: field_id(field),
+-      frame: Widgex.Frame.new(%{pin: {0, 0}, size: {w.w, w.h}}),
++      frame: Widgex.Frame.new(%{pin: {0, 0}, size: {text_width(w, state), w.h}}),
+       initial_text: text,
+       # The caret starts after the text: a field re-created with what was
+       # typed in it carries on from where the typing stopped.
+@@ -210,6 +211,9 @@
+       input_mode: :direct,
+       show_line_numbers: false,
+       placeholder: if(field == :search, do: "Find", else: "Replace"),
++      # The query's box goes on round the toggles; query_box_end/3 draws that end.
++      border_sides:
++        if(field == :search, do: [:top, :bottom, :left], else: [:top, :right, :bottom, :left]),
+       focused: state.focused and state.focused_field == field,
+       editable: true,
+       colors: field_colors(state.theme),
+@@ -267,6 +271,46 @@
+     if y >= State.bar_height(), do: State.height(state), else: State.bar_height()
+   end
+ 
++  # The query's TEXT stops short of the toggles drawn inside its box, by the
++  # gap the toggles keep from each other. A TextField spanning the box took
++  # every toggle click as a click in the text, which dropped a seeded
++  # selection (QA B-045), and let a long query run on under the toggles,
++  # caret and all (B-137). The box itself, `:search_field`, is unchanged.
++  defp text_width(%{id: :search_field} = w, %State{} = state) do
++    widgets = State.widgets(state)
++    case_toggle = Enum.find(widgets, &(&1.id == {:toggle, :case_sensitive}))
++    regex_toggle = Enum.find(widgets, &(&1.id == {:toggle, :regex}))
++    gap = regex_toggle.x - (case_toggle.x + case_toggle.w)
++    max(case_toggle.x - gap - w.x, 1)
++  end
++
++  defp text_width(w, _state), do: w.w
++
++  # The query box's right-hand end, round the toggles. The TextField stops at
++  # text_width/2 and draws no right edge (`border_sides`), so this carries
++  # its fill and its top, right and bottom lines on to the box's end, lit as
++  # the field is lit.
++  defp query_box_end(graph, widgets, %State{} = state) do
++    box = Enum.find(widgets, &(&1.id == :search_field))
++    x0 = box.x + text_width(box, state)
++    x1 = box.x + box.w
++    {y0, y1} = {box.y, box.y + box.h}
++    focused? = state.focused and state.focused_field == :search
++    border = if focused?, do: state.theme.focus_border, else: state.theme.border
++
++    graph
++    |> Primitives.rect({x1 - x0, box.h}, fill: state.theme.input_background, translate: {x0, y0})
++    |> Primitives.group(
++      fn g ->
++        g
++        |> Primitives.line({{x0, y0}, {x1, y0}})
++        |> Primitives.line({{x1, y0}, {x1, y1}})
++        |> Primitives.line({{x0, y1}, {x1, y1}})
++      end,
++      stroke: {1, border}
++    )
++  end
++
+   defp render_widgets(graph, widgets, state) do
+     Enum.reduce(widgets, graph, &render_widget(&2, &1, state))
+   end
+--- a/lib/components/search_bar/search_bar.ex
++++ b/lib/components/search_bar/search_bar.ex
+@@ -515,7 +515,9 @@
+           {:search_options_changed, state.id, State.search_opts(new_state)}
+         )
+ 
+-        {:noreply, redraw(scene, new_state)}
++        # The toggle lies outside the field now, so the field typing blurred;
++        # it keeps its selection and gets the keyboard back (QA B-045).
++        {:noreply, focus_fields(redraw(scene, new_state), new_state)}
+ 
+       %{id: :replace_one} ->
+         cast_parent(scene, {:replace_requested, state.id, state.replace_query})

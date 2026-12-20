@@ -1,0 +1,20 @@
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ close_stale_preview/2
+   defp close_stale_preview(%{preview_buf_uuid: uuid} = state, _incoming) do
+     case Enum.find(state.buffers, &(&1.uuid == uuid)) do
+       nil -> :ok
+-      stale -> if Quillex.Buffer.unsaved?(stale), do: :ok, else: Quillex.Buffer.close(stale)
++      # The scene's copy can lag the last keystroke (see try_close_buffer):
++      # decide on a fresh read. A buffer already gone has nothing to close.
++      stale ->
++        case Quillex.Buffer.Process.fetch_buf(stale) do
++          {:ok, buf_state} ->
++            fresh = Quillex.Buffer.Ref.generate(buf_state)
++            if Quillex.Buffer.unsaved?(fresh), do: :ok, else: Quillex.Buffer.close(fresh)
++
++          {:error, :not_found} ->
++            :ok
++        end
+     end
+   end

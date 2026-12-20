@@ -52,4 +52,38 @@ defmodule Quillex.SettingsFileTest do
     refute Map.has_key?(loaded, :theme)
     assert loaded.tab_width == 3
   end
+
+  # QA B-328: loaded as is, "yes" crashed the store at the first Word Wrap
+  # toggle and "four" crashed the View menu every time it opened.
+  test "a value the View menu could not have set is dropped, the rest survives" do
+    File.mkdir_p!(Path.dirname(SettingsFile.path()))
+
+    File.write!(
+      SettingsFile.path(),
+      ~s({"word_wrap": "yes", "tab_width": "four", "text_size": 0, "fold_level": 9,
+          "chrome_zoom": 100.5, "file_nav_width": null, "auto_indent": false, "tab_width_x": 1,
+          "show_line_numbers": true, "text_size_y": 3})
+    )
+
+    assert SettingsFile.load() == %{auto_indent: false, show_line_numbers: true}
+  end
+
+  test "every value in range is kept" do
+    File.mkdir_p!(Path.dirname(SettingsFile.path()))
+
+    File.write!(
+      SettingsFile.path(),
+      ~s({"tab_width": 12, "text_size": 72, "fold_level": 1, "chrome_zoom": 50,
+          "file_nav_width": 800, "word_wrap": true})
+    )
+
+    assert SettingsFile.load() == %{
+             tab_width: 12,
+             text_size: 72,
+             fold_level: 1,
+             chrome_zoom: 50,
+             file_nav_width: 800,
+             word_wrap: true
+           }
+  end
 end

@@ -75,6 +75,9 @@ defmodule Quillex.RadixCache.ViewStore do
     # Search bar (flags owned here from Phase 6b)
     show_search_bar: false,
     show_replace: false,
+    # The find bar's Match Case and Regex. They outlive the bar, as in
+    # Sublime, but not a restart: they are not in the settings file.
+    search_opts: [case_sensitive: false, regex: false],
     # Optional low-level confirmations such as copy, paste and undo.
     show_action_feedback: true,
     # Modal dialogs (owned here from Phase 6b)
@@ -158,6 +161,14 @@ defmodule Quillex.RadixCache.ViewStore do
   def close_project_search, do: GenServer.cast(__MODULE__, :close_project_search)
 
   @doc "Set the remembered file-navigator width in pixels."
+  @doc "Match Case and Regex, as the find bar's toggles set them."
+  def set_search_opts([case_sensitive: case_sensitive, regex: regex] = opts)
+      when is_boolean(case_sensitive) and is_boolean(regex),
+      do: GenServer.cast(__MODULE__, {:set_search_opts, opts})
+
+  @doc "Both find options off, as at startup."
+  def reset_search_opts, do: set_search_opts(@initial.search_opts)
+
   def set_file_nav_width(width) when is_integer(width) and width in @file_nav_width_range do
     GenServer.cast(__MODULE__, {:set_file_nav_width, width})
   end
@@ -206,6 +217,19 @@ defmodule Quillex.RadixCache.ViewStore do
     GenServer.cast(__MODULE__, {:show_status, message, severity})
   end
 
+  @doc """
+  A status about one buffer (its uuid), which `clear_status_about/1` takes down
+  as soon as it stops being true: "changed on disk" or "deleted from disk" once
+  a save has made the disk hold the buffer's text (QA B-232).
+  """
+  def show_status(message, severity, about)
+      when is_binary(message) and severity in [:info, :warning, :error] do
+    GenServer.cast(__MODULE__, {:show_status, message, severity, about})
+  end
+
+  @doc "Clear the status if the one showing is still the one shown `about` that buffer."
+  def clear_status_about(about), do: GenServer.cast(__MODULE__, {:clear_status_about, about})
+
   @doc "Show low-level editor feedback when the View preference is enabled."
   def show_action_feedback(message) when is_binary(message) do
     GenServer.cast(__MODULE__, {:show_action_feedback, message})
@@ -239,8 +263,10 @@ defmodule Quillex.RadixCache.ViewStore do
 
     Scenic.PubSub.publish(Sources.view(), view)
     # status_ref stamps the current status message so a stale clear-timer
-    # cannot erase a newer message — bookkeeping, deliberately NOT published
-    {:ok, %{view: view, status_ref: nil}}
+    # cannot erase a newer message — bookkeeping, deliberately NOT published.
+    # status_about is {status_ref, buffer uuid} for a status about one buffer:
+    # any newer status re-stamps status_ref, so a stale pair never matches.
+    {:ok, %{view: view, status_ref: nil, status_about: nil}}
   end
 
   def handle_call(:sync, _from, state), do: {:reply, :ok, state}
@@ -354,6 +380,10 @@ defmodule Quillex.RadixCache.ViewStore do
     {:noreply, publish(state, %{state.view | show_project_search: false})}
   end
 
+  def handle_cast({:set_search_opts, opts}, state) do
+    {:noreply, publish(state, %{state.view | search_opts: opts})}
+  end
+
   def handle_cast({:set_file_nav_width, width}, state) do
     {:noreply, publish(state, %{state.view | file_nav_width: width})}
   end
@@ -396,6 +426,21 @@ defmodule Quillex.RadixCache.ViewStore do
   def handle_cast({:show_status, message, severity}, state) do
     show_status_now(state, message, severity)
   end
+
+  def handle_cast({:show_status, message, severity, about}, state) do
+    {:noreply, state} = show_status_now(state, message, severity)
+    {:noreply, %{state | status_about: {state.status_ref, about}}}
+  end
+
+  def handle_cast(
+        {:clear_status_about, about},
+        %{status_ref: ref, status_about: {ref, about}} = state
+      ) do
+    state = publish(state, %{state.view | status_message: nil})
+    {:noreply, %{state | status_ref: nil, status_about: nil}}
+  end
+
+  def handle_cast({:clear_status_about, _about}, state), do: {:noreply, state}
 
   def handle_cast(
         {:show_action_feedback, _message},

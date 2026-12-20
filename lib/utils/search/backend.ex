@@ -122,11 +122,20 @@ defmodule Quillex.Search.Backend do
     # after `*.log`. It does NOT rescue a path from the always-skipped list or
     # from the scope tree: those are this editor's own decisions, and a
     # project's .gitignore has no opinion about them.
-    unignored? = Quillex.Search.Glob.any_match?(relative, unignore_globs)
+    unignored? = glob_match?(path, relative, unignore_globs)
 
     Enum.any?(segments, &(&1 in @default_excludes)) or
       scope_excluded?(path, root, excludes) or
-      (not unignored? and Quillex.Search.Glob.any_match?(relative, globs))
+      (not unignored? and glob_match?(path, relative, globs))
+  end
+
+  # A directory-only rule (`build/`) is kept as its contents pattern alone,
+  # which matches the folder itself only as `build/` (QA B-276). The slashed
+  # name is tried, and the disk asked whether it is a directory, only after
+  # the plain match fails, so the stat is paid by those few paths, not all.
+  defp glob_match?(path, relative, regexes) do
+    Quillex.Search.Glob.any_match?(relative, regexes) or
+      (Quillex.Search.Glob.any_match?(relative <> "/", regexes) and File.dir?(path))
   end
 
   @doc """

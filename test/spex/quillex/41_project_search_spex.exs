@@ -18,6 +18,17 @@ defmodule Quillex.ProjectSearchSpex do
   alias ScenicMcp.Tools
   alias Quillex.TestHelpers.AppReset
 
+  # Flaky red (QA B-289, 1 in 4 runs alone): say what the app reported and
+  # what is on disk, so the next red tells us which step went wrong.
+  defp replace_all_diagnosis(context) do
+    files =
+      for f <- Path.wildcard(Path.join(context.root, "**/*"), match_dot: true),
+          File.regular?(f),
+          do: {Path.relative_to(f, context.root), File.read!(f)}
+
+    "status #{inspect(root_state().status_message)}, files #{inspect(files)}"
+  end
+
   defp root_state, do: :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
   defp root_scene, do: :sys.get_state(Process.whereis(Quillex.RootScene))
 
@@ -731,12 +742,25 @@ defmodule Quillex.ProjectSearchSpex do
                "a project-wide replace should ask for full-window confirmation"
 
         assert Scenic.Graph.get(root_scene().assigns.graph, :project_replace_prompt) != []
+        # The root flips the prompt on before its button is registered: a click
+        # sent at once found no button (or was lost), red 2 in 10 alone (QA B-289).
+        assert wait_until(fn ->
+                 match?(
+                   {:ok, _},
+                   Quillex.TestHelpers.SemanticProbe.screen_centre(
+                     "project_replace_prompt_btn_discard"
+                   )
+                 )
+               end),
+               "the Replace All prompt never drew its confirm button"
+
         Probes.click_element("project_replace_prompt_btn_discard")
 
         assert wait_until(fn ->
                  (root_state().status_message || "") =~ "Replaced 6 matches in 2 files"
                end),
-               "the six matches outside beta.txt should go in one step"
+               "the six matches outside beta.txt should go in one step; " <>
+                 replace_all_diagnosis(context)
 
         assert File.read!(Path.join(context.root, "README.md")) == "# fixture\nno pins? yes pin"
 

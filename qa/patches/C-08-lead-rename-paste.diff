@@ -1,0 +1,25 @@
+--- a/lib/components/side_nav/side_nav.ex
++++ b/lib/components/side_nav/side_nav.ex
+@@ -857,6 +857,22 @@
+       else: {:noreply, scene}
+   end
+ 
++  # Ctrl+V pastes into the name. A name holds no line break, so each pasted
++  # one becomes a space, as in the one-line TextFields (QA B-0nn, Q-023).
++  def handle_input(
++        {:key, {:key_v, 1, mods}},
++        _context,
++        %{assigns: %{state: %State{renaming_id: id}}} = scene
++      )
++      when not is_nil(id) do
++    if :ctrl in mods do
++      {:ok, text} = ScenicWidgets.Clipboard.adapter().paste()
++      update_rename(scene, &Reducer.rename_insert(&1, String.replace(text, ~r/\r\n|\r|\n/, " ")))
++    else
++      {:noreply, scene}
++    end
++  end
++
+   def handle_input(
+         {:key, {:key_backspace, 1, _}},
+         _context,

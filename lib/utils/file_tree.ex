@@ -18,7 +18,7 @@ defmodule Quillex.Utils.FileTree do
   """
   def build(path) when is_binary(path) do
     if File.dir?(path) do
-      build_tree(path, Path.basename(path))
+      build_tree(path, MapSet.new([dir_identity(path)]))
     else
       []
     end
@@ -28,7 +28,7 @@ defmodule Quillex.Utils.FileTree do
   def signature(path) when is_binary(path) do
     if File.dir?(path) do
       path
-      |> visible_paths(path)
+      |> visible_paths(path, MapSet.new([dir_identity(path)]))
       |> Enum.sort()
       |> :erlang.phash2()
     else
@@ -36,7 +36,7 @@ defmodule Quillex.Utils.FileTree do
     end
   end
 
-  defp visible_paths(path, root) do
+  defp visible_paths(path, root, ancestors) do
     case File.ls(path) do
       {:ok, entries} ->
         entries
@@ -45,10 +45,16 @@ defmodule Quillex.Utils.FileTree do
           full_path = Path.join(path, entry)
           relative = Path.relative_to(full_path, root)
 
-          if File.dir?(full_path) do
-            [{:directory, relative} | visible_paths(full_path, root)]
-          else
-            [{:file, relative}]
+          cond do
+            not File.dir?(full_path) ->
+              [{:file, relative}]
+
+            MapSet.member?(ancestors, dir_identity(full_path)) ->
+              [{:directory, relative}]
+
+            true ->
+              ancestors = MapSet.put(ancestors, dir_identity(full_path))
+              [{:directory, relative} | visible_paths(full_path, root, ancestors)]
           end
         end)
 
@@ -57,10 +63,10 @@ defmodule Quillex.Utils.FileTree do
     end
   end
 
-  defp build_tree(path, _name) do
+  defp build_tree(path, ancestors) do
     entries =
       path
-      |> File.ls!()
+      |> list_entries()
       |> Enum.filter(&should_show?(&1, path))
       |> Enum.sort_by(fn entry ->
         full_path = Path.join(path, entry)
@@ -69,15 +75,26 @@ defmodule Quillex.Utils.FileTree do
       end)
       |> Enum.map(fn entry ->
         full_path = Path.join(path, entry)
-        build_item(full_path, entry)
+        build_item(full_path, entry, ancestors)
       end)
 
     entries
   end
 
-  defp build_item(path, name) do
+  # A directory the user may not read (mode 000, a root-owned folder,
+  # `lost+found`) is a normal thing to find in a project, not a bug: it is
+  # shown with no children, as `visible_paths/3` already records it. Raising
+  # here crash-looped the root scene, which renders the tree, until the app died.
+  defp list_entries(path) do
+    case File.ls(path) do
+      {:ok, entries} -> entries
+      {:error, _reason} -> []
+    end
+  end
+
+  defp build_item(path, name, ancestors) do
     if File.dir?(path) do
-      children = build_tree(path, name)
+      children = walk_unless_ancestor(path, ancestors)
 
       %Item{
         id: path,
@@ -96,6 +113,30 @@ defmodule Quillex.Utils.FileTree do
         children: [],
         expanded: false
       }
+    end
+  end
+
+  # `File.dir?` follows links, so a link back to an ancestor (`up -> ..`) was
+  # walked until Linux's 40-link limit: the project 41 times over, rebuilt by
+  # the 500 ms poll (QA B-101). A directory already on the path from the root
+  # is listed, not walked into again; a link to anywhere else still is.
+  defp walk_unless_ancestor(path, ancestors) do
+    identity = dir_identity(path)
+
+    if MapSet.member?(ancestors, identity),
+      do: [],
+      else: build_tree(path, MapSet.put(ancestors, identity))
+  end
+
+  # File.stat, not File.stat!: the folder was there when `File.dir?` looked,
+  # but another program may delete it before this call (a build or a test run
+  # churning `tmp/`, a branch switch). Raising here crashed the root scene,
+  # which renders the tree, and the navigator's poll (QA B-331). A folder that
+  # is gone gets an identity of its own; listing it then finds nothing.
+  defp dir_identity(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{major_device: device, inode: inode}} -> {device, inode}
+      {:error, reason} -> {:gone, path, reason}
     end
   end
 

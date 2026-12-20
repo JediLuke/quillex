@@ -1,0 +1,73 @@
+--- a/lib/components/search_bar/search_bar.ex
++++ b/lib/components/search_bar/search_bar.ex
+@@ -63,6 +63,9 @@
+ 
+   # Key constants
+   @key_pressed 1
++  # A held key's repeats (QA B-223): Shift+Enter and F3 walk the matches the
++  # way a held plain Enter already does through the query TextField.
++  @key_repeat 2
+ 
+   # Validate component data
+   def validate(%{id: id, frame: %Frame{}} = data) when is_atom(id) do
+@@ -263,10 +266,11 @@
+   # Only while the bar holds focus: in the document Shift+Enter is a newline,
+   # and answering it here too jumped the caret away from the line just made.
+   defp route_input(
+-         {:key, {:key_enter, @key_pressed, [:shift]}},
++         {:key, {:key_enter, key_state, [:shift]}},
+          _context,
+          %{assigns: %{state: %{focused: true}}} = scene
+-       ) do
++       )
++       when key_state in [@key_pressed, @key_repeat] do
+     cast_parent(scene, {:search_prev, scene.assigns.state.id})
+     {:noreply, scene}
+   end
+@@ -292,19 +296,21 @@
+   # document has been clicked the editor's own F3 answers, so a second
+   # answer here would skip a match.
+   defp route_input(
+-         {:key, {:key_f3, @key_pressed, []}},
++         {:key, {:key_f3, key_state, []}},
+          _context,
+          %{assigns: %{state: %{focused: true}}} = scene
+-       ) do
++       )
++       when key_state in [@key_pressed, @key_repeat] do
+     cast_parent(scene, {:search_next, scene.assigns.state.id})
+     {:noreply, scene}
+   end
+ 
+   defp route_input(
+-         {:key, {:key_f3, @key_pressed, [:shift]}},
++         {:key, {:key_f3, key_state, [:shift]}},
+          _context,
+          %{assigns: %{state: %{focused: true}}} = scene
+-       ) do
++       )
++       when key_state in [@key_pressed, @key_repeat] do
+     cast_parent(scene, {:search_prev, scene.assigns.state.id})
+     {:noreply, scene}
+   end
+--- a/lib/components/text_field/reducer.ex
++++ b/lib/components/text_field/reducer.ex
+@@ -1039,13 +1039,16 @@
+   end
+ 
+   # F3 - next search match, for store_backed consumers.
+-  def input_to_buffer_action(%State{focused: true}, {:key, {:key_f3, 1, []}}) do
++  # key_state > 0: a held F3 keeps finding (QA B-223).
++  def input_to_buffer_action(%State{focused: true}, {:key, {:key_f3, key_state, []}})
++      when key_state > 0 do
+     :find_next
+   end
+ 
+   # Shift+F3 - previous search match, as the find bar's own Shift+F3 does
+   # while it holds the keyboard (QA B-132).
+-  def input_to_buffer_action(%State{focused: true}, {:key, {:key_f3, 1, [:shift]}}) do
++  def input_to_buffer_action(%State{focused: true}, {:key, {:key_f3, key_state, [:shift]}})
++      when key_state > 0 do
+     :find_prev
+   end
+ 

@@ -1,0 +1,236 @@
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ -1477,32 +1477,11 @@
+ 
+   # The list is every buffer holding content that is not on disk — unsaved
+   # edits, and files deleted underneath us (clean, but the only copy left).
++  # Quitting asks about each one in turn, as Sublime does (Q-001): Save or
++  # Discard settles it and moves on, and once none is left the app quits.
++  # Cancel, a cancelled Save As or a failed save keeps the app open.
+   def handle_info({:quit_requested, unsaved_buffers}, scene) do
+-    names = Enum.map_join(unsaved_buffers, "\n", &"• #{&1.name || "untitled"}#{deleted_note(&1)}")
+-
+-    state = %{
+-      scene.assigns.state
+-      | show_unsaved_prompt: true,
+-        quit_dirty_buffers: unsaved_buffers
+-    }
+-
+-    graph =
+-      ScenicWidgets.ConfirmDialog.add_to_graph(
+-        scene.assigns.graph,
+-        %{
+-          frame: state.frame,
+-          theme: dialog_theme(state),
+-          title: "Unsaved Changes",
+-          message: "The following buffers have content that is not on disk:\n\n#{names}",
+-          buttons: [{:discard, "Quit Without Saving"}, {:cancel, "Cancel"}],
+-          default: :cancel
+-        },
+-        id: :quit_prompt
+-      )
+-
+-    new_scene = scene |> assign(state: state) |> assign(graph: graph) |> push_graph(graph)
+-    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+-    {:noreply, new_scene}
++    advance_quit(set_quit_queue(scene, unsaved_buffers))
+   end
+ 
+   # The single render path for store snapshots: diff-render against the
+@@ -3180,16 +3159,37 @@
+     show_file_picker_save(scene, scene.assigns.state.active_buf, path)
+   end
+ 
++  # The quit prompt asks about the head of the queue. Discard leaves it
++  # unsaved and moves on; Save writes it and moves on (an untitled one goes
++  # through Save As first, and save_buffer_as/2 moves on after the write).
+   def handle_event({:confirm_dialog_response, :quit_prompt, :discard}, _from, scene) do
+-    new_scene = hide_quit_prompt(scene)
+-    Quillex.Lifecycle.Coordinator.discard_and_quit()
+-    {:noreply, new_scene}
++    [_target | rest] = scene.assigns.state.quit_dirty_buffers
++    advance_quit(hide_quit_prompt(scene, rest))
++  end
++
++  def handle_event({:confirm_dialog_response, :quit_prompt, :save}, _from, scene) do
++    [target | rest] = queue = scene.assigns.state.quit_dirty_buffers
++    target = refresh_buf_ref(target)
++
++    case Quillex.Buffer.save(target) do
++      {:ok, _buf} ->
++        advance_quit(hide_quit_prompt(scene, rest))
++
++      # The head stays queued while the picker is up: save_buffer_as/2 knows
++      # the write belongs to the quit by finding it there.
++      {:error, :no_path} ->
++        new_scene = hide_quit_prompt(scene, queue)
++        Quillex.Buffer.BufferManager.activate_buffer(target)
++        show_file_picker_save(new_scene, target)
++
++      {:error, reason} ->
++        new_scene = cancel_quit(hide_quit_prompt(scene, []))
++        show_status(new_scene, "Save failed: #{inspect(reason)}", :error)
++    end
+   end
+ 
+   def handle_event({:confirm_dialog_response, :quit_prompt, :cancel}, _from, scene) do
+-    new_scene = hide_quit_prompt(scene)
+-    Quillex.Lifecycle.Coordinator.cancel()
+-    {:noreply, new_scene}
++    {:noreply, cancel_quit(hide_quit_prompt(scene, []))}
+   end
+ 
+   # --- Tab context menu batch close ---
+@@ -4125,8 +4125,11 @@
+   end
+ 
+   # Hides the file picker modal and optionally opens a file.
+-  # Cancelling a Save As that a tab-menu batch asked for stops the batch too.
++  # Cancelling a Save As that a tab-menu batch asked for stops the batch too,
++  # and one the quit asked for stops the quit.
+   defp hide_file_picker(scene, file_path \\ nil) do
++    scene = cancel_quit_if_pending(scene)
++
+     new_state = %{
+       scene.assigns.state
+       | show_file_picker: false,
+@@ -4290,20 +4293,18 @@
+   # other one — nothing here is on disk. "Save" means writing the file back out
+   # at the path it used to live at, which is exactly the escape hatch you want
+   # when the buffer is the last copy in existence.
+-  defp unsaved_prompt_message(%Quillex.Buffer.Ref{external_change: :deleted}, buf_name) do
++  defp unsaved_prompt_message(buf_ref, buf_name, doing \\ "closing")
++
++  defp unsaved_prompt_message(%Quillex.Buffer.Ref{external_change: :deleted}, buf_name, doing) do
+     "\"#{buf_name}\" was deleted on disk.\n\n" <>
+       "This buffer is the only remaining copy of its contents. " <>
+-      "Save it back to disk before closing?"
++      "Save it back to disk before #{doing}?"
+   end
+ 
+-  defp unsaved_prompt_message(%Quillex.Buffer.Ref{}, buf_name) do
+-    "Save changes to \"#{buf_name}\" before closing?"
++  defp unsaved_prompt_message(%Quillex.Buffer.Ref{}, buf_name, doing) do
++    "Save changes to \"#{buf_name}\" before #{doing}?"
+   end
+ 
+-  # Marks the deleted-on-disk entries in the quit prompt's buffer list.
+-  defp deleted_note(%{external_change: :deleted}), do: "  (deleted on disk)"
+-  defp deleted_note(%{}), do: ""
+-
+   # Hide the "Unsaved Changes" dialog and restore focus to the buffer pane.
+   # Returns the new scene directly (not {:noreply, scene}) so callers can
+   # continue processing — e.g. save the buffer and then close it in sequence.
+@@ -4324,8 +4325,58 @@
+     grant_keyboard(new_scene, :buffer)
+   end
+ 
+-  defp hide_quit_prompt(scene) do
+-    state = %{scene.assigns.state | show_unsaved_prompt: false, quit_dirty_buffers: []}
++  # The quit's queue is quit_dirty_buffers: the buffers still to ask about,
++  # the one being asked about at its head.
++  defp advance_quit(scene) do
++    case scene.assigns.state.quit_dirty_buffers do
++      [] ->
++        Quillex.Lifecycle.Coordinator.discard_and_quit()
++        {:noreply, scene}
++
++      [target | _] ->
++        show_quit_prompt(scene, refresh_buf_ref(target))
++    end
++  end
++
++  defp set_quit_queue(scene, queue),
++    do: assign(scene, state: %{scene.assigns.state | quit_dirty_buffers: queue})
++
++  # Stop the quit: the window stays, the buffers stay as they are.
++  defp cancel_quit(scene) do
++    Quillex.Lifecycle.Coordinator.cancel()
++    set_quit_queue(scene, [])
++  end
++
++  # Cancel is the default: Q-002's safe default for the quit prompt.
++  defp show_quit_prompt(scene, target) do
++    state = %{scene.assigns.state | show_unsaved_prompt: true}
++
++    graph =
++      ScenicWidgets.ConfirmDialog.add_to_graph(
++        scene.assigns.graph,
++        %{
++          frame: state.frame,
++          theme: dialog_theme(state),
++          title: "Unsaved Changes",
++          message: unsaved_prompt_message(target, target.name || "untitled", "quitting"),
++          buttons: [{:save, "Save"}, {:discard, "Discard"}, {:cancel, "Cancel"}],
++          default: :cancel
++        },
++        id: :quit_prompt
++      )
++
++    new_scene = scene |> assign(state: state, graph: graph) |> push_graph(graph)
++    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
++    {:noreply, new_scene}
++  end
++
++  defp cancel_quit_if_pending(%{assigns: %{state: %{quit_dirty_buffers: []}}} = scene),
++    do: scene
++
++  defp cancel_quit_if_pending(scene), do: cancel_quit(scene)
++
++  defp hide_quit_prompt(scene, queue) do
++    state = %{scene.assigns.state | show_unsaved_prompt: false, quit_dirty_buffers: queue}
+     graph = Scenic.Graph.delete(scene.assigns.graph, :quit_prompt)
+     new_scene = scene |> assign(state: state) |> assign(graph: graph) |> push_graph(graph)
+     grant_keyboard(new_scene, :buffer)
+@@ -4386,14 +4437,23 @@
+             Scenic.Scene.put_child(new_scene, :buffer_pane, :focus)
+ 
+             # Save from an Unsaved Changes prompt: the close it asked for, then
+-            # the rest of the tab-menu batch, if one asked (Q-001).
+-            if old_state.close_after_save_as == buf_ref.uuid do
+-              {:noreply, closed_scene} =
+-                handle_cast({:action, {:close_buffer, new_buf_ref}}, new_scene)
+-
+-              advance_tab_context_close(closed_scene)
+-            else
+-              {:noreply, new_scene}
++            # the rest of the tab-menu batch, if one asked; or the quit's next
++            # question (Q-001).
++            saved_uuid = buf_ref.uuid
++
++            cond do
++              old_state.close_after_save_as == saved_uuid ->
++                {:noreply, closed_scene} =
++                  handle_cast({:action, {:close_buffer, new_buf_ref}}, new_scene)
++
++                advance_tab_context_close(closed_scene)
++
++              match?([%{uuid: ^saved_uuid} | _], old_state.quit_dirty_buffers) ->
++                [_saved | rest] = old_state.quit_dirty_buffers
++                advance_quit(set_quit_queue(new_scene, rest))
++
++              true ->
++                {:noreply, new_scene}
+             end
+ 
+           # The picker has already gone: give the keyboard back to the
+@@ -4401,7 +4461,7 @@
+           {:error, reason} ->
+             Logger.warning("Failed to save file: #{inspect(reason)}")
+             state = %{scene.assigns.state | close_after_save_as: nil, pending_tab_context_close: []}
+-            scene = assign(scene, state: state)
++            scene = cancel_quit_if_pending(assign(scene, state: state))
+             Scenic.Scene.put_child(scene, :buffer_pane, :focus)
+             show_status(scene, "Save failed: #{inspect(reason)}", :error)
+ 
+--- a/test/spex/quillex/26_release_visuals_spex.exs
++++ b/test/spex/quillex/26_release_visuals_spex.exs
+@@ -86,7 +86,7 @@
+         )
+ 
+         Process.sleep(350)
+-        assert Query.text_visible?("Quit Without Saving")
++        assert Query.text_visible?(~s(Save changes to "dirty-close-demo" before quitting?))
+         capture!("073_dirty_close")
+         Quillex.TestHelpers.AppReset.reset!()
+         {:ok, context}

@@ -1,0 +1,433 @@
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ -2540,65 +2540,72 @@
+     end
+   end
+ 
+-  # Run a bulk-close action chosen from the tab context menu. All three
+-  # actions are bulk discard paths, so they funnel through the same unsaved
+-  # guard as every other close: a target that is dirty — or whose file was
+-  # deleted on disk while the buffer stayed clean, leaving the buffer the
+-  # only remaining copy — must be confirmed first. One prompt covers the
+-  # whole batch (the quit prompt's shape): N stacked dialogs for one gesture
+-  # is hostile, and cancel should abort the gesture, so nothing at all
+-  # closes until the answer arrives.
++  # Run a bulk-close action chosen from the tab context menu. The batch walks
++  # its targets in tab order and asks about each unsaved one in turn, as
++  # Sublime does (Q-001): a clean target closes at once; one that is dirty —
++  # or whose file was deleted on disk while the buffer stayed clean, leaving
++  # the buffer the only remaining copy — gets the single-file question first.
++  # Cancel stops the batch there: what already closed stays closed, and the
++  # rest stay open.
+   defp run_tab_context_action(scene, action) do
+     %{uuid: clicked_uuid} = scene.assigns.state.tab_context_menu
+     scene = hide_tab_context_menu(scene)
+     state = scene.assigns.state
++    targets = tab_context_targets(state.buffers, clicked_uuid, action)
++    advance_tab_context_close(assign(scene, state: %{state | pending_tab_context_close: targets}))
++  end
+ 
+-    # Fresh-read every target: the authoritative dirty?/external_change flags
+-    # live in each Buffer.Process (see try_close_buffer/2).
+-    targets =
+-      state.buffers
+-      |> tab_context_targets(clicked_uuid, action)
+-      |> Enum.map(&refresh_buf_ref/1)
+-
+-    case {targets, tab_context_unsaved(targets)} do
+-      {[], _} ->
++  # Work through the queued batch until it is empty or a target needs an
++  # answer. Each target is fresh-read as it comes up: the authoritative
++  # dirty?/external_change flags live in its Buffer.Process (see
++  # try_close_buffer/2), and an earlier answer may have changed them.
++  defp advance_tab_context_close(scene) do
++    case scene.assigns.state.pending_tab_context_close do
++      [] ->
+         {:noreply, scene}
+ 
+-      {targets, []} ->
+-        close_tab_context_targets(state, targets)
+-        {:noreply, scene}
++      [target | rest] ->
++        target = refresh_buf_ref(target)
+ 
+-      {targets, unsaved} ->
+-        show_tab_context_close_prompt(scene, targets, unsaved)
++        if Quillex.Buffer.unsaved?(target) do
++          show_tab_context_close_prompt(scene, target)
++        else
++          close_tab_context_target(target)
++          advance_tab_context_close(set_tab_context_queue(scene, rest))
++        end
+     end
+   end
+ 
+-  # Close a batch of buffers. When the batch is every open buffer ("Close
+-  # All Tabs"), open a fresh empty buffer FIRST: BufferManager refuses to
+-  # close the last buffer (the editor always shows one), so "close all"
+-  # means "give me a clean slate", not "silently leave one behind".
+-  defp close_tab_context_targets(state, targets) do
+-    if tab_context_needs_fresh_buffer?(state.buffers, targets) do
++  defp set_tab_context_queue(scene, queue),
++    do: assign(scene, state: %{scene.assigns.state | pending_tab_context_close: queue})
++
++  # Close one target of a batch. Closing the last open buffer ("Close All
++  # Tabs" reaching its final tab) opens a fresh empty buffer FIRST:
++  # BufferManager refuses to close the last buffer (the editor always shows
++  # one), so "close all" means "give me a clean slate", not "silently leave
++  # one behind". The live list, not the scene's copy: the batch's earlier
++  # closes have not reached scene state yet.
++  defp close_tab_context_target(target) do
++    if tab_context_needs_fresh_buffer?(Quillex.Buffer.list(), [target]) do
+       {:ok, _fresh} = Quillex.Buffer.new(%{name: @clean_slate_name})
+     end
+ 
+     # Same call as the single-buffer close path (handle_cast {:close_buffer,…}):
+     # BufferManager owns the "which buffer is active now" decision, and
+     # declining a close is its business, not a reason to take the GUI down.
+-    Enum.each(targets, &Quillex.Buffer.BufferManager.close_buffer/1)
+-
++    Quillex.Buffer.BufferManager.close_buffer(target)
+     :ok
+   end
+ 
+-  # One confirmation for the whole batch — the quit prompt's shape, and the
+-  # same "Unsaved Changes" title, which existing spex cleanup helpers key on.
+-  # Reuses the show_unsaved_prompt flag (as the quit prompt does) so the
+-  # overlay gating on shortcuts and focus routing applies unchanged.
+-  defp show_tab_context_close_prompt(scene, targets, unsaved) do
+-    state = scene.assigns.state
+-    names = Enum.map_join(unsaved, "\n", &"• #{&1.name || "untitled"}")
+-
+-    new_state = %{state | show_unsaved_prompt: true, pending_tab_context_close: targets}
++  # The batch's question about one target: the single-file prompt's wording
++  # and buttons, under its own id so the answer resumes the batch. Cancel is
++  # the default, Q-002's safe default for a batch prompt (Q-035 asks whether
++  # it should be Save, as for one file). The same "Unsaved Changes" title,
++  # which existing spex cleanup helpers key on. Reuses the show_unsaved_prompt
++  # flag so the overlay gating on shortcuts and focus routing applies
++  # unchanged.
++  defp show_tab_context_close_prompt(scene, target) do
++    new_state = %{scene.assigns.state | show_unsaved_prompt: true}
+ 
+     graph =
+       scene.assigns.graph
+@@ -2607,8 +2614,8 @@
+           frame: new_state.frame,
+           theme: dialog_theme(new_state),
+           title: "Unsaved Changes",
+-          message: "The following tabs have unsaved changes:\n\n#{names}",
+-          buttons: [{:discard, "Close Without Saving"}, {:cancel, "Cancel"}],
++          message: unsaved_prompt_message(target, target.name || "untitled"),
++          buttons: [{:save, "Save"}, {:discard, "Discard"}, {:cancel, "Cancel"}],
+           default: :cancel
+         },
+         id: :tab_context_close_prompt
+@@ -2619,8 +2626,10 @@
+     {:noreply, new_scene}
+   end
+ 
+-  defp hide_tab_context_close_prompt(scene) do
+-    state = %{scene.assigns.state | show_unsaved_prompt: false, pending_tab_context_close: []}
++  # Takes the prompt down and leaves the queue as the caller says: the rest of
++  # the batch to carry on with, or [] to stop it.
++  defp hide_tab_context_close_prompt(scene, queue) do
++    state = %{scene.assigns.state | show_unsaved_prompt: false, pending_tab_context_close: queue}
+     graph = Scenic.Graph.delete(scene.assigns.graph, :tab_context_close_prompt)
+     new_scene = scene |> assign(state: state) |> assign(graph: graph) |> push_graph(graph)
+     grant_keyboard(new_scene, :buffer)
+@@ -3184,19 +3193,41 @@
+   end
+ 
+   # --- Tab context menu batch close ---
+-  # One dialog covered the whole batch, so one answer settles it: discard
+-  # closes every target (the clean ones included), cancel closes nothing.
++  # The prompt asks about the head of the queue. Discard closes it and the
++  # batch carries on; Save closes it once the write lands and carries on (an
++  # untitled one goes through Save As first, and save_buffer_as/2 resumes the
++  # batch); Cancel, or a save that fails, stops the batch with the rest open.
+   # These clauses must sit above the generic {:confirm_dialog_response, _id, _}
+   # handlers, which belong to the single-buffer unsaved prompt.
+   def handle_event({:confirm_dialog_response, :tab_context_close_prompt, :discard}, _from, scene) do
+-    targets = scene.assigns.state.pending_tab_context_close
+-    new_scene = hide_tab_context_close_prompt(scene)
+-    close_tab_context_targets(new_scene.assigns.state, targets)
+-    {:noreply, new_scene}
++    [target | rest] = scene.assigns.state.pending_tab_context_close
++    close_tab_context_target(target)
++    advance_tab_context_close(hide_tab_context_close_prompt(scene, rest))
++  end
++
++  def handle_event({:confirm_dialog_response, :tab_context_close_prompt, :save}, _from, scene) do
++    [target | rest] = scene.assigns.state.pending_tab_context_close
++    target = refresh_buf_ref(target)
++
++    case Quillex.Buffer.save(target) do
++      {:ok, _buf} ->
++        close_tab_context_target(target)
++        advance_tab_context_close(hide_tab_context_close_prompt(scene, rest))
++
++      {:error, :no_path} ->
++        new_scene = hide_tab_context_close_prompt(scene, rest)
++        Quillex.Buffer.BufferManager.activate_buffer(target)
++        state = %{new_scene.assigns.state | close_after_save_as: target.uuid}
++        show_file_picker_save(assign(new_scene, state: state), target)
++
++      {:error, reason} ->
++        new_scene = hide_tab_context_close_prompt(scene, [])
++        show_status(new_scene, "Save failed: #{inspect(reason)}", :error)
++    end
+   end
+ 
+   def handle_event({:confirm_dialog_response, :tab_context_close_prompt, :cancel}, _from, scene) do
+-    {:noreply, hide_tab_context_close_prompt(scene)}
++    {:noreply, hide_tab_context_close_prompt(scene, [])}
+   end
+ 
+   # Save writes the buffer being closed (a tab's × leaves it inactive, so it
+@@ -4094,8 +4125,14 @@
+   end
+ 
+   # Hides the file picker modal and optionally opens a file.
++  # Cancelling a Save As that a tab-menu batch asked for stops the batch too.
+   defp hide_file_picker(scene, file_path \\ nil) do
+-    new_state = %{scene.assigns.state | show_file_picker: false, close_after_save_as: nil}
++    new_state = %{
++      scene.assigns.state
++      | show_file_picker: false,
++        close_after_save_as: nil,
++        pending_tab_context_close: []
++    }
+ 
+     # Remove the file picker from the graph
+     graph =
+@@ -4348,16 +4385,23 @@
+             # Refocus the buffer pane
+             Scenic.Scene.put_child(new_scene, :buffer_pane, :focus)
+ 
+-            # Save from the Unsaved Changes prompt: the close it asked for.
+-            if old_state.close_after_save_as == buf_ref.uuid,
+-              do: handle_cast({:action, {:close_buffer, new_buf_ref}}, new_scene),
+-              else: {:noreply, new_scene}
++            # Save from an Unsaved Changes prompt: the close it asked for, then
++            # the rest of the tab-menu batch, if one asked (Q-001).
++            if old_state.close_after_save_as == buf_ref.uuid do
++              {:noreply, closed_scene} =
++                handle_cast({:action, {:close_buffer, new_buf_ref}}, new_scene)
++
++              advance_tab_context_close(closed_scene)
++            else
++              {:noreply, new_scene}
++            end
+ 
+           # The picker has already gone: give the keyboard back to the
+           # document and say why nothing was written, as Ctrl+S does.
+           {:error, reason} ->
+             Logger.warning("Failed to save file: #{inspect(reason)}")
+-            scene = assign(scene, state: %{scene.assigns.state | close_after_save_as: nil})
++            state = %{scene.assigns.state | close_after_save_as: nil, pending_tab_context_close: []}
++            scene = assign(scene, state: state)
+             Scenic.Scene.put_child(scene, :buffer_pane, :focus)
+             show_status(scene, "Save failed: #{inspect(reason)}", :error)
+ 
+--- a/test/spex/quillex/69_tab_context_menu_spex.exs
++++ b/test/spex/quillex/69_tab_context_menu_spex.exs
+@@ -6,10 +6,11 @@
+   itself, so almost nothing about it can be checked from a unit test: whether
+   a right-click reaches the root scene at all, whether the popup takes the
+   keyboard away from the document, whether a chosen row closes the right
+-  tabs, and whether the batch's single "Unsaved Changes" prompt does what it
+-  says. Those are the claims here. The pure decisions underneath (which tabs
+-  each action targets, which of those are dirty, which row a click is on)
+-  are pinned in `test/gui/scenes/tab_context_menu_test.exs`.
++  tabs, and whether the batch's "Unsaved Changes" prompts, one per unsaved
++  tab, do what they say. Those are the claims here. The pure decisions
++  underneath (which tabs each action targets, which of those are dirty,
++  which row a click is on) are pinned in
++  `test/gui/scenes/tab_context_menu_test.exs`.
+   """
+   use SexySpex
+   @moduletag timeout: 300_000
+@@ -76,6 +77,10 @@
+ 
+   defp menu_open?, do: Query.text_visible?("Close Tabs to the Right")
+ 
++  # The prompt's question about one tab. The bare name is no evidence: the
++  # tab strip draws it too.
++  defp asks_about(name), do: ~s(Save changes to "#{name}")
++
+   defp buffer_names, do: Enum.map(Quillex.Buffer.list(), & &1.name)
+ 
+   defp active_name do
+@@ -317,11 +322,14 @@
+     end
+   end
+ 
+-  spex "A bulk close over unsaved work asks once, for the whole batch",
+-    description: "One prompt covers every dirty tab: cancel closes none, discard closes all",
++  # Q-001 (answered 2026-10-15): a batch asks about each unsaved tab in turn,
++  # as Sublime does. Save / Discard settle that tab and the batch carries on;
++  # Cancel stops it, leaving what already closed closed and the rest open.
++  spex "A bulk close over unsaved work asks about each unsaved tab in turn",
++    description: "One prompt per dirty tab, in tab order: Save and Discard carry on, Cancel stops",
+     tags: [:tabs, :context_menu, :unsaved],
+     fail_on_error_logs: false do
+-    scenario "Cancelling the prompt closes nothing" do
++    scenario "Cancelling the first prompt closes nothing" do
+       given_ "three tabs, two of them dirty", context do
+         [a, b, c] = tabs_with_two_dirty()
+         assert length(buffer_names()) == 3
+@@ -335,12 +343,14 @@
+         {:ok, context}
+       end
+ 
+-      then_ "exactly one Unsaved Changes prompt appears, naming both dirty tabs", context do
++      then_ "an Unsaved Changes prompt asks about the first dirty tab only", context do
+         rendered = Query.rendered_text()
+ 
+         assert String.contains?(rendered, "Unsaved Changes")
+-        assert String.contains?(rendered, "dirty-b.txt")
+-        assert String.contains?(rendered, "dirty-c.txt")
++        assert String.contains?(rendered, asks_about("dirty-b.txt"))
++
++        refute String.contains?(rendered, asks_about("dirty-c.txt")),
++               "the prompt is about one tab; dirty-c.txt gets its own turn"
+ 
+         assert length(buffer_names()) == 3,
+                "nothing may close while the batch is still waiting on an answer"
+@@ -365,7 +375,7 @@
+       end
+     end
+ 
+-    scenario "Discarding closes the whole batch, clean tabs included" do
++    scenario "Discarding each dirty tab in turn closes the whole batch" do
+       given_ "three tabs, two of them dirty", context do
+         [a, b, c] = tabs_with_two_dirty()
+         {:ok, Map.merge(context, %{a: a, b: b, c: c})}
+@@ -375,7 +385,19 @@
+         right_click_tab(context.a)
+         assert menu_open?()
+         click_menu_row(0)
+-        assert Query.text_visible?("Unsaved Changes")
++        assert Query.text_visible?(asks_about("dirty-b.txt"))
++        Probes.click_element("tab_context_close_prompt_btn_discard")
++        Process.sleep(700)
++        {:ok, context}
++      end
++
++      then_ "dirty-b.txt has closed and the prompt now asks about dirty-c.txt", context do
++        assert Query.text_visible?(asks_about("dirty-c.txt"))
++        assert buffer_names() == ["clean-a.txt", "dirty-c.txt"]
++        {:ok, context}
++      end
++
++      when_ "we discard that one too", context do
+         Probes.click_element("tab_context_close_prompt_btn_discard")
+         Process.sleep(700)
+         {:ok, context}
+@@ -386,8 +408,104 @@
+         assert buffer_names() == ["clean-a.txt"]
+ 
+         assert root_state().pending_tab_context_close == [],
+-               "the queue must be emptied by the answer, not left behind"
++               "the queue must be emptied by the answers, not left behind"
++
++        {:ok, context}
++      end
++
++      then_ "cleanup", context do
++        dismiss_everything()
++        Quillex.TestHelpers.AppReset.reset!()
++        {:ok, context}
++      end
++    end
++
++    scenario "Close All: Save writes the file and carries on, Cancel stops the rest" do
++      given_ "a clean tab, an edited file, then a dirty untitled tab", context do
++        path = Path.join(System.tmp_dir!(), "ctx_batch_save.txt")
++        File.write!(path, "on disk\n")
++        [_clean, _dirty] = only_tabs(~w(clean-a.txt dirty-c.txt))
++        :ok = Quillex.TestHelpers.FileOpener.open_file(path)
++        Process.sleep(500)
++        Probes.send_text("!")
++        Process.sleep(300)
++
++        [_, dirty_c, _file] = Quillex.Buffer.list()
++        Quillex.Buffer.activate(dirty_c)
++        Process.sleep(250)
++        Probes.send_text("!")
++        Process.sleep(300)
++
++        assert buffer_names() == ["clean-a.txt", "dirty-c.txt", "ctx_batch_save.txt"]
++        {:ok, Map.put(context, :path, path)}
++      end
++
++      when_ "we right-click the first tab and choose Close All Tabs", context do
++        [a | _] = Quillex.Buffer.list()
++        right_click_tab(a)
++        assert menu_open?()
++        click_menu_row(2)
++        Process.sleep(400)
++        {:ok, context}
++      end
++
++      then_ "the clean tab has closed and the prompt asks about dirty-c.txt", context do
++        assert Query.text_visible?(asks_about("dirty-c.txt"))
++        assert buffer_names() == ["dirty-c.txt", "ctx_batch_save.txt"]
++        {:ok, context}
++      end
++
++      when_ "we discard it, and Save the edited file at the next prompt", context do
++        Probes.click_element("tab_context_close_prompt_btn_discard")
++        Process.sleep(700)
++        assert Query.text_visible?(asks_about("ctx_batch_save.txt"))
++        Probes.click_element("tab_context_close_prompt_btn_save")
++        Process.sleep(700)
++        {:ok, context}
++      end
++
++      then_ "the edit is on disk and the editor is left with one fresh buffer", context do
++        refute Query.text_visible?("Unsaved Changes")
++        assert File.read!(context.path) == "!on disk\n"
++        names = buffer_names()
++        assert length(names) == 1, "Close All should end with one buffer, got #{inspect(names)}"
++        refute hd(names) in ["clean-a.txt", "dirty-c.txt", "ctx_batch_save.txt"]
++        {:ok, context}
++      end
++
++      then_ "cleanup", context do
++        dismiss_everything()
++        Quillex.TestHelpers.AppReset.reset!()
++        File.rm(context.path)
++        {:ok, context}
++      end
++    end
+ 
++    scenario "Cancel part-way: the tabs already closed stay closed" do
++      given_ "three tabs, two of them dirty", context do
++        [a, b, c] = tabs_with_two_dirty()
++        {:ok, Map.merge(context, %{a: a, b: b, c: c})}
++      end
++
++      when_ "we choose Close All Tabs, discard dirty-b.txt and cancel at dirty-c.txt", context do
++        right_click_tab(context.a)
++        assert menu_open?()
++        click_menu_row(2)
++        Process.sleep(400)
++        assert Query.text_visible?(asks_about("dirty-b.txt"))
++        Probes.click_element("tab_context_close_prompt_btn_discard")
++        Process.sleep(700)
++        assert Query.text_visible?(asks_about("dirty-c.txt"))
++        Probes.click_element("tab_context_close_prompt_btn_cancel")
++        Process.sleep(700)
++        {:ok, context}
++      end
++
++      then_ "only dirty-c.txt is open, still dirty, and nothing is queued", context do
++        refute Query.text_visible?("Unsaved Changes")
++        assert buffer_names() == ["dirty-c.txt"]
++        assert Enum.map(Quillex.Buffer.dirty_buffers(), & &1.name) == ["dirty-c.txt"]
++        assert root_state().pending_tab_context_close == []
+         {:ok, context}
+       end
+ 

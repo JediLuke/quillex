@@ -6,10 +6,11 @@ defmodule Quillex.TabContextMenuSpex do
   itself, so almost nothing about it can be checked from a unit test: whether
   a right-click reaches the root scene at all, whether the popup takes the
   keyboard away from the document, whether a chosen row closes the right
-  tabs, and whether the batch's single "Unsaved Changes" prompt does what it
-  says. Those are the claims here. The pure decisions underneath (which tabs
-  each action targets, which of those are dirty, which row a click is on)
-  are pinned in `test/gui/scenes/tab_context_menu_test.exs`.
+  tabs, and whether the batch's "Unsaved Changes" prompts, one per unsaved
+  tab, do what they say. Those are the claims here. The pure decisions
+  underneath (which tabs each action targets, which of those are dirty,
+  which row a click is on) are pinned in
+  `test/gui/scenes/tab_context_menu_test.exs`.
   """
   use SexySpex
   @moduletag timeout: 300_000
@@ -75,6 +76,10 @@ defmodule Quillex.TabContextMenuSpex do
   defp root_state, do: :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
 
   defp menu_open?, do: Query.text_visible?("Close Tabs to the Right")
+
+  # The prompt's question about one tab. The bare name is no evidence: the
+  # tab strip draws it too.
+  defp asks_about(name), do: ~s(Save changes to "#{name}")
 
   defp buffer_names, do: Enum.map(Quillex.Buffer.list(), & &1.name)
 
@@ -317,11 +322,15 @@ defmodule Quillex.TabContextMenuSpex do
     end
   end
 
-  spex "A bulk close over unsaved work asks once, for the whole batch",
-    description: "One prompt covers every dirty tab: cancel closes none, discard closes all",
+  # Q-001 (answered 2026-10-15): a batch asks about each unsaved tab in turn,
+  # as Sublime does. Save / Discard settle that tab and the batch carries on;
+  # Cancel stops it, leaving what already closed closed and the rest open.
+  spex "A bulk close over unsaved work asks about each unsaved tab in turn",
+    description:
+      "One prompt per dirty tab, in tab order: Save and Discard carry on, Cancel stops",
     tags: [:tabs, :context_menu, :unsaved],
     fail_on_error_logs: false do
-    scenario "Cancelling the prompt closes nothing" do
+    scenario "Cancelling the first prompt closes nothing" do
       given_ "three tabs, two of them dirty", context do
         [a, b, c] = tabs_with_two_dirty()
         assert length(buffer_names()) == 3
@@ -335,12 +344,14 @@ defmodule Quillex.TabContextMenuSpex do
         {:ok, context}
       end
 
-      then_ "exactly one Unsaved Changes prompt appears, naming both dirty tabs", context do
+      then_ "an Unsaved Changes prompt asks about the first dirty tab only", context do
         rendered = Query.rendered_text()
 
         assert String.contains?(rendered, "Unsaved Changes")
-        assert String.contains?(rendered, "dirty-b.txt")
-        assert String.contains?(rendered, "dirty-c.txt")
+        assert String.contains?(rendered, asks_about("dirty-b.txt"))
+
+        refute String.contains?(rendered, asks_about("dirty-c.txt")),
+               "the prompt is about one tab; dirty-c.txt gets its own turn"
 
         assert length(buffer_names()) == 3,
                "nothing may close while the batch is still waiting on an answer"
@@ -365,7 +376,7 @@ defmodule Quillex.TabContextMenuSpex do
       end
     end
 
-    scenario "Discarding closes the whole batch, clean tabs included" do
+    scenario "Discarding each dirty tab in turn closes the whole batch" do
       given_ "three tabs, two of them dirty", context do
         [a, b, c] = tabs_with_two_dirty()
         {:ok, Map.merge(context, %{a: a, b: b, c: c})}
@@ -375,8 +386,20 @@ defmodule Quillex.TabContextMenuSpex do
         right_click_tab(context.a)
         assert menu_open?()
         click_menu_row(0)
-        assert Query.text_visible?("Unsaved Changes")
-        Probes.send_keys("d", [])
+        assert Query.text_visible?(asks_about("dirty-b.txt"))
+        Probes.click_element("tab_context_close_prompt_btn_discard")
+        Process.sleep(700)
+        {:ok, context}
+      end
+
+      then_ "dirty-b.txt has closed and the prompt now asks about dirty-c.txt", context do
+        assert Query.text_visible?(asks_about("dirty-c.txt"))
+        assert buffer_names() == ["clean-a.txt", "dirty-c.txt"]
+        {:ok, context}
+      end
+
+      when_ "we discard that one too", context do
+        Probes.click_element("tab_context_close_prompt_btn_discard")
         Process.sleep(700)
         {:ok, context}
       end
@@ -386,7 +409,7 @@ defmodule Quillex.TabContextMenuSpex do
         assert buffer_names() == ["clean-a.txt"]
 
         assert root_state().pending_tab_context_close == [],
-               "the queue must be emptied by the answer, not left behind"
+               "the queue must be emptied by the answers, not left behind"
 
         {:ok, context}
       end
@@ -396,6 +419,227 @@ defmodule Quillex.TabContextMenuSpex do
         Quillex.TestHelpers.AppReset.reset!()
         {:ok, context}
       end
+    end
+
+    scenario "Close All: Save writes the file and carries on, Cancel stops the rest" do
+      given_ "a clean tab, an edited file, then a dirty untitled tab", context do
+        path = Path.join(System.tmp_dir!(), "ctx_batch_save.txt")
+        File.write!(path, "on disk\n")
+        [_clean, _dirty] = only_tabs(~w(clean-a.txt dirty-c.txt))
+        :ok = Quillex.TestHelpers.FileOpener.open_file(path)
+        Process.sleep(500)
+        Probes.send_text("!")
+        Process.sleep(300)
+
+        [_, dirty_c, _file] = Quillex.Buffer.list()
+        Quillex.Buffer.activate(dirty_c)
+        Process.sleep(250)
+        Probes.send_text("!")
+        Process.sleep(300)
+
+        assert buffer_names() == ["clean-a.txt", "dirty-c.txt", "ctx_batch_save.txt"]
+        {:ok, Map.put(context, :path, path)}
+      end
+
+      when_ "we right-click the first tab and choose Close All Tabs", context do
+        [a | _] = Quillex.Buffer.list()
+        right_click_tab(a)
+        assert menu_open?()
+        click_menu_row(2)
+        Process.sleep(400)
+        {:ok, context}
+      end
+
+      then_ "the clean tab has closed and the prompt asks about dirty-c.txt", context do
+        assert Query.text_visible?(asks_about("dirty-c.txt"))
+        assert buffer_names() == ["dirty-c.txt", "ctx_batch_save.txt"]
+        {:ok, context}
+      end
+
+      when_ "we discard it, and Save the edited file at the next prompt", context do
+        Probes.click_element("tab_context_close_prompt_btn_discard")
+        Process.sleep(700)
+        assert Query.text_visible?(asks_about("ctx_batch_save.txt"))
+        Probes.click_element("tab_context_close_prompt_btn_save")
+        Process.sleep(700)
+        {:ok, context}
+      end
+
+      then_ "the edit is on disk and the editor is left with one fresh buffer", context do
+        refute Query.text_visible?("Unsaved Changes")
+        assert File.read!(context.path) == "!on disk\n"
+        names = buffer_names()
+        assert length(names) == 1, "Close All should end with one buffer, got #{inspect(names)}"
+        refute hd(names) in ["clean-a.txt", "dirty-c.txt", "ctx_batch_save.txt"]
+        {:ok, context}
+      end
+
+      then_ "cleanup", context do
+        dismiss_everything()
+        Quillex.TestHelpers.AppReset.reset!()
+        File.rm(context.path)
+        {:ok, context}
+      end
+    end
+
+    scenario "Cancel part-way: the tabs already closed stay closed" do
+      given_ "three tabs, two of them dirty", context do
+        [a, b, c] = tabs_with_two_dirty()
+        {:ok, Map.merge(context, %{a: a, b: b, c: c})}
+      end
+
+      when_ "we choose Close All Tabs, discard dirty-b.txt and cancel at dirty-c.txt", context do
+        right_click_tab(context.a)
+        assert menu_open?()
+        click_menu_row(2)
+        Process.sleep(400)
+        assert Query.text_visible?(asks_about("dirty-b.txt"))
+        Probes.click_element("tab_context_close_prompt_btn_discard")
+        Process.sleep(700)
+        assert Query.text_visible?(asks_about("dirty-c.txt"))
+        Probes.click_element("tab_context_close_prompt_btn_cancel")
+        Process.sleep(700)
+        {:ok, context}
+      end
+
+      then_ "only dirty-c.txt is open, still dirty, and nothing is queued", context do
+        refute Query.text_visible?("Unsaved Changes")
+        assert buffer_names() == ["dirty-c.txt"]
+        assert Enum.map(Quillex.Buffer.dirty_buffers(), & &1.name) == ["dirty-c.txt"]
+        assert root_state().pending_tab_context_close == []
+        {:ok, context}
+      end
+
+      then_ "cleanup", context do
+        dismiss_everything()
+        Quillex.TestHelpers.AppReset.reset!()
+        {:ok, context}
+      end
+    end
+
+    # Save on a tab with no file goes through Save As; the batch must wait
+    # for the picker and pick up again once the file is written.
+    scenario "Save on an untitled tab: Save As writes it, then the batch carries on" do
+      given_ "three tabs, two of them dirty and never saved", context do
+        [a, b, c] = tabs_with_two_dirty()
+        path = Path.join(File.cwd!(), "ctx_batch_untitled.txt")
+        File.rm(path)
+        {:ok, Map.merge(context, %{a: a, b: b, c: c, path: path})}
+      end
+
+      when_ "we choose Close Other Tabs on the clean tab and Save dirty-b.txt", context do
+        right_click_tab(context.a)
+        assert menu_open?()
+        click_menu_row(0)
+        Process.sleep(400)
+        assert Query.text_visible?(asks_about("dirty-b.txt"))
+        Probes.click_element("tab_context_close_prompt_btn_save")
+        Process.sleep(600)
+        {:ok, context}
+      end
+
+      when_ "we name it in the Save As picker and press Enter", context do
+        assert Query.text_visible?("File name:"), "Save As did not open"
+        # The picker is up before its filename field has the keyboard.
+        Process.sleep(600)
+        Probes.send_keys("a", [:ctrl])
+        Probes.send_text(Path.basename(context.path))
+        Process.sleep(200)
+        Probes.send_keys("enter", [])
+        Process.sleep(900)
+        {:ok, context}
+      end
+
+      then_ "the file is written, its tab closed, and the prompt asks about dirty-c.txt",
+            context do
+        assert File.read!(context.path) == "!dirty-b.txt"
+        assert buffer_names() == ["clean-a.txt", "dirty-c.txt"]
+        assert Query.text_visible?(asks_about("dirty-c.txt"))
+        {:ok, context}
+      end
+
+      when_ "we discard that one", context do
+        Probes.click_element("tab_context_close_prompt_btn_discard")
+        Process.sleep(700)
+        {:ok, context}
+      end
+
+      then_ "only the clean tab is left", context do
+        refute Query.text_visible?("Unsaved Changes")
+        assert buffer_names() == ["clean-a.txt"]
+        {:ok, context}
+      end
+
+      then_ "cleanup", context do
+        dismiss_everything()
+        Quillex.TestHelpers.AppReset.reset!()
+        File.rm(context.path)
+        {:ok, context}
+      end
+    end
+  end
+
+  # B-004: a clean buffer whose file was deleted on disk is the only copy of
+  # that text. Ctrl+W asks about it (spex 16, SPEX 7); a bulk close used to
+  # count only dirty? and closed it without a word.
+  spex "A bulk close counts a tab whose file was deleted on disk as unsaved",
+    description: "Close Other Tabs must ask before dropping the only copy of a deleted file",
+    tags: [:tabs, :context_menu, :unsaved, :regression],
+    fail_on_error_logs: false do
+    scenario "Close Other Tabs over a clean tab whose file vanished" do
+      given_ "a clean tab whose file was then deleted, beside another tab", context do
+        [a] = only_tabs(~w(clean-a.txt))
+        path = Path.join(System.tmp_dir!(), "ctx_deleted_on_disk.txt")
+        File.write!(path, "only copy")
+        :ok = Quillex.TestHelpers.FileOpener.open_file(path)
+        Process.sleep(500)
+        File.rm!(path)
+        assert wait_for_deleted("ctx_deleted_on_disk.txt"), "the poller never marked it deleted"
+        {:ok, Map.merge(context, %{a: a, path: path})}
+      end
+
+      when_ "we right-click the other tab and choose Close Other Tabs", context do
+        right_click_tab(context.a)
+        assert menu_open?()
+        click_menu_row(0)
+        {:ok, context}
+      end
+
+      then_ "the Unsaved Changes prompt appears and nothing has closed", context do
+        assert Query.text_visible?("Unsaved Changes")
+        assert length(buffer_names()) == 2, "nothing may close before the answer"
+        {:ok, context}
+      end
+
+      when_ "we cancel it", context do
+        Probes.send_keys("escape", [])
+        Process.sleep(500)
+        {:ok, context}
+      end
+
+      then_ "the deleted file's buffer is still open", context do
+        assert "ctx_deleted_on_disk.txt" in buffer_names()
+        {:ok, context}
+      end
+
+      then_ "cleanup", context do
+        dismiss_everything()
+        Quillex.TestHelpers.AppReset.reset!()
+        {:ok, context}
+      end
+    end
+  end
+
+  # The external-file poller runs every 500ms.
+  defp wait_for_deleted(name, attempts \\ 30)
+  defp wait_for_deleted(_name, 0), do: false
+
+  defp wait_for_deleted(name, attempts) do
+    if Enum.any?(Quillex.Buffer.list(), &(&1.name == name and &1.external_change == :deleted)) do
+      true
+    else
+      Process.sleep(200)
+      wait_for_deleted(name, attempts - 1)
     end
   end
 

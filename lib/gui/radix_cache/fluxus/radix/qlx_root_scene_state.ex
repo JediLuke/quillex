@@ -89,6 +89,17 @@ defmodule Quillex.RootScene.State do
             quit_dirty_buffers: [],
             pending_nav_delete: [],
             show_nav_delete_prompt: false,
+            # Save As onto another existing file asks first (B-021): the
+            # chosen path waits here while "Replace it?" is up.
+            pending_save_replace: nil,
+            show_save_replace_prompt: false,
+            # Save on the Unsaved Changes prompt of an untitled buffer goes
+            # through Save As: the buffer's uuid waits here so that buffer
+            # closes once the write lands. Any other way out clears it.
+            close_after_save_as: nil,
+            # The buffer the Save As picker was opened for: Save writes THIS
+            # one, even if another became active behind the dialog (QA B-209).
+            save_as_buf: nil,
             # Tab context menu (right-click on a tab): nil while closed, or
             # %{uuid: tab_uuid, pos: {x, y}} while the popup is up. Scene-owned
             # transient interaction state, like the other dialog flags.
@@ -108,12 +119,20 @@ defmodule Quillex.RootScene.State do
             # interaction deserves.
             show_goto_line: false,
             goto_line_input: "",
+            # Ctrl+A selected the whole number: the next digit replaces it (QA B-334).
+            goto_line_all_selected: false,
+            # Where typing lands in the number, a grapheme index (QA B-348).
+            goto_line_caret: 0,
             # Search Filename (Mod+P). Same scene-owned popup contract as Go
             # to Line: RootScene collects the keystrokes and draws the prompt
             # itself. The file listing is taken once, when the popup opens —
             # a keystroke filters the list, it never re-walks the tree.
             show_file_finder: false,
             file_finder_input: "",
+            # Ctrl+A selected the whole query, as goto_line_all_selected.
+            file_finder_all_selected: false,
+            # Where typing lands in the query, as goto_line_caret.
+            file_finder_caret: 0,
             file_finder_root: nil,
             file_finder_index: [],
             file_finder_results: [],
@@ -121,14 +140,19 @@ defmodule Quillex.RootScene.State do
             # Search bar
             show_search_bar: false,
             search_query: "",
-            # Find options for the in-buffer search, mirrored from the bar so
-            # a re-run (F3, or a fresh query) uses the same ones the person
-            # can see are lit.
+            # Find options for the in-buffer search: ViewStore's, mirrored
+            # here so a re-run (F3, or a fresh query) uses the same ones the
+            # person can see are lit.
             search_opts: [case_sensitive: false, regex: false],
             search_current_match: 0,
             search_total_matches: 0,
             # Replace mode (Ctrl+H)
             show_replace: false,
+            # What the find bar's own fields hold that the bar alone would
+            # lose: the bar is re-created over a moved buffer pane (side pane
+            # opened, chrome zoomed), and comes back with these.
+            search_replace_query: "",
+            search_focused_field: :search,
             # Cursor position tracking for scroll routing
             cursor_pos: {0, 0},
             # Transient status notification, mirrored from ViewStore (:radix_view).

@@ -1,0 +1,23 @@
+diff -ru a/test/support/test_helpers/app_reset.ex b/test/support/test_helpers/app_reset.ex
+--- a/test/support/test_helpers/app_reset.ex	2026-10-17 04:30:34.466139079 +0800
++++ b/test/support/test_helpers/app_reset.ex	2026-10-17 04:30:34.466300768 +0800
+@@ -90,6 +90,9 @@
+   And Word Wrap, off by default. A spex that turns it on and never off left
+   every later file wrapped: a long line that should scroll sideways wrapped
+   instead, and a drag past the view's left edge had nothing to scroll.
++
++  And the current line and column highlights, off by default: 40_view_guides
++  turns both on from the View menu and leaves them on.
+   """
+   def reset_display! do
+     Quillex.RadixCache.ViewStore.set_chrome_zoom(100)
+@@ -104,6 +107,9 @@
+     if Quillex.RadixCache.ViewStore.get_state().word_wrap,
+       do: Quillex.RadixCache.ViewStore.toggle_word_wrap()
+ 
++    Quillex.RadixCache.ViewStore.set_current_line_highlight(false)
++    Quillex.RadixCache.ViewStore.set_current_column_highlight(false)
++
+     :ok
+   end
+ 

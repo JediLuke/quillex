@@ -1,0 +1,38 @@
+--- a/test/spex/quillex/27_side_nav_scroll_spex.exs
++++ b/test/spex/quillex/27_side_nav_scroll_spex.exs
+@@ -91,7 +91,12 @@
+     # The sidebar runs from below the top bar to the bottom of the window, so
+     # it is shorter than the window itself. Clearing the full window height is
+     # a deliberately conservative way to guarantee the content overflows it.
+-    rows = all_rows()
++    # Only rows actually drawn: the semantic index keeps a collapsed folder's
++    # child ids, which overstated the span (the loop stopped on a tree 830 px
++    # tall in a 1138 px sidebar, run 107) and made a collapsed folder look
++    # expanded (QA B-279).
++    drawn = ScriptInspector.extract_rendered_text()
++    rows = Enum.filter(all_rows(), fn {id, _top} -> Path.basename(path_of(id)) in drawn end)
+     span = rendered_span(rows)
+ 
+     if span > viewport_h do
+@@ -149,13 +154,19 @@
+   # inside them are registered as {:row_click, path} tuples and match the same
+   # regex — counting those doubled the apparent row count and broke atom-only
+   # helpers, so keep just the atoms.
++  #
++  # Tops are WINDOW coordinates: a row group is compiled from the navigator's
++  # own graph, so its screen_bounds are local to the navigator, which sits below
++  # the top bar and the path header. Clicking a local top landed rows above the
++  # directory measured (QA B-279); `screen_centre/1` projects it.
+   defp all_rows do
+     SemanticProbe.ids(~r/row_/)
+     |> Map.fetch!(:index)
+     |> Enum.filter(&(is_atom(&1) and String.starts_with?(Atom.to_string(&1), "row_")))
+     |> Enum.map(fn id ->
+-      %{entry: %{screen_bounds: %{top: top}}} = SemanticProbe.dump(id)
+-      {id, top}
++      %{entry: %{screen_bounds: %{height: height}}} = SemanticProbe.dump(id)
++      {:ok, {_x, centre_y}} = SemanticProbe.screen_centre(id)
++      {id, centre_y - height / 2}
+     end)
+   end
+ 

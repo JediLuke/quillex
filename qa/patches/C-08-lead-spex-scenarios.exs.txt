@@ -1,0 +1,66 @@
+# Staged spex scenarios for the two C-08 leads (shift 20261016-025501).
+# Rename paste: add to spex 33 after the B-032 scenario.
+
+    # B-073: the rename box had no paste. Ctrl+V did nothing, so a name could
+    # only be typed, key by key. Real key sequences, as in B-032's scenario.
+    scenario "Ctrl+V in the rename box pastes the clipboard into the name" do
+      given_ "a file to rename and a name on the clipboard", context do
+        file = Path.join(context.root, "paste-me.txt")
+        File.write!(file, "pasted")
+        refresh_tree()
+        # The test environment's clipboard is this file (config/test.exs).
+        File.write!("/tmp/quillex_test_clipboard", "from-clip.md")
+        {:ok, Map.put(context, :paste_file, file)}
+      end
+
+      when_ "Rename is chosen, the name selected with Ctrl+A, Ctrl+V and Enter pressed", context do
+        right_click(context.paste_file)
+        choose_context_action(0)
+        Process.sleep(200)
+        RealKeys.letter("a", [:ctrl])
+        RealKeys.letter("v", [:ctrl])
+        Process.sleep(200)
+        RealKeys.key(:key_enter)
+        Process.sleep(700)
+        refresh_tree()
+        {:ok, context}
+      end
+
+      then_ "the file on disk carries the pasted name", context do
+        refute File.exists?(context.paste_file), "paste-me.txt was not renamed"
+        assert File.read!(Path.join(context.root, "from-clip.md")) == "pasted"
+        {:ok, context}
+      end
+    end
+
+# Invalid UTF-8 paste: add to spex 102 after the empty-clipboard scenario;
+# replace ACTUAL with what the repro shows.
+
+    # Bytes that are not UTF-8 on the clipboard (binary data, a Latin-1
+    # STRING target) went into the buffer and ACTUAL (QA B-074). A clipboard
+    # that is not text is refused, as opening a file that is not text is.
+    scenario "Ctrl+V with bytes on the clipboard that are not UTF-8" do
+      given_ "a clean buffer and a clipboard holding invalid UTF-8", context do
+        ref = open_lines(["one", "two"])
+        # The test environment's clipboard is this file (config/test.exs).
+        File.write!("/tmp/quillex_test_clipboard", <<"caf", 0xE9, " ", 0xFF, 0xFE>>)
+        {:ok, Map.put(context, :ref, ref)}
+      end
+
+      when_ "Ctrl+End, Ctrl+V", context do
+        RealKeys.chord(:key_end, [:ctrl])
+
+        assert wait_until(fn -> snapshot(context.ref).cursor == {2, 4} end),
+               "the caret never reached the end: #{inspect(snapshot(context.ref).cursor)}"
+
+        RealKeys.letter("v", [:ctrl])
+        Process.sleep(400)
+        {:ok, context}
+      end
+
+      then_ "nothing is inserted and the buffer is still saved", context do
+        assert snapshot(context.ref).lines == ["one", "two"]
+        refute dirty?(context.ref), "a refused paste marked the buffer unsaved"
+        {:ok, context}
+      end
+    end

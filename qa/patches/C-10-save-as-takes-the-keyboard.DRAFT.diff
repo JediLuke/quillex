@@ -1,0 +1,55 @@
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ -4206,7 +4206,15 @@
+     do: show_file_picker_save(scene, scene.assigns.state.active_buf)
+ 
+   defp show_file_picker_save(scene, buf_ref_to_save, kept_path \\ nil) do
+-    new_state = %{scene.assigns.state | show_file_picker: true, save_as_buf: buf_ref_to_save}
++    # The dialog holds the keyboard, as Go to Line and the finder do: a
++    # re-render must not hand it to the find bar or to the document under the
++    # modal, and the root's side-pane chords must stop.
++    new_state = %{
++      scene.assigns.state
++      | show_file_picker: true,
++        save_as_buf: buf_ref_to_save,
++        keyboard_owner: :file_picker
++    }
+     project_root = File.cwd!()
+ 
+     # Get the saved buffer's name as default filename
+@@ -4266,6 +4274,13 @@
+     Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+     Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, true})
+ 
++    # The tree and the find bar keep their own key requests: left focused, they
++    # took the name box's arrows, Enter and letters as well.
++    if side_pane_open?(new_state),
++      do: Scenic.Scene.put_child(new_scene, side_pane_id(new_state), :blur)
++
++    if new_state.show_search_bar, do: Scenic.Scene.put_child(new_scene, :search_bar, :blur)
++
+     {:noreply, new_scene}
+   end
+ 
+@@ -4553,8 +4568,9 @@
+               |> assign(graph: new_graph)
+               |> push_graph(new_graph)
+ 
+-            # Refocus the buffer pane
+-            Scenic.Scene.put_child(new_scene, :buffer_pane, :focus)
++            # The document takes the keyboard back from the dialog, and from a
++            # tree or find bar that held it before.
++            new_scene = grant_keyboard(new_scene, :buffer)
+ 
+             # Save from an Unsaved Changes prompt: the close it asked for, then
+             # the rest of the tab-menu batch, if one asked (Q-001).
+@@ -4579,8 +4595,7 @@
+                 pending_tab_context_close: []
+             }
+ 
+-            scene = assign(scene, state: state)
+-            Scenic.Scene.put_child(scene, :buffer_pane, :focus)
++            scene = scene |> assign(state: state) |> grant_keyboard(:buffer)
+             show_status(scene, save_failed(reason), :error)
+ 
+           other ->

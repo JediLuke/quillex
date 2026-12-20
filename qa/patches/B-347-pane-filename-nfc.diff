@@ -1,0 +1,22 @@
+--- lib/utils/search/filename.ex	2026-10-18 19:42:48.467122359 +0800
++++ lib/utils/search/filename.ex
+@@ -159,7 +159,7 @@
+   def search_matches(_paths, _root, "", _opts), do: []
+ 
+   def search_matches(paths, root, query, opts) when is_list(paths) and is_binary(query) do
+-    case Search.compile(query, opts) do
++    case Search.compile(String.normalize(query, :nfc), opts) do
+       {:ok, regex} ->
+         Enum.flat_map(paths, &filename_match(&1, root, regex))
+ 
+@@ -170,7 +170,9 @@
+ 
+   defp filename_match(path, root, regex) do
+     label = Path.relative_to(path, root)
+-    base = Path.basename(label)
++    # Composed on both sides, as Ctrl+P's `fold/1` (QA B-347): the offsets
++    # are graphemes, which composing leaves where they were.
++    base = label |> Path.basename() |> String.normalize(:nfc)
+ 
+     case Regex.run(regex, base, return: :index) do
+       [{byte_idx, byte_len} | _] when byte_len > 0 ->

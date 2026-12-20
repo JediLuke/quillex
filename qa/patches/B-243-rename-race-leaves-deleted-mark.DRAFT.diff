@@ -1,0 +1,59 @@
+--- a/lib/utils/external_file_sync.ex
++++ b/lib/utils/external_file_sync.ex
+@@ -92,7 +92,7 @@
+             {ref.uuid, %{existing | ref: ref, disk: settled_disk(existing, ref)}}
+ 
+           _new_or_repointed ->
+-            {ref.uuid, %{ref: ref, path: ref.path, disk: disk_state(ref.path)}}
++            {ref.uuid, %{ref: ref, path: ref.path, disk: first_disk(ref)}}
+         end
+       end)
+ 
+@@ -110,6 +110,14 @@
+ 
+   defp settled_disk(%{disk: disk}, _ref), do: disk
+ 
++  # A buffer that arrives already marked deleted is reconciled at the next
++  # poll, not taken as settled. A tree rename moves the file and THEN repoints
++  # its buffer; a poll landing in between marks it deleted, and an entry seeded
++  # with the new path's disk state never cleared that: a `!` tab and "was
++  # deleted on disk" for a file sitting right there (QA B-243).
++  defp first_disk(%{external_change: :deleted}), do: :unknown
++  defp first_disk(ref), do: disk_state(ref.path)
++
+   defp poll_entries(state) do
+     entries =
+       Map.new(state.entries, fn {uuid, entry} ->
+--- a/test/files/external_file_sync_test.exs
++++ b/test/files/external_file_sync_test.exs
+@@ -229,6 +229,30 @@
+     assert snapshot.ref.path == Path.expand(new_path)
+   end
+ 
++  # QA B-243: NavigatorOps.rename moves the file, then repoints its buffer. A
++  # poll landing between the two saw the old path gone and marked the buffer
++  # deleted; the entry made for the new path took its disk as settled, so the
++  # mark never cleared. The interleaving, step by step:
++  test "a rename caught half done by a poll does not leave the buffer deleted",
++       %{path: path, ref: ref} do
++    new_path = temp_path("renamed")
++    on_exit(fn -> File.rm(new_path) end)
++
++    :ok = File.rename(path, new_path)
++    :ok = ExternalFileSync.poll_now()
++    assert {:ok, %{ref: %{external_change: :deleted}}} = Buffer.fetch(ref)
++
++    {:ok, _snapshot} = Buffer.dispatch(ref, {:set_file_path, new_path})
++    Quillex.Buffer.BufferManager.sync()
++    :ok = ExternalFileSync.sync()
++    :ok = ExternalFileSync.poll_now()
++
++    assert {:ok, snapshot} = Buffer.fetch(ref)
++    assert snapshot.ref.path == Path.expand(new_path)
++    assert snapshot.lines == ["original"]
++    assert snapshot.ref.external_change == nil
++  end
++
+   test "Quillex's own save is absorbed without creating a conflict", %{path: path, ref: ref} do
+     assert {:ok, _dirty} = Buffer.dispatch(ref, {:insert, "saved ", :at_cursor})
+     assert {:ok, _saved} = Buffer.save(ref)

@@ -29,6 +29,193 @@ defmodule Quillex.TestHelpers.ScriptInspector do
     end
   end
 
+  @doc """
+  Like `extract_rendered_text/0`, but each text with the `{x, y}` it is drawn
+  at in its script. For checks on WHERE text is drawn: the editor draws a
+  line's leading indent as an x offset, not as spaces in the text.
+  """
+  def extract_rendered_text_with_positions do
+    get_script_table()
+    |> Enum.flat_map(&extract_text_with_position_from_entry/1)
+    |> Enum.sort_by(fn {_text, {x, y}} -> {y, x} end)
+  end
+
+  @doc """
+  Every text the window draws, in the order it is PAINTED: a later text is
+  drawn over an earlier one where they overlap. Walks the root script into
+  each child script it draws, as the renderer does. For checks on what is on
+  top: a menu must be painted after the panel it drops over.
+  """
+  def extract_rendered_text_in_paint_order do
+    scripts = Map.new(get_script_table(), fn {id, ops, _owner} -> {id, ops} end)
+    texts_in_paint_order(scripts, "_root_")
+  end
+
+  defp texts_in_paint_order(scripts, id) do
+    scripts
+    |> Map.fetch!(id)
+    |> Enum.flat_map(fn
+      {:script, child} -> texts_in_paint_order(scripts, child)
+      {:draw_text, text, _spacing} when is_binary(text) -> [text]
+      {:draw_text, text} when is_binary(text) -> [text]
+      _op -> []
+    end)
+  end
+
+  @doc """
+  The texts framed by a keyboard focus ring: each text drawn just before a
+  2 px stroked rectangle in the same script. The file tree draws its ring
+  after the row's name, so this names the row the keyboard is on.
+  """
+  def extract_focus_ringed_texts do
+    get_script_table()
+    |> Enum.flat_map(fn {_id, ops, _owner} -> ringed_texts(ops, nil, nil, []) end)
+  end
+
+  defp ringed_texts([], _text, _width, acc), do: Enum.reverse(acc)
+
+  defp ringed_texts([op | ops], text, width, acc) do
+    case op do
+      {:draw_text, t, _spacing} when is_binary(t) ->
+        ringed_texts(ops, t, width, acc)
+
+      {:draw_text, t} when is_binary(t) ->
+        ringed_texts(ops, t, width, acc)
+
+      {:stroke_width, w} ->
+        ringed_texts(ops, text, w, acc)
+
+      {:draw_rect, {_w, _h, kind}}
+      when kind in [:stroke, :fill_stroke] and width == 2 and text != nil ->
+        ringed_texts(ops, nil, width, [text | acc])
+
+      _ ->
+        ringed_texts(ops, text, width, acc)
+    end
+  end
+
+  @doc """
+  Each drawn text with the colour of the last opaque filled rectangle drawn
+  before it (since the previous text) in the same script: a list row's
+  background band. `nil` when no such rectangle came between.
+  """
+  def extract_text_backdrops do
+    get_script_table()
+    |> Enum.flat_map(fn {_id, ops, _owner} -> text_backdrops(ops, nil, [], nil, []) end)
+  end
+
+  # `fill` is the current fill colour; `saved` the fills pushed with the
+  # draw state, so a colour set inside a pushed state ends at its pop.
+  defp text_backdrops([], _fill, _saved, _backdrop, acc), do: Enum.reverse(acc)
+
+  defp text_backdrops([op | ops], fill, saved, backdrop, acc) do
+    case op do
+      {:fill_color, {:color_rgba, rgba}} ->
+        text_backdrops(ops, rgba, saved, backdrop, acc)
+
+      :push_state ->
+        text_backdrops(ops, fill, [fill | saved], backdrop, acc)
+
+      :pop_state ->
+        [restored | rest] = saved
+        text_backdrops(ops, restored, rest, backdrop, acc)
+
+      :pop_push_state ->
+        [restored | _] = saved
+        text_backdrops(ops, restored, saved, backdrop, acc)
+
+      {:draw_rect, {_w, _h, kind}} when kind in [:fill, :fill_stroke] and elem(fill, 3) > 0 ->
+        text_backdrops(ops, fill, saved, fill, acc)
+
+      {:draw_text, t, _spacing} when is_binary(t) ->
+        text_backdrops(ops, fill, saved, nil, [{t, backdrop} | acc])
+
+      {:draw_text, t} when is_binary(t) ->
+        text_backdrops(ops, fill, saved, nil, [{t, backdrop} | acc])
+
+      _ ->
+        text_backdrops(ops, fill, saved, backdrop, acc)
+    end
+  end
+
+  @doc """
+  Each drawn text as `{text, x, rects}`: `x` is the text's own translate, and
+  `rects` the filled rectangles drawn since the previous text, each as
+  `{x, w, h}` with ITS own translate. Both are local to the group they share,
+  so a band drawn under part of a text can be placed against it (QA B-372).
+  """
+  def extract_text_rects do
+    get_script_table()
+    |> Enum.flat_map(fn {_id, ops, _owner} -> text_rects(ops, 0, [], [], []) end)
+  end
+
+  defp text_rects([], _x, _saved, _rects, acc), do: Enum.reverse(acc)
+
+  defp text_rects([op | ops], x, saved, rects, acc) do
+    case op do
+      {:translate, {tx, _ty}} ->
+        text_rects(ops, tx, saved, rects, acc)
+
+      :push_state ->
+        text_rects(ops, x, [x | saved], rects, acc)
+
+      :pop_state ->
+        [restored | rest] = saved
+        text_rects(ops, restored, rest, rects, acc)
+
+      :pop_push_state ->
+        [restored | _] = saved
+        text_rects(ops, restored, saved, rects, acc)
+
+      {:draw_rect, {w, h, kind}} when kind in [:fill, :fill_stroke] ->
+        text_rects(ops, x, saved, [{x, w, h} | rects], acc)
+
+      {:draw_text, t, _spacing} when is_binary(t) ->
+        text_rects(ops, x, saved, [], [{t, x, Enum.reverse(rects)} | acc])
+
+      {:draw_text, t} when is_binary(t) ->
+        text_rects(ops, x, saved, [], [{t, x, Enum.reverse(rects)} | acc])
+
+      _ ->
+        text_rects(ops, x, saved, rects, acc)
+    end
+  end
+
+  @doc """
+  The fill colour of every filled rounded rectangle drawn with this size and
+  radius, in draw order: a pill or a bubble's current state colour.
+  """
+  def extract_rrect_fills({w, h, r}) do
+    get_script_table()
+    |> Enum.flat_map(fn {_id, ops, _owner} -> rrect_fills(ops, {w, h, r}, nil, [], []) end)
+  end
+
+  defp rrect_fills([], _size, _fill, _saved, acc), do: Enum.reverse(acc)
+
+  defp rrect_fills([op | ops], size, fill, saved, acc) do
+    case op do
+      {:fill_color, {:color_rgba, rgba}} ->
+        rrect_fills(ops, size, rgba, saved, acc)
+
+      :push_state ->
+        rrect_fills(ops, size, fill, [fill | saved], acc)
+
+      :pop_state ->
+        [restored | rest] = saved
+        rrect_fills(ops, size, restored, rest, acc)
+
+      :pop_push_state ->
+        [restored | _] = saved
+        rrect_fills(ops, size, restored, saved, acc)
+
+      {:draw_rrect, {w, h, r, kind}} when {w, h, r} == size and kind in [:fill, :fill_stroke] ->
+        rrect_fills(ops, size, fill, saved, [fill | acc])
+
+      _ ->
+        rrect_fills(ops, size, fill, saved, acc)
+    end
+  end
+
   # Helper function to get script table using the new ScenicMcp.Tools API
   defp get_script_table do
     case ScenicMcp.Tools.viewport_state() do

@@ -1,0 +1,133 @@
+diff -ru a/58_global_search_journey_spex.exs b/58_global_search_journey_spex.exs
+--- a/test/spex/quillex/58_global_search_journey_spex.exs	2026-10-17 06:07:13.215399010 +0800
++++ b/test/spex/quillex/58_global_search_journey_spex.exs	2026-10-17 06:07:13.215621779 +0800
+@@ -474,13 +474,13 @@
+       end
+ 
+       then_ "the scope summary says the whole project is being searched", context do
+-        assert wait_until(fn -> drawn?("Setup search domain") end),
++        assert wait_until(fn -> drawn?("Choose search scope") end),
+                "the settings section has no scope line: #{inspect(drawn_text())}"
+ 
+         # The row is a generic Menu.Model.Tree now, and says how many of its
+         # nodes are switched off — a tree of anything can count that, where
+         # "excluded" only means something to a search.
+-        refute Enum.any?(drawn_text(), &String.contains?(&1, "off)")),
++        refute Enum.any?(drawn_text(), &(&1 =~ ~r/(off|excluded)\)/)),
+                "nothing is switched off yet, so nothing should be counted: #{inspect(drawn_text())}"
+ 
+         {:ok, context}
+@@ -624,7 +624,7 @@
+                end),
+                "re-ticking the root did not restore the search: #{inspect(drawn_file_paths())}"
+ 
+-        refute Enum.any?(drawn_text(), &String.contains?(&1, "off)")),
++        refute Enum.any?(drawn_text(), &(&1 =~ ~r/(off|excluded)\)/)),
+                "and nothing should be counted as off again: #{inspect(drawn_text())}"
+ 
+         {:ok, context}
+diff -ru a/59_search_loading_state_spex.exs b/59_search_loading_state_spex.exs
+--- a/test/spex/quillex/59_search_loading_state_spex.exs	2026-10-17 06:07:13.215671709 +0800
++++ b/test/spex/quillex/59_search_loading_state_spex.exs	2026-10-17 06:07:13.215756898 +0800
+@@ -68,7 +68,7 @@
+     |> Kernel.--(body)
+     |> Enum.find(
+       &(&1 =~
+-          ~r/^(\d+ in \d+ files?  \(\d+ms\)|no matches|searching…|typing…|Type to search|Search [~\/…])/)
++          ~r/^(\d+ of \d+$|no matches$|searching…|typing…|Type to search|Search [~\/…])/)
+     )
+   end
+ 
+@@ -153,7 +153,7 @@
+     fills = Enum.uniq(fills ++ row_text_fills())
+ 
+     cond do
+-      (status && status =~ ~r/^(\d+ in \d+ files?|no matches)/) and length(statuses) > 1 ->
++      done?(status) and length(statuses) > 1 ->
+         %{statuses: statuses, fills: fills}
+ 
+       System.monotonic_time(:millisecond) >= deadline ->
+@@ -167,6 +167,10 @@
+ 
+   defp in_flight?(status), do: status in ["typing…", "searching…"]
+ 
++  # A finished search reads "i of N" (the match the arrows are on, of how
++  # many), or "no matches".
++  defp done?(status), do: is_binary(status) and status =~ ~r/^(\d+ of \d+|no matches)$/
++
+   # ── The project ───────────────────────────────────────────────────────────
+ 
+   defp write_fixture(root) do
+@@ -256,12 +260,12 @@
+                  drew: #{inspect(statuses)}
+                """
+ 
+-        assert List.last(statuses) =~ ~r/^\d+ in \d+ files?/,
++        assert done?(List.last(statuses)),
+                "and it should end by saying what it found: #{inspect(statuses)}"
+ 
+         # In flight FIRST, results after — not the other way round.
+         in_flight_at = Enum.find_index(statuses, &in_flight?/1)
+-        done_at = Enum.find_index(statuses, &(&1 =~ ~r/^\d+ in \d+ files?/))
++        done_at = Enum.find_index(statuses, &done?/1)
+ 
+         assert in_flight_at < done_at,
+                "the working state has to come before the answer: #{inspect(statuses)}"
+@@ -317,7 +321,7 @@
+       end
+ 
+       then_ "and they went back to full strength once they were the answer", context do
+-        assert wait_until(fn -> status_text() =~ ~r/^\d+ in \d+ files?/ end),
++        assert wait_until(fn -> done?(status_text()) end),
+                "the search never finished: #{inspect(status_text())}"
+ 
+         assert wait_until(fn -> row_text_fills() == context.settled_fills end),
+@@ -332,8 +336,9 @@
+       end
+ 
+       then_ "and the status line counts them again", context do
+-        assert status_text() =~ ~r/^\d+ in \d+ files?  \(\d+ms\)$/,
+-               "a finished search says what it found and how long it took: #{inspect(status_text())}"
++        # "needle_1" is needle_12 and needle_16 in each of the 12 files.
++        assert status_text() =~ ~r/^\d+ of 24$/,
++               "a finished search says how many it found: #{inspect(status_text())}"
+ 
+         {:ok, context}
+       end
+diff -ru a/61_search_streaming_spex.exs b/61_search_streaming_spex.exs
+--- a/test/spex/quillex/61_search_streaming_spex.exs	2026-10-17 06:07:13.215783338 +0800
++++ b/test/spex/quillex/61_search_streaming_spex.exs	2026-10-17 06:07:13.215823378 +0800
+@@ -64,7 +64,7 @@
+     |> Enum.map(& &1.data)
+     |> Enum.find(
+       &(&1 =~
+-          ~r/^(\d+ in \d+ files?  \(\d+ms\)|no matches|searching…|typing…|Type to search|Search [~\/…])/)
++          ~r/^(\d+ of \d+$|no matches$|searching…|typing…|Type to search|Search [~\/…])/)
+     )
+   end
+ 
+@@ -93,7 +93,7 @@
+   end
+ 
+   defp in_flight?(status), do: status in ["typing…", "searching…"]
+-  defp done?(status), do: is_binary(status) and status =~ ~r/^(\d+ in \d+ files?|no matches)/
++  defp done?(status), do: is_binary(status) and status =~ ~r/^(\d+ of \d+|no matches)$/
+ 
+   # An empty pane now names the project it is about to search, rather than
+   # describing what searching is. It still says the old thing when there is no
+@@ -283,13 +283,12 @@
+       then_ "and the finished pane agrees with its own status line", context do
+         assert wait_until(fn -> done?(status_text()) end), "the search never finished"
+ 
+-        [_, n, files] = Regex.run(~r/^(\d+) in (\d+) files?/, status_text())
++        # "i of N": the status counts matches, not files, since August.
++        [_, n] = Regex.run(~r/^\d+ of (\d+)$/, status_text())
+ 
+         assert String.to_integer(n) == @files,
+                "every file has one match, so the count should be #{@files}: #{status_text()}"
+ 
+-        assert String.to_integer(files) == @files
+-
+         {:ok, context}
+       end
+     end

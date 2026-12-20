@@ -12,12 +12,13 @@ defmodule Quillex.BufferSupervisor do
       true ->
         case Quillex.Files.TextFile.read(filepath) do
           {:ok, file_content} ->
-            lines = String.split(file_content, "\n")
+            {lines, ending} = Quillex.Files.TextFile.split(file_content)
 
             buf =
               Quillex.Structs.BufState.new(
                 Map.merge(args, %{
                   data: lines,
+                  line_ending: ending,
                   name: Path.basename(filepath),
                   source: %{filepath: filepath}
                 })
