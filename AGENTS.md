@@ -62,10 +62,10 @@
 
 ## State Architecture — RadixCache stores (READ FIRST)
 
-Diagrams: `ARCHITECTURE.md` (repo root).
+Diagrams: `docs/ARCHITECTURE.md`.
 
 State lives in GenServer stores organized by data domain, publishing full
-snapshots on retained `Scenic.PubSub` sources (`ARCHITECTURE.md` has the
+snapshots on retained `Scenic.PubSub` sources (`docs/ARCHITECTURE.md` has the
 diagrams and the reasoning):
 
 - `Buffer.Process` → `:"radix_buf_<uuid>"` (per-buffer text state)
