@@ -1,0 +1,728 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quillex Lightning Talk</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --ground: #15121c;
+    --panel: #1f1b2a;
+    --panel-2: #29243a;
+    --line: #3a3350;
+    --ink: #ede8f5;
+    --muted: #a49cbb;
+    --dim: #6f6787;
+    --violet: #b99cf5;
+    --violet-deep: #7b5bd6;
+    --amber: #f2c15c;
+    --green: #86d9a0;
+    --red: #f07a72;
+    --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.45;
+    min-height: 100vh;
+    padding-inline: 16px;
+    padding-block: 12px 24px;
+  }
+  a { color: var(--violet); }
+  kbd {
+    font-family: var(--mono); font-size: .8em; padding: 1px 6px;
+    border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; color: var(--muted);
+  }
+
+  /* ---------- editor chrome ---------- */
+  .editor {
+    max-width: 1180px; margin: 0 auto;
+    border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+    background: var(--panel);
+  }
+  .tabbar {
+    display: flex; align-items: stretch; gap: 0; background: var(--ground);
+    border-bottom: 1px solid var(--line); overflow-x: auto;
+  }
+  .tab {
+    font-family: var(--mono); font-size: 13px; padding: 10px 16px; color: var(--dim);
+    border-right: 1px solid var(--line); white-space: nowrap; cursor: pointer; background: none; border-top: 0; border-left: 0; border-bottom: 0;
+  }
+  .tab:hover { color: var(--muted); }
+  .tab[aria-selected="true"] { color: var(--ink); background: var(--panel); box-shadow: inset 0 2px 0 var(--violet); }
+  .tab:focus-visible { outline: 2px solid var(--violet); outline-offset: -2px; }
+  .tab .n { color: var(--violet); margin-right: 8px; }
+
+  .stage-wrap { position: relative; background: var(--panel); }
+  .editor:fullscreen { max-width: none; width: 100vw; height: 100vh; border: 0; border-radius: 0; display: flex; flex-direction: column; background: var(--ground); }
+  .editor:fullscreen .stage-wrap { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; background: var(--ground); }
+  .editor:fullscreen .stage { width: min(100%, calc((100vh - 84px) * 16 / 9)); background: var(--panel); }
+  .stage {
+    aspect-ratio: 16 / 9; max-width: 100%; position: relative; overflow: hidden;
+    padding: clamp(20px, 4vw, 56px) clamp(20px, 5vw, 72px);
+    display: flex; flex-direction: column; justify-content: center; gap: 18px;
+  }
+  .stage.center { align-items: center; text-align: center; }
+  .eyebrow {
+    font-family: var(--mono); font-size: clamp(11px, 1.2vw, 23px); letter-spacing: .12em;
+    text-transform: uppercase; color: var(--violet);
+  }
+  h1, h2 { font-family: var(--mono); font-weight: 600; margin: 0; text-wrap: balance; line-height: 1.12; }
+  h1 { font-size: clamp(30px, 5.2vw, 100px); letter-spacing: -.02em; }
+  h2 { font-size: clamp(22px, 3.4vw, 66px); letter-spacing: -.015em; }
+  .lede { font-size: clamp(15px, 1.9vw, 38px); color: var(--muted); max-width: 34ch; text-wrap: balance; margin: 0; }
+  .stage.center .lede { margin-inline: auto; }
+  .quote {
+    font-family: var(--mono); font-size: clamp(18px, 2.8vw, 54px); line-height: 1.3; font-weight: 500; margin: 0;
+    max-width: 26ch; text-wrap: balance;
+  }
+  .quote.wide { max-width: none; font-size: clamp(16px, 2.6vw, 50px); text-wrap: nowrap; white-space: nowrap; }
+  @media (max-width: 720px) { .quote.wide { text-wrap: balance; white-space: normal; } }
+  .quote.spaced { margin-top: clamp(8px, 1.5vw, 20px); }
+  .quote em { color: var(--violet); font-style: normal; }
+  .quote.amber em { color: var(--amber); }
+  .attrib { color: var(--dim); font-family: var(--mono); font-size: clamp(11px, 1.3vw, 25px); margin: 0; }
+
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(16px, 3vw, 40px); align-items: center; width: 100%; }
+  ul.feat { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: clamp(13px, 1.7vw, 21px); }
+  ul.feat li { display: flex; gap: 12px; align-items: baseline; }
+  ul.feat li::before { content: "▸"; color: var(--violet); font-family: var(--mono); flex: none; }
+  ul.feat li small { color: var(--dim); font-size: .8em; }
+
+  .still {
+    width: 100%; max-width: 100%; height: auto; display: block;
+    border: 1px solid var(--line); border-radius: 6px; object-fit: contain;
+    max-height: 62%;
+  }
+  .commit {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px;
+    font-family: var(--mono); font-size: clamp(12px, 1.5vw, 29px); color: var(--muted);
+    border-left: 3px solid var(--violet); padding-left: 14px; margin-top: 6px;
+  }
+  .commit .sha { color: var(--amber); }
+  .commit .date { color: var(--ink); font-weight: 500; }
+  .stage.media { justify-content: flex-start; gap: 12px; padding-top: clamp(14px, 2.5vw, 28px); padding-bottom: clamp(14px, 2.5vw, 28px); }
+  .stage.media .media-head { display: flex; align-items: baseline; gap: 18px; flex-wrap: wrap; }
+  .stage.media h2 { font-size: clamp(18px, 2.4vw, 46px); }
+  .stage.media .spec-stack { display: grid; gap: 14px; width: max-content; max-width: 100%; margin-block: auto; align-self: center; min-height: 0; }
+  .stage.media .spec-stack pre.code { font-size: clamp(8px, 1.0vw, 21px); line-height: 1.38; margin: 0; }
+  .stage.media .spec-stack pre.term { background: #0d0b12; border-color: var(--line); color: var(--muted); }
+  .stage.media .spec-stack pre.term .ok { color: var(--green); font-weight: 600; }
+  .stage.media svg.fill { display: block; }
+  .stage.media svg g[data-build] { opacity: 0; transition: opacity .25s ease; }
+  .stage.media svg g[data-build].shown { opacity: 1; }
+  .stage.media .fill {
+    flex: 1 1 auto; min-height: 0; width: 100%; max-width: 100%; object-fit: contain; object-position: left top;
+    border: 1px solid var(--line); border-radius: 6px;
+  }
+  /* fake app screenshot placeholder */
+  .shot {
+    border: 1px solid var(--line); border-radius: 6px; background: var(--ground); overflow: hidden;
+    font-family: var(--mono); font-size: clamp(9px, 1.1vw, 13px); width: 100%; aspect-ratio: 4 / 3; max-width: 100%;
+    display: grid; grid-template-rows: auto 1fr auto;
+  }
+  .shot .bar { background: var(--panel-2); color: var(--muted); padding: 4px 8px; display: flex; gap: 12px; }
+  .shot .body { display: grid; grid-template-columns: 24% 1fr; min-height: 0; }
+  .shot .nav { border-right: 1px solid var(--line); padding: 6px; color: var(--dim); }
+  .shot .nav div { padding: 1px 0; }
+  .shot .code { padding: 6px 10px; overflow: hidden; }
+  .shot .code div { white-space: pre; }
+  .shot .k { color: var(--violet); } .shot .s { color: var(--green); } .shot .c { color: var(--dim); } .shot .a { color: var(--amber); }
+  .shot .status { background: var(--violet-deep); color: var(--ink); padding: 3px 8px; display: flex; justify-content: space-between; }
+  .shot .cur { background: var(--ink); color: var(--ground); }
+  .shot.placeholder { position: relative; }
+  .shot.placeholder::after {
+    content: "replace with real screenshot / live demo"; position: absolute; inset: auto 8px 28px auto;
+    background: var(--amber); color: var(--ground); font-size: 10px; padding: 2px 6px; border-radius: 3px;
+  }
+
+  /* diagram */
+  .diagram { width: 100%; max-width: 100%; }
+  .diagram text { font-family: var(--mono); fill: var(--ink); }
+  .diagram .lbl { fill: var(--muted); font-size: 11px; }
+  .diagram .box { fill: var(--panel-2); stroke: var(--line); }
+  .diagram .box.hot { stroke: var(--violet); }
+  .diagram .arrow { stroke: var(--violet); fill: none; stroke-width: 1.6; }
+  .diagram .arrow.back { stroke: var(--amber); }
+  .diagram .line { stroke: var(--red); stroke-dasharray: 5 5; }
+  .placeholder-frame {
+    position: absolute; right: 10px; bottom: 10px; font-family: var(--mono); font-size: 10px;
+    color: var(--ground); background: var(--amber); padding: 2px 6px; border-radius: 3px;
+  }
+  .qr {
+    position: absolute; right: clamp(12px, 2vw, 28px); bottom: clamp(12px, 2vw, 28px);
+    width: clamp(44px, 6vw, 72px); aspect-ratio: 1; max-width: 100%;
+    background:
+      repeating-linear-gradient(90deg, var(--ink) 0 12%, transparent 12% 24%),
+      repeating-linear-gradient(0deg, var(--ink) 0 14%, transparent 14% 30%);
+    opacity: .35; border: 3px solid var(--ink); outline: 3px solid var(--ground);
+  }
+
+  /* widget grid */
+  .widgets { display: flex; flex-wrap: wrap; gap: 8px; }
+  .widgets span {
+    font-family: var(--mono); font-size: clamp(11px, 1.3vw, 25px); padding: 5px 10px;
+    border: 1px solid var(--line); border-radius: 4px; color: var(--ink); background: var(--ground);
+  }
+  .widgets span.q { border-color: var(--violet); color: var(--violet); }
+  .friends { display: grid; grid-template-columns: 1fr; gap: clamp(14px, 2.2vw, 30px); width: 100%; margin-block: auto; }
+  .friend { display: grid; grid-template-columns: minmax(200px, 26%) 1fr; gap: 6px 24px; align-items: center; padding-top: clamp(12px, 2vw, 26px); border-top: 1px solid var(--line); }
+  .friend:first-child { border-top: 0; padding-top: 0; }
+  .stage.friends-slide { justify-content: flex-start; padding-top: clamp(24px, 4vw, 56px); }
+  .friend .widgets { gap: 10px 10px; }
+  .friend .stack { grid-column: 2; grid-row: 1 / span 2; display: grid; gap: 10px; }
+  .friend .stack .widgets { grid-column: auto; grid-row: auto; }
+  .friend .widgets span { padding: 7px 12px; }
+  .friend h3 { font-family: var(--mono); font-weight: 600; font-size: clamp(15px, 1.9vw, 36px); margin: 0; color: var(--ink); letter-spacing: -.01em; }
+  .friend .sub { margin: 0; color: var(--muted); font-size: clamp(12px, 1.4vw, 27px); grid-column: 1; }
+  .friend .widgets { grid-column: 2; grid-row: 1 / span 2; }
+  .friend .friend-note { grid-column: 2; margin: 0; color: var(--muted); font-size: clamp(11px, 1.3vw, 25px); }
+  @media (max-width: 720px) { .friend { grid-template-columns: 1fr; } .friend .widgets, .friend .friend-note { grid-column: 1; grid-row: auto; } }
+  .libs { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; font-size: clamp(12px, 1.5vw, 18px); }
+  .libs code { font-family: var(--mono); color: var(--violet); }
+  .libs span { color: var(--muted); }
+
+  /* code */
+  pre.code {
+    margin: 0; font-family: var(--mono); font-size: clamp(9px, 1.35vw, 16px); line-height: 1.45;
+    background: var(--ground); border: 1px solid var(--line); border-radius: 6px; padding: 14px 18px;
+    overflow-x: auto; max-width: 100%;
+  }
+  pre.code .k { color: var(--violet); } pre.code .s { color: var(--green); } pre.code .c { color: var(--dim); } pre.code .a { color: var(--amber); }
+
+  /* sexy_spex loop */
+  .loop { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; width: 100%; }
+  .loop div {
+    background: var(--ground); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px;
+    font-size: clamp(12px, 1.5vw, 18px); position: relative;
+  }
+  .loop div b { display: block; font-family: var(--mono); color: var(--violet); font-weight: 500; font-size: .85em; margin-bottom: 4px; }
+  .loop div:not(:last-child)::after { content: "→"; position: absolute; right: -14px; top: 50%; transform: translateY(-50%); color: var(--violet); font-family: var(--mono); }
+  .loop div.green { border-color: var(--green); } .loop div.green b { color: var(--green); }
+  .stats { display: flex; gap: clamp(20px, 5vw, 64px); font-family: var(--mono); }
+  .stats div { font-size: clamp(11px, 1.3vw, 15px); color: var(--muted); }
+  .stats strong { display: block; font-size: clamp(28px, 4.5vw, 56px); color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
+
+  .stage.closing { flex-direction: row; align-items: center; gap: clamp(24px, 5vw, 80px); }
+  .stage.closing .who { flex: 0 0 auto; display: flex; flex-direction: column; gap: 10px; max-width: 34%; }
+  .stage.closing .avatar { width: clamp(80px, 10vw, 140px); height: auto; aspect-ratio: 1; border-radius: 50%; border: 3px solid var(--violet); object-fit: cover; max-width: 100%; margin: 10px 0 0; }
+  .stage.closing h2 { font-size: clamp(20px, 2.8vw, 54px); }
+  .stage.closing .handle { margin: 4px 0 0; font-family: var(--mono); color: var(--ink); font-size: clamp(16px, 2.2vw, 36px); font-weight: 500; }
+  .stage.closing .handle em { color: var(--violet); font-style: normal; }
+  .stage.closing .handle.bsky { margin-top: 0; font-size: clamp(13px, 1.7vw, 28px); color: var(--muted); display: flex; align-items: center; gap: .4em; }
+  .stage.closing .bsky-logo { width: 1.1em; height: auto; flex: none; }
+  .stage.closing .links { flex: 1 1 auto; display: grid; gap: clamp(8px, 1.4vw, 16px); min-width: 0; }
+  .stage.closing .links a { display: grid; grid-template-columns: minmax(0, 46%) 1fr; gap: 16px; align-items: baseline; text-decoration: none; color: inherit; border-bottom: 1px solid var(--line); padding-bottom: clamp(6px, 1vw, 12px); }
+  .stage.closing .links a:last-child { border-bottom: 0; }
+  .stage.closing .links code { font-family: var(--mono); color: var(--violet); font-size: clamp(12px, 1.5vw, 29px); overflow-wrap: anywhere; }
+  .stage.closing .links span { color: var(--muted); font-size: clamp(11px, 1.3vw, 25px); }
+  .stage.closing { position: relative; padding-bottom: clamp(60px, 9vw, 120px); }
+  .stage.closing .star-call {
+    position: absolute; top: clamp(16px, 2.5vw, 34px); right: clamp(16px, 2.5vw, 34px);
+    font-family: var(--mono); font-weight: 600; font-size: clamp(16px, 2.4vw, 40px); color: var(--ground);
+    background: var(--amber); padding: 10px 22px; border-radius: 999px; transform: rotate(3deg); box-shadow: 0 6px 24px rgba(0,0,0,.35);
+  }
+  .stage.closing .qr-box { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 8px; }
+  .stage.closing .qr-box img { width: clamp(80px, 11vw, 170px); height: auto; max-width: 100%; border-radius: 8px; border: 4px solid #fff; }
+  .stage.closing .qr-box span { font-family: var(--mono); font-size: clamp(9px, 1vw, 12px); color: var(--muted); }
+  .stage.closing .slack {
+    position: absolute; left: clamp(20px, 5vw, 72px); right: clamp(20px, 5vw, 72px); bottom: clamp(14px, 2.2vw, 30px); margin: 0;
+    text-align: center; color: var(--ink); font-size: clamp(16px, 2.3vw, 38px); border-top: 1px solid var(--line); padding-top: clamp(8px, 1.2vw, 14px);
+  }
+  .stage.closing .slack em { color: var(--violet); font-style: normal; font-family: var(--mono); }
+  @media (max-width: 720px) { .stage.closing { flex-direction: column; align-items: start; } .stage.closing .who { max-width: none; } .stage.closing .slack { position: static; } }
+  .statusbar {
+    display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    background: var(--violet-deep); color: var(--ink); font-family: var(--mono); font-size: 12px; padding: 5px 12px;
+  }
+  .statusbar .t { font-variant-numeric: tabular-nums; }
+  .statusbar .sep { color: #c9b8ff; opacity: .6; }
+  .statusbar .state { color: #e6dcff; }
+  .statusbar .clock { font-weight: 600; }
+  .statusbar .left { color: #e6dcff; }
+  .statusbar .left.close { color: var(--amber); }
+  .statusbar .left.over { color: var(--red); font-weight: 600; }
+  .statusbar.running .state { color: var(--green); }
+  .statusbar.paused .state { color: var(--amber); }
+
+  .notes {
+    max-width: 1180px; margin: 14px auto 0; display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: start;
+  }
+  .notes .body { font-size: 15px; color: var(--muted); max-width: 70ch; }
+  .notes .body p { margin: 0 0 8px; }
+  .notes .body strong { color: var(--ink); font-weight: 500; }
+  .notes .label { font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); margin-bottom: 4px; }
+  .keys { font-size: 12px; color: var(--dim); white-space: nowrap; display: flex; gap: 10px; flex-wrap: wrap; justify-content: end; }
+
+  /* outline mode */
+  .outline { max-width: 1180px; margin: 20px auto 0; display: none; }
+  body.outline-mode .outline { display: block; }
+  body.outline-mode .editor, body.outline-mode .notes { display: none; }
+  .outline h3 { font-family: var(--mono); font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--violet); margin: 26px 0 8px; }
+  .outline table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  .outline td, .outline th { text-align: left; vertical-align: top; padding: 8px 10px; border-top: 1px solid var(--line); }
+  .outline th { font-family: var(--mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); border-top: 0; }
+  .outline td.t { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+  .outline td.h { color: var(--ink); font-weight: 500; white-space: nowrap; }
+  .outline td.n { color: var(--muted); max-width: 70ch; }
+  .outline td.n p { margin: 0 0 4px; }
+  .outline td.n strong { color: var(--ink); font-weight: 500; }
+  .outline tr { cursor: pointer; }
+  .outline tr:hover td { background: var(--panel); }
+  .outline .top { color: var(--muted); font-size: 14px; max-width: 70ch; }
+
+  .slide { display: none; height: 100%; }
+  .slide.on { display: flex; }
+  .stage.center.slide.on { display: flex; }
+  @media (max-width: 720px) {
+    .cols { grid-template-columns: 1fr; }
+    .loop { grid-template-columns: 1fr 1fr; }
+    .loop div::after { display: none; }
+    .notes { grid-template-columns: 1fr; }
+    .keys { justify-content: start; }
+    .stage { aspect-ratio: auto; min-height: 60vh; }
+    .shot { display: none; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .slide.on { animation: in .18s ease-out; }
+    @keyframes in { from { opacity: .4; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  }
+</style>
+</head>
+<body>
+
+<div class="editor" id="editor">
+  <div class="tabbar" role="tablist">
+    <button class="tab" role="tab" data-act="0"><span class="n">00</span>origin.md</button>
+    <button class="tab" role="tab" data-act="1"><span class="n">01</span>quillex.ex</button>
+    <button class="tab" role="tab" data-act="2"><span class="n">02</span>architecture.ex</button>
+    <button class="tab" role="tab" data-act="3"><span class="n">03</span>sexy_spex.exs</button>
+    <button class="tab" role="tab" data-act="4"><span class="n">04</span>links.md</button>
+  </div>
+
+  <div class="stage-wrap" id="stage">
+
+    <!-- ===== ACT 0 : ORIGIN ===== -->
+    <section class="stage center slide" data-act="0" data-t="0:00" data-len="15">
+      <p class="eyebrow">ElixirConf 2026 · lightning talk</p>
+      <h1>Quillex 1.0</h1>
+      <p class="lede">The first native Elixir (Scenic) text editor</p>
+    </section>
+
+    <section class="stage slide" data-act="0" data-t="0:15" data-len="20">
+      <p class="eyebrow">ElixirConf 2018 · Bellevue, WA</p>
+      <h2>Boyd Multerer introduces Scenic.</h2>
+      <img class="still" src="img/boyd_scenic_elixirconf.png" alt="Boyd Multerer on stage at ElixirConf 2018 beside his opening slide: introducing scenic, 2018 elixir conference">
+    </section>
+
+    <section class="stage slide" data-act="0" data-t="0:35" data-len="30">
+      <p class="eyebrow">Meanwhile, in my terminal</p>
+      <p class="quote wide">My 10,000 line <em>vimrc</em> file was hitting its limit.</p>
+      <p class="quote wide amber spaced">So I decided to write my own editor, <em>in Elixir.</em></p>
+      <div class="commit">
+        <span class="sha">7c0fb82</span>
+        <span class="date">5 May 2021</span>
+        <span class="msg">initial commit · github.com/JediLuke/quillex</span>
+      </div>
+      <p class="quote wide"><em>472</em> commits later…</p>
+    </section>
+
+    <!-- ===== ACT 1 : QUILLEX ===== -->
+    <section class="stage slide media" data-act="1" data-t="1:05" data-len="55">
+      <div class="media-head">
+        <p class="eyebrow">Part 1 · the editor</p>
+        <h2>A minimalist code editor.</h2>
+      </div>
+      <img class="fill" src="img/demo.gif" alt="Quillex in motion: typing with syntax highlighting, find, project search, folding and themes">
+    </section>
+
+
+    <!-- ===== ACT 2 : ARCHITECTURE ===== -->
+
+    <section class="stage slide media" data-act="2" data-t="2:00" data-len="55">
+      <div class="media-head">
+        <p class="eyebrow">Part 2 · how it's built</p>
+        <h2>State down. Events up.</h2>
+      </div>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="1788 1608 1624 888" class="fill arch" role="img" aria-label="Quillex architecture, revealed in five steps">
+<rect x="1788" y="1608" width="1624" height="888" rx="14" fill="#ffffff"/>
+<g data-watermark="1"><path d="M3334.00 2422.00h2.21v2.21h-2.21zM3336.21 2422.00h2.21v2.21h-2.21zM3338.41 2422.00h2.21v2.21h-2.21zM3340.62 2422.00h2.21v2.21h-2.21zM3342.83 2422.00h2.21v2.21h-2.21zM3345.03 2422.00h2.21v2.21h-2.21zM3347.24 2422.00h2.21v2.21h-2.21zM3353.86 2422.00h2.21v2.21h-2.21zM3356.07 2422.00h2.21v2.21h-2.21zM3360.48 2422.00h2.21v2.21h-2.21zM3364.90 2422.00h2.21v2.21h-2.21zM3371.52 2422.00h2.21v2.21h-2.21zM3373.72 2422.00h2.21v2.21h-2.21zM3375.93 2422.00h2.21v2.21h-2.21zM3378.14 2422.00h2.21v2.21h-2.21zM3382.55 2422.00h2.21v2.21h-2.21zM3384.76 2422.00h2.21v2.21h-2.21zM3386.97 2422.00h2.21v2.21h-2.21zM3389.17 2422.00h2.21v2.21h-2.21zM3391.38 2422.00h2.21v2.21h-2.21zM3393.59 2422.00h2.21v2.21h-2.21zM3395.79 2422.00h2.21v2.21h-2.21zM3334.00 2424.21h2.21v2.21h-2.21zM3347.24 2424.21h2.21v2.21h-2.21zM3351.66 2424.21h2.21v2.21h-2.21zM3353.86 2424.21h2.21v2.21h-2.21zM3360.48 2424.21h2.21v2.21h-2.21zM3362.69 2424.21h2.21v2.21h-2.21zM3373.72 2424.21h2.21v2.21h-2.21zM3375.93 2424.21h2.21v2.21h-2.21zM3382.55 2424.21h2.21v2.21h-2.21zM3395.79 2424.21h2.21v2.21h-2.21zM3334.00 2426.41h2.21v2.21h-2.21zM3338.41 2426.41h2.21v2.21h-2.21zM3340.62 2426.41h2.21v2.21h-2.21zM3342.83 2426.41h2.21v2.21h-2.21zM3347.24 2426.41h2.21v2.21h-2.21zM3353.86 2426.41h2.21v2.21h-2.21zM3356.07 2426.41h2.21v2.21h-2.21zM3358.28 2426.41h2.21v2.21h-2.21zM3367.10 2426.41h2.21v2.21h-2.21zM3373.72 2426.41h2.21v2.21h-2.21zM3378.14 2426.41h2.21v2.21h-2.21zM3382.55 2426.41h2.21v2.21h-2.21zM3386.97 2426.41h2.21v2.21h-2.21zM3389.17 2426.41h2.21v2.21h-2.21zM3391.38 2426.41h2.21v2.21h-2.21zM3395.79 2426.41h2.21v2.21h-2.21zM3334.00 2428.62h2.21v2.21h-2.21zM3338.41 2428.62h2.21v2.21h-2.21zM3340.62 2428.62h2.21v2.21h-2.21zM3342.83 2428.62h2.21v2.21h-2.21zM3347.24 2428.62h2.21v2.21h-2.21zM3356.07 2428.62h2.21v2.21h-2.21zM3362.69 2428.62h2.21v2.21h-2.21zM3369.31 2428.62h2.21v2.21h-2.21zM3373.72 2428.62h2.21v2.21h-2.21zM3375.93 2428.62h2.21v2.21h-2.21zM3378.14 2428.62h2.21v2.21h-2.21zM3382.55 2428.62h2.21v2.21h-2.21zM3386.97 2428.62h2.21v2.21h-2.21zM3389.17 2428.62h2.21v2.21h-2.21zM3391.38 2428.62h2.21v2.21h-2.21zM3395.79 2428.62h2.21v2.21h-2.21zM3334.00 2430.83h2.21v2.21h-2.21zM3338.41 2430.83h2.21v2.21h-2.21zM3340.62 2430.83h2.21v2.21h-2.21zM3342.83 2430.83h2.21v2.21h-2.21zM3347.24 2430.83h2.21v2.21h-2.21zM3351.66 2430.83h2.21v2.21h-2.21zM3353.86 2430.83h2.21v2.21h-2.21zM3356.07 2430.83h2.21v2.21h-2.21zM3358.28 2430.83h2.21v2.21h-2.21zM3360.48 2430.83h2.21v2.21h-2.21zM3362.69 2430.83h2.21v2.21h-2.21zM3369.31 2430.83h2.21v2.21h-2.21zM3373.72 2430.83h2.21v2.21h-2.21zM3375.93 2430.83h2.21v2.21h-2.21zM3382.55 2430.83h2.21v2.21h-2.21zM3386.97 2430.83h2.21v2.21h-2.21zM3389.17 2430.83h2.21v2.21h-2.21zM3391.38 2430.83h2.21v2.21h-2.21zM3395.79 2430.83h2.21v2.21h-2.21zM3334.00 2433.03h2.21v2.21h-2.21zM3347.24 2433.03h2.21v2.21h-2.21zM3356.07 2433.03h2.21v2.21h-2.21zM3364.90 2433.03h2.21v2.21h-2.21zM3367.10 2433.03h2.21v2.21h-2.21zM3369.31 2433.03h2.21v2.21h-2.21zM3375.93 2433.03h2.21v2.21h-2.21zM3378.14 2433.03h2.21v2.21h-2.21zM3382.55 2433.03h2.21v2.21h-2.21zM3395.79 2433.03h2.21v2.21h-2.21zM3334.00 2435.24h2.21v2.21h-2.21zM3336.21 2435.24h2.21v2.21h-2.21zM3338.41 2435.24h2.21v2.21h-2.21zM3340.62 2435.24h2.21v2.21h-2.21zM3342.83 2435.24h2.21v2.21h-2.21zM3345.03 2435.24h2.21v2.21h-2.21zM3347.24 2435.24h2.21v2.21h-2.21zM3351.66 2435.24h2.21v2.21h-2.21zM3356.07 2435.24h2.21v2.21h-2.21zM3360.48 2435.24h2.21v2.21h-2.21zM3364.90 2435.24h2.21v2.21h-2.21zM3369.31 2435.24h2.21v2.21h-2.21zM3373.72 2435.24h2.21v2.21h-2.21zM3378.14 2435.24h2.21v2.21h-2.21zM3382.55 2435.24h2.21v2.21h-2.21zM3384.76 2435.24h2.21v2.21h-2.21zM3386.97 2435.24h2.21v2.21h-2.21zM3389.17 2435.24h2.21v2.21h-2.21zM3391.38 2435.24h2.21v2.21h-2.21zM3393.59 2435.24h2.21v2.21h-2.21zM3395.79 2435.24h2.21v2.21h-2.21zM3353.86 2437.45h2.21v2.21h-2.21zM3358.28 2437.45h2.21v2.21h-2.21zM3367.10 2437.45h2.21v2.21h-2.21zM3371.52 2437.45h2.21v2.21h-2.21zM3373.72 2437.45h2.21v2.21h-2.21zM3334.00 2439.66h2.21v2.21h-2.21zM3338.41 2439.66h2.21v2.21h-2.21zM3342.83 2439.66h2.21v2.21h-2.21zM3347.24 2439.66h2.21v2.21h-2.21zM3353.86 2439.66h2.21v2.21h-2.21zM3358.28 2439.66h2.21v2.21h-2.21zM3369.31 2439.66h2.21v2.21h-2.21zM3371.52 2439.66h2.21v2.21h-2.21zM3378.14 2439.66h2.21v2.21h-2.21zM3386.97 2439.66h2.21v2.21h-2.21zM3393.59 2439.66h2.21v2.21h-2.21zM3336.21 2441.86h2.21v2.21h-2.21zM3342.83 2441.86h2.21v2.21h-2.21zM3351.66 2441.86h2.21v2.21h-2.21zM3358.28 2441.86h2.21v2.21h-2.21zM3362.69 2441.86h2.21v2.21h-2.21zM3367.10 2441.86h2.21v2.21h-2.21zM3369.31 2441.86h2.21v2.21h-2.21zM3378.14 2441.86h2.21v2.21h-2.21zM3380.34 2441.86h2.21v2.21h-2.21zM3382.55 2441.86h2.21v2.21h-2.21zM3389.17 2441.86h2.21v2.21h-2.21zM3395.79 2441.86h2.21v2.21h-2.21zM3338.41 2444.07h2.21v2.21h-2.21zM3347.24 2444.07h2.21v2.21h-2.21zM3351.66 2444.07h2.21v2.21h-2.21zM3358.28 2444.07h2.21v2.21h-2.21zM3360.48 2444.07h2.21v2.21h-2.21zM3364.90 2444.07h2.21v2.21h-2.21zM3367.10 2444.07h2.21v2.21h-2.21zM3369.31 2444.07h2.21v2.21h-2.21zM3371.52 2444.07h2.21v2.21h-2.21zM3380.34 2444.07h2.21v2.21h-2.21zM3382.55 2444.07h2.21v2.21h-2.21zM3386.97 2444.07h2.21v2.21h-2.21zM3391.38 2444.07h2.21v2.21h-2.21zM3393.59 2444.07h2.21v2.21h-2.21zM3395.79 2444.07h2.21v2.21h-2.21zM3336.21 2446.28h2.21v2.21h-2.21zM3338.41 2446.28h2.21v2.21h-2.21zM3342.83 2446.28h2.21v2.21h-2.21zM3349.45 2446.28h2.21v2.21h-2.21zM3356.07 2446.28h2.21v2.21h-2.21zM3360.48 2446.28h2.21v2.21h-2.21zM3362.69 2446.28h2.21v2.21h-2.21zM3364.90 2446.28h2.21v2.21h-2.21zM3369.31 2446.28h2.21v2.21h-2.21zM3371.52 2446.28h2.21v2.21h-2.21zM3373.72 2446.28h2.21v2.21h-2.21zM3375.93 2446.28h2.21v2.21h-2.21zM3378.14 2446.28h2.21v2.21h-2.21zM3393.59 2446.28h2.21v2.21h-2.21zM3334.00 2448.48h2.21v2.21h-2.21zM3338.41 2448.48h2.21v2.21h-2.21zM3342.83 2448.48h2.21v2.21h-2.21zM3345.03 2448.48h2.21v2.21h-2.21zM3347.24 2448.48h2.21v2.21h-2.21zM3353.86 2448.48h2.21v2.21h-2.21zM3356.07 2448.48h2.21v2.21h-2.21zM3360.48 2448.48h2.21v2.21h-2.21zM3364.90 2448.48h2.21v2.21h-2.21zM3367.10 2448.48h2.21v2.21h-2.21zM3371.52 2448.48h2.21v2.21h-2.21zM3375.93 2448.48h2.21v2.21h-2.21zM3378.14 2448.48h2.21v2.21h-2.21zM3380.34 2448.48h2.21v2.21h-2.21zM3382.55 2448.48h2.21v2.21h-2.21zM3384.76 2448.48h2.21v2.21h-2.21zM3389.17 2448.48h2.21v2.21h-2.21zM3393.59 2448.48h2.21v2.21h-2.21zM3395.79 2448.48h2.21v2.21h-2.21zM3334.00 2450.69h2.21v2.21h-2.21zM3336.21 2450.69h2.21v2.21h-2.21zM3345.03 2450.69h2.21v2.21h-2.21zM3356.07 2450.69h2.21v2.21h-2.21zM3358.28 2450.69h2.21v2.21h-2.21zM3364.90 2450.69h2.21v2.21h-2.21zM3367.10 2450.69h2.21v2.21h-2.21zM3378.14 2450.69h2.21v2.21h-2.21zM3380.34 2450.69h2.21v2.21h-2.21zM3382.55 2450.69h2.21v2.21h-2.21zM3389.17 2450.69h2.21v2.21h-2.21zM3395.79 2450.69h2.21v2.21h-2.21zM3334.00 2452.90h2.21v2.21h-2.21zM3340.62 2452.90h2.21v2.21h-2.21zM3345.03 2452.90h2.21v2.21h-2.21zM3347.24 2452.90h2.21v2.21h-2.21zM3349.45 2452.90h2.21v2.21h-2.21zM3351.66 2452.90h2.21v2.21h-2.21zM3353.86 2452.90h2.21v2.21h-2.21zM3356.07 2452.90h2.21v2.21h-2.21zM3358.28 2452.90h2.21v2.21h-2.21zM3362.69 2452.90h2.21v2.21h-2.21zM3382.55 2452.90h2.21v2.21h-2.21zM3384.76 2452.90h2.21v2.21h-2.21zM3386.97 2452.90h2.21v2.21h-2.21zM3389.17 2452.90h2.21v2.21h-2.21zM3393.59 2452.90h2.21v2.21h-2.21zM3395.79 2452.90h2.21v2.21h-2.21zM3336.21 2455.10h2.21v2.21h-2.21zM3338.41 2455.10h2.21v2.21h-2.21zM3340.62 2455.10h2.21v2.21h-2.21zM3349.45 2455.10h2.21v2.21h-2.21zM3351.66 2455.10h2.21v2.21h-2.21zM3353.86 2455.10h2.21v2.21h-2.21zM3358.28 2455.10h2.21v2.21h-2.21zM3360.48 2455.10h2.21v2.21h-2.21zM3367.10 2455.10h2.21v2.21h-2.21zM3371.52 2455.10h2.21v2.21h-2.21zM3373.72 2455.10h2.21v2.21h-2.21zM3375.93 2455.10h2.21v2.21h-2.21zM3378.14 2455.10h2.21v2.21h-2.21zM3380.34 2455.10h2.21v2.21h-2.21zM3382.55 2455.10h2.21v2.21h-2.21zM3384.76 2455.10h2.21v2.21h-2.21zM3386.97 2455.10h2.21v2.21h-2.21zM3389.17 2455.10h2.21v2.21h-2.21zM3393.59 2455.10h2.21v2.21h-2.21zM3336.21 2457.31h2.21v2.21h-2.21zM3340.62 2457.31h2.21v2.21h-2.21zM3347.24 2457.31h2.21v2.21h-2.21zM3353.86 2457.31h2.21v2.21h-2.21zM3360.48 2457.31h2.21v2.21h-2.21zM3369.31 2457.31h2.21v2.21h-2.21zM3371.52 2457.31h2.21v2.21h-2.21zM3373.72 2457.31h2.21v2.21h-2.21zM3375.93 2457.31h2.21v2.21h-2.21zM3378.14 2457.31h2.21v2.21h-2.21zM3380.34 2457.31h2.21v2.21h-2.21zM3382.55 2457.31h2.21v2.21h-2.21zM3389.17 2457.31h2.21v2.21h-2.21zM3393.59 2457.31h2.21v2.21h-2.21zM3395.79 2457.31h2.21v2.21h-2.21zM3336.21 2459.52h2.21v2.21h-2.21zM3340.62 2459.52h2.21v2.21h-2.21zM3342.83 2459.52h2.21v2.21h-2.21zM3345.03 2459.52h2.21v2.21h-2.21zM3353.86 2459.52h2.21v2.21h-2.21zM3356.07 2459.52h2.21v2.21h-2.21zM3358.28 2459.52h2.21v2.21h-2.21zM3362.69 2459.52h2.21v2.21h-2.21zM3367.10 2459.52h2.21v2.21h-2.21zM3369.31 2459.52h2.21v2.21h-2.21zM3380.34 2459.52h2.21v2.21h-2.21zM3382.55 2459.52h2.21v2.21h-2.21zM3389.17 2459.52h2.21v2.21h-2.21zM3391.38 2459.52h2.21v2.21h-2.21zM3395.79 2459.52h2.21v2.21h-2.21zM3334.00 2461.72h2.21v2.21h-2.21zM3340.62 2461.72h2.21v2.21h-2.21zM3342.83 2461.72h2.21v2.21h-2.21zM3345.03 2461.72h2.21v2.21h-2.21zM3347.24 2461.72h2.21v2.21h-2.21zM3349.45 2461.72h2.21v2.21h-2.21zM3351.66 2461.72h2.21v2.21h-2.21zM3353.86 2461.72h2.21v2.21h-2.21zM3356.07 2461.72h2.21v2.21h-2.21zM3358.28 2461.72h2.21v2.21h-2.21zM3364.90 2461.72h2.21v2.21h-2.21zM3367.10 2461.72h2.21v2.21h-2.21zM3369.31 2461.72h2.21v2.21h-2.21zM3371.52 2461.72h2.21v2.21h-2.21zM3378.14 2461.72h2.21v2.21h-2.21zM3380.34 2461.72h2.21v2.21h-2.21zM3386.97 2461.72h2.21v2.21h-2.21zM3393.59 2461.72h2.21v2.21h-2.21zM3395.79 2461.72h2.21v2.21h-2.21zM3336.21 2463.93h2.21v2.21h-2.21zM3342.83 2463.93h2.21v2.21h-2.21zM3349.45 2463.93h2.21v2.21h-2.21zM3351.66 2463.93h2.21v2.21h-2.21zM3353.86 2463.93h2.21v2.21h-2.21zM3358.28 2463.93h2.21v2.21h-2.21zM3360.48 2463.93h2.21v2.21h-2.21zM3362.69 2463.93h2.21v2.21h-2.21zM3364.90 2463.93h2.21v2.21h-2.21zM3369.31 2463.93h2.21v2.21h-2.21zM3371.52 2463.93h2.21v2.21h-2.21zM3373.72 2463.93h2.21v2.21h-2.21zM3375.93 2463.93h2.21v2.21h-2.21zM3378.14 2463.93h2.21v2.21h-2.21zM3382.55 2463.93h2.21v2.21h-2.21zM3384.76 2463.93h2.21v2.21h-2.21zM3386.97 2463.93h2.21v2.21h-2.21zM3389.17 2463.93h2.21v2.21h-2.21zM3393.59 2463.93h2.21v2.21h-2.21zM3334.00 2466.14h2.21v2.21h-2.21zM3338.41 2466.14h2.21v2.21h-2.21zM3342.83 2466.14h2.21v2.21h-2.21zM3345.03 2466.14h2.21v2.21h-2.21zM3347.24 2466.14h2.21v2.21h-2.21zM3349.45 2466.14h2.21v2.21h-2.21zM3364.90 2466.14h2.21v2.21h-2.21zM3367.10 2466.14h2.21v2.21h-2.21zM3373.72 2466.14h2.21v2.21h-2.21zM3378.14 2466.14h2.21v2.21h-2.21zM3380.34 2466.14h2.21v2.21h-2.21zM3382.55 2466.14h2.21v2.21h-2.21zM3384.76 2466.14h2.21v2.21h-2.21zM3386.97 2466.14h2.21v2.21h-2.21zM3351.66 2468.34h2.21v2.21h-2.21zM3356.07 2468.34h2.21v2.21h-2.21zM3358.28 2468.34h2.21v2.21h-2.21zM3360.48 2468.34h2.21v2.21h-2.21zM3364.90 2468.34h2.21v2.21h-2.21zM3367.10 2468.34h2.21v2.21h-2.21zM3375.93 2468.34h2.21v2.21h-2.21zM3378.14 2468.34h2.21v2.21h-2.21zM3386.97 2468.34h2.21v2.21h-2.21zM3391.38 2468.34h2.21v2.21h-2.21zM3393.59 2468.34h2.21v2.21h-2.21zM3395.79 2468.34h2.21v2.21h-2.21zM3334.00 2470.55h2.21v2.21h-2.21zM3336.21 2470.55h2.21v2.21h-2.21zM3338.41 2470.55h2.21v2.21h-2.21zM3340.62 2470.55h2.21v2.21h-2.21zM3342.83 2470.55h2.21v2.21h-2.21zM3345.03 2470.55h2.21v2.21h-2.21zM3347.24 2470.55h2.21v2.21h-2.21zM3358.28 2470.55h2.21v2.21h-2.21zM3360.48 2470.55h2.21v2.21h-2.21zM3362.69 2470.55h2.21v2.21h-2.21zM3371.52 2470.55h2.21v2.21h-2.21zM3375.93 2470.55h2.21v2.21h-2.21zM3378.14 2470.55h2.21v2.21h-2.21zM3382.55 2470.55h2.21v2.21h-2.21zM3386.97 2470.55h2.21v2.21h-2.21zM3389.17 2470.55h2.21v2.21h-2.21zM3393.59 2470.55h2.21v2.21h-2.21zM3395.79 2470.55h2.21v2.21h-2.21zM3334.00 2472.76h2.21v2.21h-2.21zM3347.24 2472.76h2.21v2.21h-2.21zM3358.28 2472.76h2.21v2.21h-2.21zM3367.10 2472.76h2.21v2.21h-2.21zM3378.14 2472.76h2.21v2.21h-2.21zM3386.97 2472.76h2.21v2.21h-2.21zM3389.17 2472.76h2.21v2.21h-2.21zM3395.79 2472.76h2.21v2.21h-2.21zM3334.00 2474.97h2.21v2.21h-2.21zM3338.41 2474.97h2.21v2.21h-2.21zM3340.62 2474.97h2.21v2.21h-2.21zM3342.83 2474.97h2.21v2.21h-2.21zM3347.24 2474.97h2.21v2.21h-2.21zM3351.66 2474.97h2.21v2.21h-2.21zM3356.07 2474.97h2.21v2.21h-2.21zM3369.31 2474.97h2.21v2.21h-2.21zM3378.14 2474.97h2.21v2.21h-2.21zM3380.34 2474.97h2.21v2.21h-2.21zM3382.55 2474.97h2.21v2.21h-2.21zM3384.76 2474.97h2.21v2.21h-2.21zM3386.97 2474.97h2.21v2.21h-2.21zM3334.00 2477.17h2.21v2.21h-2.21zM3338.41 2477.17h2.21v2.21h-2.21zM3340.62 2477.17h2.21v2.21h-2.21zM3342.83 2477.17h2.21v2.21h-2.21zM3347.24 2477.17h2.21v2.21h-2.21zM3356.07 2477.17h2.21v2.21h-2.21zM3358.28 2477.17h2.21v2.21h-2.21zM3367.10 2477.17h2.21v2.21h-2.21zM3369.31 2477.17h2.21v2.21h-2.21zM3371.52 2477.17h2.21v2.21h-2.21zM3375.93 2477.17h2.21v2.21h-2.21zM3378.14 2477.17h2.21v2.21h-2.21zM3384.76 2477.17h2.21v2.21h-2.21zM3386.97 2477.17h2.21v2.21h-2.21zM3391.38 2477.17h2.21v2.21h-2.21zM3334.00 2479.38h2.21v2.21h-2.21zM3338.41 2479.38h2.21v2.21h-2.21zM3340.62 2479.38h2.21v2.21h-2.21zM3342.83 2479.38h2.21v2.21h-2.21zM3347.24 2479.38h2.21v2.21h-2.21zM3351.66 2479.38h2.21v2.21h-2.21zM3353.86 2479.38h2.21v2.21h-2.21zM3358.28 2479.38h2.21v2.21h-2.21zM3364.90 2479.38h2.21v2.21h-2.21zM3367.10 2479.38h2.21v2.21h-2.21zM3369.31 2479.38h2.21v2.21h-2.21zM3373.72 2479.38h2.21v2.21h-2.21zM3378.14 2479.38h2.21v2.21h-2.21zM3384.76 2479.38h2.21v2.21h-2.21zM3386.97 2479.38h2.21v2.21h-2.21zM3389.17 2479.38h2.21v2.21h-2.21zM3395.79 2479.38h2.21v2.21h-2.21zM3334.00 2481.59h2.21v2.21h-2.21zM3347.24 2481.59h2.21v2.21h-2.21zM3356.07 2481.59h2.21v2.21h-2.21zM3369.31 2481.59h2.21v2.21h-2.21zM3371.52 2481.59h2.21v2.21h-2.21zM3373.72 2481.59h2.21v2.21h-2.21zM3378.14 2481.59h2.21v2.21h-2.21zM3380.34 2481.59h2.21v2.21h-2.21zM3386.97 2481.59h2.21v2.21h-2.21zM3393.59 2481.59h2.21v2.21h-2.21zM3334.00 2483.79h2.21v2.21h-2.21zM3336.21 2483.79h2.21v2.21h-2.21zM3338.41 2483.79h2.21v2.21h-2.21zM3340.62 2483.79h2.21v2.21h-2.21zM3342.83 2483.79h2.21v2.21h-2.21zM3345.03 2483.79h2.21v2.21h-2.21zM3347.24 2483.79h2.21v2.21h-2.21zM3351.66 2483.79h2.21v2.21h-2.21zM3353.86 2483.79h2.21v2.21h-2.21zM3367.10 2483.79h2.21v2.21h-2.21zM3373.72 2483.79h2.21v2.21h-2.21zM3375.93 2483.79h2.21v2.21h-2.21zM3378.14 2483.79h2.21v2.21h-2.21zM3380.34 2483.79h2.21v2.21h-2.21zM3382.55 2483.79h2.21v2.21h-2.21zM3384.76 2483.79h2.21v2.21h-2.21zM3386.97 2483.79h2.21v2.21h-2.21zM3389.17 2483.79h2.21v2.21h-2.21zM3393.59 2483.79h2.21v2.21h-2.21zM3395.79 2483.79h2.21v2.21h-2.21z" fill="#3a3350"/><text x="3320" y="2448" text-anchor="end" font-size="15" font-family="sans-serif" fill="#3a3350">built with Whiteboard MCP</text><text x="3320" y="2470" text-anchor="end" font-size="13" font-family="mono" fill="#6f6787">whiteboard-mcp.com</text></g>
+<g data-build="1">
+<rect x="1800" y="1620" width="1600" height="420" rx="8" fill="#FBFBFF" stroke="#8a8a9a" stroke-width="2"/>
+<text x="1820" y="1648" font-size="18" font-family="sans-serif" text-anchor="start" fill="#000000"><tspan x="1820" dy="0">QUILLEX</tspan></text>
+<path d="M2600 1640 L2600 2030" fill="none" stroke="#c0392b" stroke-width="4" stroke-dasharray="8 4"/>
+<text x="2612" y="1656" font-size="14" font-family="sans-serif" text-anchor="start" fill="#c0392b"><tspan x="2612" dy="0">BACKEND</tspan></text>
+<rect x="2720" y="1670" width="640" height="340" rx="8" fill="#FFF3DF" stroke="#b06a10" stroke-width="3"/>
+<text x="3042" y="1737.6" font-size="18" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="3042" dy="0"></tspan></text>
+<text x="2740" y="1698" font-size="18" font-family="sans-serif" text-anchor="start" fill="#8a4f00"><tspan x="2740" dy="0">STORES — where flux lives</tspan></text>
+</g>
+<g data-build="2">
+<text x="2740" y="1734" font-size="26" font-family="mono" text-anchor="start" fill="#1f5f33"><tspan x="2740" dy="0">(state, action) → state'</tspan></text>
+<rect x="2760" y="1770" width="130" height="50" rx="8" fill="#FFFFFF" stroke="#b06a10" stroke-width="3"/>
+<text x="2827" y="1800.1" font-size="17" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2827" dy="0">action</tspan></text>
+<rect x="2760" y="1850" width="130" height="50" rx="8" fill="#F1F1F1" stroke="#555555" stroke-width="2"/>
+<text x="2827" y="1880.1" font-size="17" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2827" dy="0">state</tspan></text>
+<rect x="2950" y="1770" width="160" height="130" rx="8" fill="#E3F5E8" stroke="#2a7d46" stroke-width="3"/>
+<text x="3032" y="1827.8" font-size="18" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="3032" dy="0">reduce</tspan><tspan x="3032" dy="25.2">pure function</tspan></text>
+<rect x="3170" y="1810" width="120" height="50" rx="8" fill="#F1F1F1" stroke="#555555" stroke-width="2"/>
+<text x="3232" y="1840.1" font-size="17" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="3232" dy="0">state'</tspan></text>
+<defs><marker id="arrowhead-el-294" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#b06a10"/></marker></defs>
+<path d="M2890 1795 L2950 1810" fill="none" stroke="#b06a10" stroke-width="3" marker-end="url(#arrowhead-el-294)"/>
+<defs><marker id="arrowhead-el-295" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#555555"/></marker></defs>
+<path d="M2890 1875 L2950 1860" fill="none" stroke="#555555" stroke-width="3" marker-end="url(#arrowhead-el-295)"/>
+<defs><marker id="arrowhead-el-296" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#2a7d46"/></marker></defs>
+<path d="M3110 1835 L3170 1835" fill="none" stroke="#2a7d46" stroke-width="3" marker-end="url(#arrowhead-el-296)"/>
+<defs><marker id="arrowhead-el-297" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#2a7d46"/></marker></defs>
+<path d="M3230 1860 L3230 1935" fill="none" stroke="#2a7d46" stroke-width="3" marker-end="url(#arrowhead-el-297)"/>
+<defs><marker id="arrowhead-el-298" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#555555"/></marker></defs>
+<path d="M3230 1922 L2825 1922 L2825 1900" fill="none" stroke="#555555" stroke-width="2" stroke-dasharray="8 4" marker-end="url(#arrowhead-el-298)"/>
+<rect x="3000" y="1935" width="340" height="44" rx="8" fill="#FFFFFF" stroke="#2a7d46" stroke-width="2"/>
+<text x="3172" y="1961.5" font-size="15" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="3172" dy="0">publish → ETS keeps the last value</tspan></text>
+<text x="2740" y="2001" font-size="13" font-family="sans-serif" text-anchor="start" fill="#444444"><tspan x="2740" dy="0">one GenServer per store · the process is the topic · nothing else mutates state</tspan></text>
+<text x="2838" y="1915" font-size="12" font-family="sans-serif" text-anchor="start" fill="#555555"><tspan x="2838" dy="0">← becomes the next state</tspan></text>
+</g>
+<g data-build="3">
+<rect x="1840" y="1670" width="640" height="340" rx="8" fill="#EEF2FF" stroke="#4a5aa8" stroke-width="3"/>
+<text x="2162" y="1725" font-size="18" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2162" dy="0"></tspan></text>
+<text x="1860" y="1698" font-size="18" font-family="sans-serif" text-anchor="start" fill="#2f3a7a"><tspan x="1860" dy="0">WIDGETS — every one a GenServer owning its own state</tspan></text>
+<rect x="2060" y="1715" width="200" height="44" rx="8" fill="#FFFFFF" stroke="#4a5aa8" stroke-width="2"/>
+<text x="2162" y="1741.8" font-size="16" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2162" dy="0">RootScene</tspan></text>
+<rect x="1857" y="1810" width="96" height="44" rx="8" fill="#FFFFFF" stroke="#4a5aa8" stroke-width="2"/>
+<text x="1907" y="1835.9" font-size="13" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="1907" dy="0">TabBar</tspan></text>
+<rect x="1959" y="1810" width="96" height="44" rx="8" fill="#FFFFFF" stroke="#4a5aa8" stroke-width="2"/>
+<text x="2009" y="1835.9" font-size="13" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2009" dy="0">IconMenu</tspan></text>
+<rect x="2061" y="1810" width="96" height="44" rx="8" fill="#FFFFFF" stroke="#4a5aa8" stroke-width="2"/>
+<text x="2111" y="1835.9" font-size="13" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2111" dy="0">SideNav</tspan></text>
+<rect x="2163" y="1810" width="96" height="44" rx="8" fill="#E3F5E8" stroke="#4a5aa8" stroke-width="3"/>
+<text x="2213" y="1835.9" font-size="13" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2213" dy="0">TextField</tspan></text>
+<rect x="2265" y="1810" width="96" height="44" rx="8" fill="#FFFFFF" stroke="#4a5aa8" stroke-width="2"/>
+<text x="2315" y="1835.9" font-size="13" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2315" dy="0">SearchPane</tspan></text>
+<rect x="2367" y="1810" width="96" height="44" rx="8" fill="#FFFFFF" stroke="#4a5aa8" stroke-width="2"/>
+<text x="2417" y="1835.9" font-size="13" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2417" dy="0">StatusBar</tspan></text>
+<path d="M2160 1759 L2160 1785 L1905 1785 L1905 1810" fill="none" stroke="#4a5aa8" stroke-width="2"/>
+<path d="M2007 1785 L2007 1810" fill="none" stroke="#4a5aa8" stroke-width="2"/>
+<path d="M2109 1785 L2109 1810" fill="none" stroke="#4a5aa8" stroke-width="2"/>
+<path d="M2211 1785 L2211 1810" fill="none" stroke="#4a5aa8" stroke-width="2"/>
+<path d="M2160 1785 L2415 1785 L2415 1810" fill="none" stroke="#4a5aa8" stroke-width="2"/>
+<path d="M2313 1785 L2313 1810" fill="none" stroke="#4a5aa8" stroke-width="2"/>
+<rect x="2115" y="1885" width="96" height="40" rx="8" fill="#FFFFFF" stroke="#4a5aa8" stroke-width="2"/>
+<text x="2165" y="1908.6" font-size="12" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2165" dy="0">ScrollBars</tspan></text>
+<rect x="2217" y="1885" width="96" height="40" rx="8" fill="#FFFFFF" stroke="#4a5aa8" stroke-width="2"/>
+<text x="2267" y="1908.6" font-size="12" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2267" dy="0">Gutter</tspan></text>
+<path d="M2211 1854 L2211 1870 L2163 1870 L2163 1885" fill="none" stroke="#4a5aa8" stroke-width="2"/>
+<path d="M2211 1870 L2265 1870 L2265 1885" fill="none" stroke="#4a5aa8" stroke-width="2"/>
+<text x="1860" y="1989" font-size="14" font-family="sans-serif" text-anchor="start" fill="#2f3a7a"><tspan x="1860" dy="0">no long-lived state: kill any widget, it rehydrates from ETS</tspan></text>
+<text x="2425" y="1777" font-size="13" font-family="sans-serif" text-anchor="start" fill="#2a7d46"><tspan x="2425" dy="0">props ↓</tspan></text>
+<text x="1860" y="1777" font-size="13" font-family="sans-serif" text-anchor="start" fill="#b06a10"><tspan x="1860" dy="0">events ↑</tspan></text>
+<defs><marker id="arrowhead-el-137" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#b06a10"/></marker></defs>
+<path d="M2480 1795 L2760 1795" fill="none" stroke="#b06a10" stroke-width="4" marker-end="url(#arrowhead-el-137)"/>
+<text x="2620" y="1789" text-anchor="middle" font-size="14" font-family="sans-serif" fill="#b06a10">events up · semantic action</text>
+<defs><marker id="arrowhead-el-138" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#2a7d46"/></marker></defs>
+<path d="M3000 1957 L2480 1957" fill="none" stroke="#2a7d46" stroke-width="4" marker-end="url(#arrowhead-el-138)"/>
+<text x="2740" y="1951" text-anchor="middle" font-size="14" font-family="sans-serif" fill="#2a7d46">state down · snapshot</text>
+</g>
+<g data-build="4">
+<rect x="1800" y="2070" width="1600" height="340" rx="8" fill="#F4F4F6" stroke="#8a8a9a" stroke-width="2"/>
+<text x="1820" y="2096" font-size="18" font-family="sans-serif" text-anchor="start" fill="#000000"><tspan x="1820" dy="0">SCENIC</tspan></text>
+<rect x="1880" y="2110" width="1480" height="60" rx="8" fill="#FFFFFF" stroke="#555555" stroke-width="2"/>
+<text x="2622" y="2145.1" font-size="17" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2622" dy="0">ViewPort — routes input up to widgets · compiles every Graph into a draw script</tspan></text>
+<defs><marker id="arrowhead-el-163" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#000000"/></marker></defs>
+<path d="M2300 2010 L2300 2110" fill="none" stroke="#000000" stroke-width="4" marker-end="url(#arrowhead-el-163)"/>
+<text x="2300" y="2054" text-anchor="middle" font-size="14" font-family="sans-serif" fill="#000000">push_graph</text>
+<defs><marker id="arrowhead-el-162" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#4a5aa8"/></marker></defs>
+<path d="M1880 2338 L1815 2338 L1815 1770 L1840 1770" fill="none" stroke="#4a5aa8" stroke-width="4" marker-end="url(#arrowhead-el-162)"/>
+<text x="1830" y="2226" font-size="14" font-family="sans-serif" text-anchor="start" fill="#4a5aa8"><tspan x="1830" dy="0">↑ raw input: keys · scroll · mouse moves · clicks</tspan></text>
+</g>
+<g data-build="5">
+<defs><marker id="arrowhead-el-164" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#000000"/></marker></defs>
+<path d="M2400 2170 L2400 2308" fill="none" stroke="#000000" stroke-width="4" marker-end="url(#arrowhead-el-164)"/>
+<rect x="2418" y="2222" width="130" height="34" rx="17" fill="#FFFFFF" stroke="#c0392b" stroke-width="2"/>
+<text x="2485" y="2243.2" font-size="14" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2485" dy="0">Erlang port</tspan></text>
+<text x="2580" y="2191" font-size="13" font-family="mono" text-anchor="start" fill="#333333"><tspan x="2580" dy="0">over the wire: one binary draw script per graph</tspan><tspan x="2580" dy="18.2">  fill_color   {123, 104, 238}</tspan><tspan x="2580" dy="18.2">  draw_rrect   1680 × 1005, r 4</tspan><tspan x="2580" dy="18.2">  translate    {250, 35}</tspan><tspan x="2580" dy="18.2">  draw_text    &quot;hello, world&quot;</tspan></text>
+<rect x="1840" y="2268" width="1520" height="122" rx="8" fill="#E9E9EC" stroke="#555555" stroke-width="2"/>
+<text x="1856" y="2291" font-size="15" font-family="sans-serif" text-anchor="start" fill="#000000"><tspan x="1856" dy="0">scenic_driver_local — a C program</tspan></text>
+<rect x="1880" y="2308" width="300" height="60" rx="8" fill="#FFFFFF" stroke="#555555" stroke-width="2"/>
+<text x="2032" y="2342.8" font-size="16" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2032" dy="0">GLFW window</tspan></text>
+<rect x="2250" y="2308" width="300" height="60" rx="8" fill="#FFFFFF" stroke="#555555" stroke-width="2"/>
+<text x="2402" y="2342.8" font-size="16" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2402" dy="0">NanoVG</tspan></text>
+<rect x="2620" y="2308" width="300" height="60" rx="8" fill="#FFFFFF" stroke="#555555" stroke-width="3"/>
+<text x="2772" y="2342.8" font-size="16" font-family="sans-serif" text-anchor="middle" fill="#000000"><tspan x="2772" dy="0">OpenGL</tspan></text>
+<defs><marker id="arrowhead-el-216" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#000000"/></marker></defs>
+<path d="M2180 2338 L2250 2338" fill="none" stroke="#000000" stroke-width="3" marker-end="url(#arrowhead-el-216)"/>
+<defs><marker id="arrowhead-el-217" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#000000"/></marker></defs>
+<path d="M2550 2338 L2620 2338" fill="none" stroke="#000000" stroke-width="3" marker-end="url(#arrowhead-el-217)"/>
+</g>
+</svg>
+    </section>
+
+    <section class="stage slide friends-slide" data-act="2" data-t="2:55" data-len="30">
+      <p class="eyebrow">Everything you need to build GUIs in Scenic</p>
+      <h2>The friends we built along the way</h2>
+      <div class="friends">
+        <div class="friend">
+          <h3>scenic-widget-contrib</h3>
+          <p class="sub">reusable, generic widgets</p>
+          <div class="stack">
+            <div class="widgets">
+              <span class="q">MenuBar</span><span class="q">TextField</span><span class="q">TabBar</span><span class="q">SideNav</span><span class="q">SearchPane</span><span class="q">IconMenu</span>
+              <span>ConfirmDialog</span><span>ModalShell</span>
+            </div>
+            <div class="widgets">
+              <span>FilePicker</span><span>Tooltip</span><span>DatePicker</span><span>Buttons</span>
+            </div>
+          </div>
+        </div>
+        <div class="friend">
+          <h3>widgex</h3>
+          <p class="sub">a CSS-grid-like layout engine</p>
+          <div class="widgets">
+            <span class="q">Frame</span><span class="q">Frame.Grid</span><span class="q">LayerCake</span><span>Scrollable</span><span>ScrollBars</span><span>drag</span><span>resize</span>
+          </div>
+        </div>
+        <div class="friend">
+          <h3>scenic_mcp</h3>
+          <p class="sub">Puppeteer for Scenic</p>
+          <div class="widgets">
+            <span class="q">send_keys</span><span class="q">click_element</span><span class="q">screenshot</span><span>rendered_text</span><span>semantic tree</span>
+          </div>
+          <p class="friend-note">draw commands go over the wire; the semantic markup stays in the ViewPort, so Claude can read your app and drive it</p>
+        </div>
+        <div class="friend">
+          <h3>sexy_spex</h3>
+          <p class="sub">executable specifications</p>
+          <div class="widgets">
+            <span class="q">given_</span><span class="q">when_</span><span class="q">then_</span><span>real window</span><span>mix spex</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== ACT 3 : SPEX ===== -->
+    <section class="stage slide media" data-act="3" data-t="3:25" data-len="85">
+      <div class="media-head">
+        <p class="eyebrow">Part 3 · specification driven development</p>
+        <h2>sexy_spex: BDD that drives the real window.</h2>
+      </div>
+      <div class="spec-stack"><pre class="code"><span class="k">defmodule</span> Quillex.WordNavigationSpex <span class="k">do</span>
+  <span class="k">use</span> SexySpex
+
+  <span class="k">spex</span> <span class="s">&quot;Ctrl+Left jumps to the start of the previous word&quot;</span> <span class="k">do</span>
+    <span class="k">scenario</span> <span class="s">&quot;Ctrl+Left from col 7 (&#x27;w&#x27; of &#x27;world&#x27;) moves to col 1 (&#x27;h&#x27; of &#x27;hello&#x27;)&quot;</span> <span class="k">do</span>
+      <span class="k">given_</span> <span class="s">&quot;the buffer contains &#x27;hello world&#x27; with cursor at col 7&quot;</span>, context <span class="k">do</span>
+        Probes.send_text(<span class="s">&quot;hello world&quot;</span>)
+        goto_doc_start()
+        Probes.send_keys(<span class="s">&quot;right&quot;</span>, [<span class="a">:ctrl</span>])
+        {<span class="a">:ok</span>, _} = wait_for_cursor({1, 7})
+      <span class="k">end</span>
+
+      <span class="k">when_</span> <span class="s">&quot;we press Ctrl+Left once&quot;</span>, context <span class="k">do</span>
+        Probes.send_keys(<span class="s">&quot;left&quot;</span>, [<span class="a">:ctrl</span>])
+      <span class="k">end</span>
+
+      <span class="k">then_</span> <span class="s">&quot;cursor should be at col 1 (start of &#x27;hello&#x27;)&quot;</span> <span class="k">do</span>
+        {<span class="a">:ok</span>, pos} = wait_for_cursor({1, 1})
+        <span class="k">assert</span> pos == {1, 1}
+      <span class="k">end</span>
+    <span class="k">end</span>
+  <span class="k">end</span>
+<span class="k">end</span></pre><pre class="code term"><span class="c">$</span> mix spex test/spex/quillex/15_word_navigation_spex.exs
+Running ExUnit with seed: 235411, max_cases: 48
+
+Finished in 11.9 seconds (0.00s async, 11.9s sync)
+<span class="ok">Result: 4 passed</span></pre></div>
+    </section>
+
+
+
+    <!-- ===== CLOSE ===== -->
+    <section class="stage slide closing" data-act="4" data-t="4:50" data-len="10">
+      <div class="who">
+        <p class="eyebrow">Thanks</p>
+        <h2>The first native text editor,<br>in Elixir.</h2>
+        <img class="avatar" src="img/jediluke.png" alt="JediLuke's GitHub avatar" onerror="this.onerror=null;this.src='https://github.com/JediLuke.png?size=400'">
+        <p class="handle">github.com/<em>JediLuke</em></p>
+        <p class="handle bsky"><svg class="bsky-logo" viewBox="0 0 568 501" aria-hidden="true"><path fill="#1185fe" d="M123.121 33.664C188.241 82.553 258.281 181.68 284 234.873c25.719-53.192 95.759-152.32 160.879-201.21C491.866-1.611 568-28.906 568 57.947c0 17.346-9.945 145.713-15.778 166.555-20.275 72.453-94.155 90.933-159.875 79.748C507.222 323.8 536.444 388.56 473.333 453.32c-119.86 122.992-172.272-30.859-185.702-70.281-2.462-7.227-3.614-10.608-3.631-7.733-.017-2.875-1.169.506-3.631 7.733-13.43 39.422-65.842 193.273-185.702 70.281-63.111-64.76-33.89-129.52 80.986-149.071-65.72 11.185-139.6-7.295-159.875-79.748C9.945 203.659 0 75.291 0 57.946 0-28.906 76.135-1.612 123.121 33.664Z"/></svg><em>jediluke</em>.bsky.social</p>
+        <div class="qr-box">
+          <img src="img/qr_quillex.png" alt="QR code for github.com/JediLuke/quillex">
+          <span>github.com/JediLuke/quillex</span>
+        </div>
+      </div>
+      <div class="star-call">★ stars appreciated!</div>
+      <div class="links">
+        <a href="https://github.com/JediLuke/quillex"><code>JediLuke/quillex</code><span>the editor · 1.0</span></a>
+        <a href="https://github.com/JediLuke/scenic-widget-contrib"><code>JediLuke/scenic-widget-contrib</code><span>the widgets · widgex</span></a>
+        <a href="https://github.com/JediLuke/spex"><code>JediLuke/spex</code><span>sexy_spex · specification driven development</span></a>
+        <a href="https://github.com/JediLuke/scenic"><code>JediLuke/scenic</code><span>the Scenic fork · semantic scene model</span></a>
+        <a href="https://github.com/JediLuke/scenic_driver_local"><code>JediLuke/scenic_driver_local</code><span>the driver fork · GLFW → NanoVG → OpenGL</span></a>
+        <a href="https://github.com/scenic-contrib/scenic_mcp_experimental"><code>scenic-contrib/scenic_mcp_experimental</code><span>Puppeteer for Scenic</span></a>
+      </div>
+      <p class="slack">come hang out in <em>#scenic</em> in the Elixir Slack</p>
+    </section>
+
+  </div>
+
+  <div class="statusbar">
+    <span class="t timing"><span id="sb-clock" class="clock">0:00</span> <span class="sep">·</span> target <span id="sb-target">0:15</span> <span class="sep">·</span> <span id="sb-left" class="left">-0:15</span> <span class="sep">·</span> <span id="sb-state" class="state">T to start</span></span>
+    <span class="t">slide <span id="sb-n">1/13</span> · budget 5:00</span>
+  </div>
+</div>
+
+<div class="notes" id="notes">
+  <div>
+    <div class="label">Speaker notes</div>
+    <div class="body" id="notes-body"></div>
+  </div>
+  <div class="keys">
+    <span><kbd>←</kbd><kbd>→</kbd> slides</span>
+    <span><kbd>1</kbd>–<kbd>5</kbd> jump to act</span>
+    <span><kbd>N</kbd> notes</span>
+    <span><kbd>O</kbd> outline</span>
+    <span><kbd>F</kbd> fullscreen</span>
+    <span><kbd>T</kbd> start / pause clock</span>
+    <span><kbd>R</kbd> reset clock</span>
+  </div>
+</div>
+
+<div class="outline" id="outline">
+  <p class="top">Outline view. Click a row to open that slide. Press <kbd>O</kbd> to go back. The cue column is a running clock against a 5:00 budget; the deck as drafted lands exactly on it, with no slack. Cut candidates are marked in the notes.</p>
+</div>
+
+<template id="notes-data">
+<div data-i="0"><p><strong>Say the thesis in one breath.</strong> Name, one line, move on. Do not read the subtitle.</p><p>Suggested opening line: “I got told I'd be using a text editor for the rest of my life, so I wrote one in Elixir.”</p></div>
+<div data-i="1"><p><strong>Anchor the audience in a shared memory.</strong> Boyd's 2018 keynote is the origin; most of the room saw it or has heard of it.</p><p>Spelling check: it is Multerer, not Mulderer.</p></div>
+<div data-i="2"><p><strong>The laugh line.</strong> A git diff client in vimscript inside a 10k-line vimrc is self-deprecating; “rest of my life” is the turn. Land “it had to be in Elixir” with a pause, then point at the commit line: so I started. 5 May 2021, and the commit count is where we are today.</p><p>Commit count is from git on origin/main as of 2026-09-10 (472). Re-run <code>git rev-list --count HEAD</code> the morning of the talk and update the number.</p><p>This slide is the one to rehearse most: it is 30 seconds of pure storytelling and it earns the next four minutes.</p></div>
+<div data-i="3"><p><strong>Say what it is and what it is not.</strong> Minimalist, gedit-class, daily driver. Not vim, no LSP, no splits. Saying this first stops the “does it have…” questions.</p><p><strong>Then talk over the gif</strong> (33s loop, made by scripts/make_readme_gif.sh). Do not narrate it feature by feature; it shows typing with highlighting, Ctrl+F, project search into a preview tab, gutter folding and Unfold All, and two themes. The feature list, for you:</p><p>project tree, tabs and preview tabs · find &amp; replace, project-wide search with regex and case toggles · syntax highlighting via Makeup, lexed off-process · undo / redo, save, save-as · live reload when a file changes on disk, and a deleted-on-disk buffer that asks before it closes · folding · themes, text size, chrome zoom · a menubar for everything and a generated shortcut reference.</p><p>Fallback if the gif will not play on the projector machine: open the live app here.</p></div>
+<div data-i="4"><p><strong>The diagram builds in five steps; → reveals the next one</strong> (the status bar shows step n/5). Say the four bullets in your own words as you go: every widget is a GenServer owning its state · parent pushes props down, children render themselves · input bubbles up as semantic actions · the GUI holds no long-lived state.</p><p><strong>1 · Backend.</strong> Only the red line and the empty stores box. “Everything right of this line is the backend. It never sees a keystroke.”</p><p><strong>2 · Flux.</strong> (state, action) → state'. One pure function, then publish, ETS keeps the last value, and state' becomes the next state.</p><p><strong>3 · Widgets.</strong> The supervision tree: RootScene over TabBar, IconMenu, SideNav, TextField, SearchPane, StatusBar. Events go up as semantic actions, snapshots come down. Kill any widget, it rehydrates.</p><p><strong>4 · Scenic.</strong> The ViewPort: raw input comes up through it, push_graph goes down into it.</p><p><strong>5 · Over the wire.</strong> The graph becomes a binary draw script, crosses the Erlang port, and the C driver runs it: GLFW, NanoVG, OpenGL. No toolkit, no DOM, no web view.</p><p>Made with Whiteboard MCP; the board is talk/architecture_whiteboard.json and the stages are rebuilt by talk/build_staged_svg.py. QR watermark still to add if wanted.</p></div>
+<div data-i="5"><p><strong>The “I made these” beat, four friends.</strong> scenic-widget-contrib: every piece of chrome in the gif is one of these, highlighted ones are on screen in Quillex right now. widgex: Frame and Frame.Grid are a CSS-grid-like layout engine; scrolling, drag and resize live there too. scenic_mcp: Scenic already sends draw commands over the wire; the fork keeps semantic markup in the ViewPort alongside them, so scenic_mcp is Puppeteer for Scenic — Claude reads what is rendered and drives the window. sexy_spex: name it here, one line only — executable specs that drive the real window — because it gets the whole of Part 3 next.</p></div>
+<div data-i="6"><p><strong>The whole of Part 3 is this one slide, 85 seconds.</strong> Parts 1 and 2 were what and how; this is how it was actually built, and it is the part people can use on Monday even if they never touch Scenic. A sexy_spex is given_ / when_ / then_ against the real app in a real GLFW window, driven and read back through scenic_mcp.</p><p><strong>Read only the three strings, not the code.</strong> Given “hello world” with the cursor on the w of world; when we press Ctrl+Left once; then the cursor is on the h of hello. The keys are real keys into a real window (Probes.send_keys through scenic_mcp), and the assertion reads the real cursor back. Then point at the terminal: that is what running it looks like.</p><p><strong>Why it matters when you are vibe coding.</strong> Rich Hickey, Simple Made Easy 2011: “who drives their car around banging into the guardrails?” He is right about humans. An LLM will drive off the cliff and tell you it went great. Specs are how you lock in your gains: every feature you get working becomes a sexy_spex, and it stays green forever.</p><p><strong>The loop.</strong> Any time a user tells you what the app should do, that sentence is already a spec. Write it as given / when / then in their words, hand it to the agent, and the agent drives the real window to prove it. Honest caveat, said once: specs are a heuristic, not a gate; note the deltas, do not let a flaky scenario block a refactor.</p><p>Trimmed from test/spex/quillex/15_word_navigation_spex.exs (sleeps, context returns and the setup helper hidden; nothing paraphrased). 78 spec files and 558 ExUnit tests in the repo today; refresh before the talk if you say the numbers.</p></div>
+<div data-i="7"><p><strong>Links and out.</strong> Face, handle, six repos. Do not start a new thought. Bow.</p><p>Avatar: put your GitHub picture at talk/img/jediluke.png; until then the slide loads it from github.com/JediLuke.png, which needs wifi.</p></div>
+</template>
+
+<script>
+(function () {
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab'));
+  var acts = ['origin', 'quillex', 'architecture', 'sexy_spex', 'links'];
+  var notesTpl = document.getElementById('notes-data').content;
+  var notes = {};
+  Array.prototype.forEach.call(notesTpl.querySelectorAll('[data-i]'), function (d) { notes[d.getAttribute('data-i')] = d.innerHTML; });
+  var BUDGET = 300;
+  var i = 0;
+
+  function secs(t) { var p = t.split(':'); return (+p[0]) * 60 + (+p[1]); }
+  function fmt(s) { var m = Math.floor(s / 60), r = s % 60; return m + ':' + (r < 10 ? '0' : '') + r; }
+
+  function show(n) {
+    i = Math.max(0, Math.min(slides.length - 1, n));
+    slides.forEach(function (s, k) { s.classList.toggle('on', k === i); });
+    var s = slides[i], act = +s.getAttribute('data-act');
+    tabs.forEach(function (t) { t.setAttribute('aria-selected', String(+t.getAttribute('data-act') === act)); });
+    var start = secs(s.getAttribute('data-t')), len = +s.getAttribute('data-len'), end = start + len;
+    build = 0; applyBuild();
+    target = end;
+    document.getElementById('sb-target').textContent = fmt(end);
+    tick();
+    document.getElementById('notes-body').innerHTML = notes[String(i)] || '';
+    try { localStorage.setItem('quillex-talk-slide', String(i)); } catch (e) {}
+  }
+
+  // ---- talk clock: T starts/pauses, R resets. Bottom-left shows elapsed, the
+  // time this slide should change on, and the countdown to it.
+  var target = 0, elapsed = 0, runningSince = null, raf = null;
+  var bar = document.querySelector('.statusbar');
+  function now() { return elapsed + (runningSince === null ? 0 : (Date.now() - runningSince) / 1000); }
+  function fmtSigned(s) { var a = Math.abs(Math.round(s)); return (s < 0 ? '-' : '+') + fmt(a); }
+  function tick() {
+    var t = now(), left = target - t;
+    document.getElementById('sb-clock').textContent = fmt(Math.floor(t));
+    var le = document.getElementById('sb-left');
+    le.textContent = fmtSigned(-left);
+    le.className = 'left' + (left < 0 ? ' over' : left <= 5 ? ' close' : '');
+    var st = document.getElementById('sb-state');
+    st.textContent = runningSince !== null ? 'running' : elapsed > 0 ? 'paused' : 'T to start';
+    bar.className = 'statusbar' + (runningSince !== null ? ' running' : elapsed > 0 ? ' paused' : '');
+    if (runningSince !== null) raf = requestAnimationFrame(tick);
+  }
+  function toggleClock() {
+    if (runningSince === null) { runningSince = Date.now(); tick(); }
+    else { elapsed = now(); runningSince = null; cancelAnimationFrame(raf); tick(); }
+  }
+  function resetClock() { elapsed = 0; runningSince = null; cancelAnimationFrame(raf); tick(); }
+
+  // ---- builds: a slide may reveal itself in steps (g[data-build] in an inline svg)
+  var build = 0;
+  function buildGroups() { return Array.prototype.slice.call(slides[i].querySelectorAll('[data-build]')); }
+  function maxBuild() { return buildGroups().reduce(function (m, g) { return Math.max(m, +g.getAttribute('data-build')); }, 0); }
+  function applyBuild() {
+    var groups = buildGroups(), mb = maxBuild();
+    if (mb && build === 0) build = 1;
+    groups.forEach(function (g) { g.classList.toggle('shown', +g.getAttribute('data-build') <= build); });
+    document.getElementById('sb-n').textContent = (i + 1) + '/' + slides.length + (mb ? ' · step ' + build + '/' + mb : '');
+  }
+  function nextBuild() { if (build < maxBuild()) { build++; applyBuild(); return true; } return false; }
+  function prevBuild() { if (maxBuild() && build > 1) { build--; applyBuild(); return true; } return false; }
+
+  function buildOutline() {
+    var root = document.getElementById('outline');
+    var cur = -1, table;
+    slides.forEach(function (s, k) {
+      var act = +s.getAttribute('data-act');
+      if (act !== cur) {
+        cur = act;
+        var h = document.createElement('h3'); h.textContent = acts[act]; root.appendChild(h);
+        table = document.createElement('table');
+        table.innerHTML = '<tr><th>cue</th><th>slide</th><th>notes</th></tr>';
+        root.appendChild(table);
+      }
+      var head = s.querySelector('h1, h2, .quote');
+      var title = head ? head.textContent.replace(/\s+/g, ' ').trim() : '(slide ' + (k + 1) + ')';
+      var start = secs(s.getAttribute('data-t')), end = start + (+s.getAttribute('data-len'));
+      var tr = document.createElement('tr');
+      tr.innerHTML = '<td class="t' + (end > BUDGET ? ' over' : '') + '">' + fmt(start) + '</td><td class="h">' + title + '</td><td class="n">' + (notes[String(k)] || '') + '</td>';
+      if (end > BUDGET) tr.querySelector('.t').style.color = 'var(--amber)';
+      tr.addEventListener('click', function () { document.body.classList.remove('outline-mode'); show(k); });
+      table.appendChild(tr);
+    });
+  }
+
+  tabs.forEach(function (t) {
+    t.addEventListener('click', function () {
+      var act = +t.getAttribute('data-act');
+      var k = slides.findIndex(function (s) { return +s.getAttribute('data-act') === act; });
+      show(k);
+    });
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { if (!nextBuild()) show(i + 1); e.preventDefault(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { if (!prevBuild()) show(i - 1); e.preventDefault(); }
+    else if (e.key === 'Home') show(0);
+    else if (e.key === 'End') show(slides.length - 1);
+    else if (e.key === 'n' || e.key === 'N') document.getElementById('notes').hidden = !document.getElementById('notes').hidden;
+    else if (e.key === 'o' || e.key === 'O') document.body.classList.toggle('outline-mode');
+    else if (e.key === 'f' || e.key === 'F') {
+      var el = document.getElementById('editor');
+      if (document.fullscreenElement) document.exitFullscreen(); else if (el.requestFullscreen) el.requestFullscreen();
+    }
+    else if (e.key === 't' || e.key === 'T') toggleClock();
+    else if (e.key === 'r' || e.key === 'R') resetClock();
+    else if (/^[1-5]$/.test(e.key)) tabs[+e.key - 1].click();
+  });
+  document.getElementById('stage').addEventListener('click', function (e) {
+    var r = e.currentTarget.getBoundingClientRect();
+    if (e.clientX - r.left > r.width / 2) { if (!nextBuild()) show(i + 1); } else { if (!prevBuild()) show(i - 1); }
+  });
+
+  buildOutline();
+  var saved = 0;
+  try { saved = +localStorage.getItem('quillex-talk-slide') || 0; } catch (e) {}
+  show(saved);
+})();
+</script>
+</body>
+</html>
