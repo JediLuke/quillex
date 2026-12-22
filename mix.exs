@@ -103,7 +103,7 @@ defmodule Quillex.MixProject do
         :scenic_widget_contrib,
         "../scenic-widget-contrib",
         "https://github.com/JediLuke/scenic-widget-contrib.git",
-        "bc4dc3371e2ed24fbf55881c58ada351078fe1b5"
+        "e9d43a6e5df61c2276a8562cffabd8692554cdae"
       ),
       {:elixir_uuid, "~> 1.2"},
       {:font_metrics, "~> 0.5"},
@@ -134,7 +134,7 @@ defmodule Quillex.MixProject do
         :sexy_spex,
         "../spex",
         "https://github.com/JediLuke/spex.git",
-        "fc1c21f74913c9d6899821b8265b1607c505b48b",
+        "bd9c228fabd4dd9b2a8a33c5e4cbc0b2f05c0895",
         only: [:test, :dev],
         override: true
       ),
