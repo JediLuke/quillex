@@ -134,7 +134,7 @@ defmodule Quillex.MixProject do
         :sexy_spex,
         "../spex",
         "https://github.com/JediLuke/spex.git",
-        "bd9c228fabd4dd9b2a8a33c5e4cbc0b2f05c0895",
+        "a668c2302e9f37257050982e6f74be3bb8e1c25c",
         only: [:test, :dev],
         override: true
       ),
