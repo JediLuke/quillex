@@ -95,8 +95,8 @@ two seconds while the mode is on and nothing while it is off. A refresh is one
 `VcsStore`'s single process, one at a time, each in a monitored task; a second
 request queues behind the first. Reads never take the lock
 (`GIT_OPTIONAL_LOCKS=0`). When an agent holds `index.lock`, git exits at once
-with a recognisable message (`prototypes/GIT_MECHANICS.md`); the store retries
-three times over 600 ms and then publishes the failure. It never deletes a lock
+with a recognisable message (`prototypes/GIT_MECHANICS.md`); `Git.Write` tries
+again five times over a second and a half and then the store publishes the failure. It never deletes a lock
 file.
 
 **Which widget changes belong in `scenic-widget-contrib`, and in what order?**
@@ -150,11 +150,15 @@ defmodule Quillex.VCS do
 
   # ── optional: each guarded by a capability atom ────────────────────────
   @callback blame(repo, side, Path.t(), opts) :: ...          # :blame
-  @callback apply_patch(repo, destination, patch, opts) :: ...# :staging / :partial_commit
-  @callback discard(repo, Path.t() | patch) :: ...            # :discard
-  @callback commit(repo, message, opts) :: ...                # :commit
+  # what :: {:files, [Change.t()]} | {:part, Part.t()}
+  @callback stage(repo, what) :: :ok | error                  # :staging, as all to last_message
+  @callback unstage(repo, what) :: :ok | error
+  @callback discard(repo, what) :: {:ok, [Discard.t()]} | error
+  @callback undo_discard(repo, [Discard.t()]) :: :ok | error
+  @callback saved(repo, Discard.t()) :: {:ok, binary} | error
+  @callback commit(repo, message, amend: boolean) :: {:ok, Revision.t()} | error
+  @callback last_message(repo) :: {:ok, String.t()} | error
   @callback bisect_*(...)                                     # :bisect
-  @optional_callbacks blame: 4, apply_patch: 4, discard: 2, commit: 3
 end
 ```
 
@@ -356,6 +360,13 @@ the wrong lines (section 7.1).
   totals: %{files:, added:, removed:},
   load: :idle | :loading | {:error, %VCS.Error{}},
   selected: path | nil,
+  area: :staged | :unstaged | nil,        # which of a file's two entries
+  staging: nil | %{index: term},          # nil: one list, no staging
+  asking: nil | action,                   # a write that waits for answer_trust/1
+  writing: nil | action,
+  outcome: nil | %{id:, action:, ok?:, kind:, message:, detail:},  # of the last write
+  undo: nil | %{label:},                  # there is a discard to undo
+  amend: nil | :loading | %{short:, message:},
   touched: MapSet.t(),                    # paths whose content changed since last shown
   refused: nil | %{side:, revspec:, message:}  # what was typed in the picker and is not there
 }
@@ -370,6 +381,14 @@ mutation funnels through one `publish/1`. Loading follows
 `ProjectSearchStore`: a task per refresh, a reference to recognise the current
 one, stale replies dropped, the previous list kept and `load: :loading`
 published so the pane can fade it.
+
+**Writes** (`stage/1`, `unstage/1`, `discard/1`, `undo_discard/0`, `commit/1`)
+are queued and done one at a time in a monitored task. The first in a repository
+that `Quillex.VCS.Trust` does not know waits in `asking`. Leaving the mode does
+not stop what is queued. After each, good or bad, the list is read again, and
+`outcome` has what to tell the user. `staging` is there when the base is `"HEAD"`
+by name and the target the working copy; a file may then be in `changes` twice,
+and `Change.key/1` tells the two apart.
 
 Options live here rather than in `ViewStore` because the comparison must be
 reproducible from one snapshot; the six persisted ones are mirrored to
@@ -411,6 +430,11 @@ numbers typing does not change.
 `DiffStore.reversal(line)` answers with the edit that puts the base's lines back
 for one change, or why there is none. The edit names the lines it expects to find
 and how many the document has; a buffer that has gone on meanwhile ignores it.
+
+The snapshot's `area` and `target` say which pair is on show: index and file, or
+HEAD and index. `DiffStore.part/1` answers with the `Quillex.VCS.Part` at a line
+or a selection: the hunks and the text of both sides as the user saw them, which
+is what the writer checks against before it touches anything.
 
 `:radix_diff_overview` (`Sources.overview/0`) has where each change is in the
 whole file and of what kind, in the rows the panes draw, collapsed ones and all.
@@ -473,6 +497,11 @@ RootScene stays a thin shell. It gains:
   forwards it to the other pane with `put_child`. This is one message per
   scroll tick and no re-render. (Typing still does not touch RootScene; a
   keystroke that scrolls sends one forwarded message.)
+- the questions before a first write and before a discard, whose words are
+  `Quillex.GUI.Staging`'s; the strip of buttons between the panes
+  (`ScenicWidgets.MarginActions`, 44 px); the commit box
+  (`Quillex.GUI.CommitBox`), which owns its text and leaves a draft with
+  `VcsStore`;
 - commands registered in `Quillex.Commands` with `menu: :vcs`; the
   mode-only shortcuts are dispatched only when `vcs.active?`.
 
@@ -802,6 +831,26 @@ a number to be quietly changed.
 
 Quillex never passes `--force`, never deletes a lock file, never runs `gc` or
 `prune`, and never writes git config.
+
+**Part of a file.** `Quillex.Diff.Partial.take/4` works out, in bytes, what the
+index is to hold. `git diff --no-index -U3` of the index's text and that makes the
+patch, its header is reduced to `a/P b/P`, and `git apply --cached` applies it. So
+the rules for a last line without a newline are kept in one pure module, and git
+still checks every line of context. Before that the index and the file are
+compared with what the user was shown; if either has moved it is refused as stale.
+
+**Discarding part of a file** writes the wanted bytes to the file. `git apply
+--reverse` would convert the line endings of all the rest of it.
+
+**Discards** are saved with `hash-object -w --no-filters` under
+`refs/quillex/discards/`, with a line each in `.git/quillex/discards.log`. Undo
+refuses if the file has been changed since.
+
+**Hooks** run for the user's commit only; every other command has
+`core.hooksPath=/dev/null`.
+
+**In tests** `Git.Exec` refuses every write outside a folder whose name begins
+with `quillex-scratch-` (`config/test.exs`, `test/vcs/write_guard_test.exs`).
 
 ## 11. Rejected alternatives
 

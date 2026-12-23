@@ -58,7 +58,7 @@ commit. 3: review ticks and blame. 4: bisect. 5: the wider client.
    touched). Quillex's `mix.exs` points at it by path on this branch. Before
    merging: push that branch and re-pin by commit id.
 7. **Shortcuts:** `Mod+Shift+G` for the mode; `Alt+↓/↑` next and previous
-   change; `Alt+S/U/K` stage, unstage, discard. Any clash with your habits?
+   change; `Mod+Alt+S/U/K` stage, unstage, discard. Any clash with your habits?
 
 ## What was not verified
 

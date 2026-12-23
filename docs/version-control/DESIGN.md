@@ -112,10 +112,11 @@ do not appear before it is built: there are no greyed-out promises.
 │ ───────────────────────────────────────────────────── │
 │   Refresh                                        F5   │ ①
 │ ───────────────────────────────────────────────────── │
-│   Stage Change                                         │ ②
-│   Unstage Change                                       │ ②
-│   Discard Change…                                      │ ②
-│   Commit…                                              │ ②
+│   Stage                                    Ctrl+Alt+S │ ②
+│   Unstage                                  Ctrl+Alt+U │ ②
+│   Discard…                                 Ctrl+Alt+K │ ②
+│   Undo Discard                                         │ ②
+│   Commit…                                  Ctrl+Alt+C │ ②
 │ ───────────────────────────────────────────────────── │
 │   ☐ Blame                                              │ ③
 │   Bisect…                                              │ ④
@@ -438,15 +439,17 @@ The model is Magit's, made visible: **the change under the cursor is the thing
 commands act on**, and the same command works on a line selection, a change
 (hunk) or a whole file depending on where it is invoked.
 
-The sidebar gains two foldable sections when the base is HEAD or the index:
+The sidebar gains foldable sections when the base is `HEAD`, by that name, and
+the target the working copy. Against any other base it is one list, as before:
 
 ```
-│ ▾ STAGED (2)                    [−] │   ← [−] unstage all
+│ ▾ Staged                        2   │   ← [−] on the row: unstage all
 │     M git.ex                +40 −2  │
 │     A hunks.ex             +120     │
-│ ▾ CHANGES (3)                   [+] │   ← [+] stage all
+│ ▾ Unstaged                      2   │   ← [+] on the row: stage all
 │     M qlx_root_scene.ex    +12 −4   │
 │     M palette.ex            +6      │
+│ ▾ Untracked                     1   │
 │     ? notes.txt                     │
 │ ┌──────────────────────────────────┐ │
 │ │ Commit message                   │ │
@@ -455,21 +458,22 @@ The sidebar gains two foldable sections when the base is HEAD or the index:
 │ [ Commit ]  ☐ Amend                  │
 ```
 
-- Hovering a file row shows `[+]` (stage) or `[−]` (unstage) and `[↶]`
-  (discard). In the diff, each change has the same three buttons in the space
+- Hovering a file row shows `[+]` (stage) or `[−]` (unstage) and `[↺]`
+  (discard). In the diff, each change has the same buttons in the space
   between the panes, level with its first line. With a selection inside a
-  change, the buttons act on the selected lines only and their tooltips say
-  "Stage 3 selected lines".
-- Keys, when the mode is on and the editor or list has focus: `Alt+S` stage,
-  `Alt+U` unstage, `Alt+K` discard (asks first). They act on the selection,
-  else the change under the cursor, else the selected file.
-- **Three states, two views.** Selecting a file under CHANGES compares *index
-  → working copy*; under STAGED, *HEAD → index*. The header of each pane says
+  change, the buttons act on the selected lines only; the status line says what
+  was done, and there is no tooltip.
+- Keys, when the mode is on and the editor or list has focus: `Mod+Alt+S` stage,
+  `Mod+Alt+U` unstage, `Mod+Alt+K` discard (asks first). They act on the
+  selection, else the change under the cursor; in the list, and for a file with no
+  lines to show, on the selected file.
+- **Three states, two views.** Selecting a file under Unstaged compares *index
+  → working copy*; under Staged, *HEAD → index*. The header of each pane says
   which. This keeps "stage this change" exact: what is staged is what is
   highlighted.
 - **Unsaved buffers.** Staging works on files, not buffers. If the buffer has
   unsaved edits, stage is refused with "Save qlx_root_scene.ex before staging
-  (the change shown includes unsaved text)" and a Save button. Nothing is ever
+  (the change shown includes unsaved text)". Nothing is ever
   staged that is not on disk, and nothing on screen is silently different from
   what gets staged.
 - **Stale changes are refused.** If the file changed between drawing the
@@ -477,12 +481,19 @@ The sidebar gains two foldable sections when the base is HEAD or the index:
   status line says "This change is out of date; the file changed. Refreshed."
   and the view refreshes. A patch is never applied approximately.
 - **Discard always asks,** naming what will be lost ("Discard 12 lines in
-  palette.ex?"), and always keeps a copy first. Version Control ▸ Recover
-  Discarded… lists what was discarded this month, newest first, and restores
-  it. The mechanism is in `ARCHITECTURE.md`.
+  palette.ex?"), and always keeps a copy first. "Undo discard" stands in the
+  sidebar's header, and in the menu, until the next discard. (Not built: Version
+  Control ▸ Recover Discarded…, a list of earlier ones.) The mechanism is in
+  `ARCHITECTURE.md`.
+- **Asked once.** Before the first write in a repository Quillex asks whether it
+  may, says that the repository's configuration can name filters and hooks which
+  git then runs, and that filters run already when files are compared. A yes is
+  remembered for that folder.
 - **Commit.** The message box is a small editor at the foot of the sidebar;
-  `Mod+Enter` in it commits. Hook output and failures open in a read-only
-  buffer titled "Commit output". A missing identity produces "git does not know
+  `Mod+Alt+C` goes to it, `Mod+Enter` in it commits, `Escape` goes back to the
+  list. The button counts the staged files. The result, or the first and last
+  lines of what a hook said, stand under it; "Show all" opens the rest in a
+  read-only buffer titled "Commit output". A missing identity produces "git does not know
   your name and email" with the two commands to run; Quillex does not guess or
   write config. Quillex adds nothing to the message. Signing is whatever git is
   configured to do; if it would need a terminal prompt it fails with git's
@@ -596,7 +607,8 @@ Only the first is live outside the mode.
 | `F6` | Move focus between base pane and working pane | 1 |
 | `Mod+Alt+R` | Revert this change (with `Mod`: Option and a letter types a character on a Mac) | 1c |
 | `Escape` (changes list focused) | Leave the mode | 1 |
-| `Alt+S` / `Alt+U` / `Alt+K` | Stage / unstage / discard | 2 |
+| `Mod+Alt+S` / `Mod+Alt+U` / `Mod+Alt+K` | Stage / unstage / discard (with `Mod` for the same reason) | 2 |
+| `Mod+Alt+C` | Go to the commit message | 2 |
 | `Mod+Enter` (in the commit box) | Commit | 2 |
 
 All are registered in `Quillex.Commands`, so they appear in the menu and in

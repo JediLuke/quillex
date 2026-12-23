@@ -583,3 +583,108 @@ the whole suite.
 31, 32, 33, 37, 41, 45, 47, 53, 67, 69, 82, 88, 89, 145 and 246 in one go, 82
 scenarios, all green. `mix test` has its three known failures, the widget library
 its six.
+
+### 2026-12-23: Phase 2
+
+**What works, and the spex that shows it**
+
+| Spex | What |
+|---|---|
+| 340 | Staged, Unstaged and Untracked in the list; a row's button or a key stages and unstages a file, a section's button all of it. The question before the first write, asked once for each repository. A `git add` or a commit in a terminal shows here. Unsaved edits are refused: "Save … before staging" |
+| 341 | Index and file side by side, or HEAD and index. Stage and unstage one change, or the selected lines, half a replaced block too, with a key or the buttons between the panes, from either side and with unchanged lines collapsed |
+| 342 | Discard asks first and says what is lost: a file, a change, selected lines, a new file. "Undo discard" puts it back; an open document follows both ways |
+| 343 | The commit box: several lines, the count of staged files, `Ctrl+Enter`, amend, a hook's refusal with its output in a tab, an empty message, nothing staged. The list is empty after the last commit |
+| 344 | A deleted, a binary and a new file, which have no lines to point at: the keys act on the file |
+| 304, 316 | Who never enters the mode sees none of it, and git is not called; who leaves it keeps none of it |
+
+![Staging](images/staging_alchemical_dark.png)
+![Staging, High Contrast](images/staging_high_contrast.png)
+![The commit box, after a hook refused](images/commit_alchemical_dark.png)
+![The commit box, High Contrast](images/commit_high_contrast.png)
+![Discard](images/discard_alchemical_dark.png)
+![Discard, High Contrast](images/discard_high_contrast.png)
+![The question before the first write](images/trust_alchemical_dark.png)
+![The question, High Contrast](images/trust_high_contrast.png)
+
+Looking at them led to five repairs: "↺" was a box, in a font without it; the
+buttons stood 4 px off their rows; a file with one change staged and one not was
+counted as two files; Cancel was black on dark grey in High Contrast; and an empty
+commit box did not say what it was for.
+
+**Nothing outside a scratch repository is written to by a test.** `Git.Exec`
+refuses any git command that writes, in tests, unless the repository is under a
+folder named `quillex-scratch-…`; `test/vcs/write_guard_test.exs` holds it to that,
+and each spex checks where it is before its first write.
+
+**Found on the way, and mended**
+
+| | |
+|---|---|
+| Leaving the mode sometimes put the editor at its first line | The pane hears that the comparison is over from two processes, and in one order it forgot which line was at its top. Older than this phase in principle; whether this phase made it more frequent is not known |
+| Leaving with the staged entry of a deleted file on show crashed the root scene | It drew once with the layout of a comparison that was gone. Found by a unit test's log, then by 344 |
+| The staged and the unstaged entry of a deleted file were taken for each other | `DiffStore` did not say that it was the other one now |
+| Two store tests red now and then | The running editor answered an earlier test's repository during the next one. The tests wait for it now |
+
+**What it costs a key.** Spex 318 by itself, three times, 5,000 lines and 80 changes:
+
+| | median | p95 |
+|---|---|---|
+| A key, no comparison | 12.7 to 13.2 ms | 16.5 to 19.0 |
+| A key, with one on show | 16.1 to 16.8 ms | 19.9 to 21.2 |
+| A key, unchanged lines collapsed | 9.9 to 10.1 ms | 12.2 to 12.8 |
+| Enter to the blank row in the base | 83 to 85 ms | 90 to 106 |
+| The same, collapsed | 81 to 82 ms | 94 to 99 |
+
+The medians are those of 1c, a few tenths up in places; the slowest marks went past
+the budget of 100 ms.
+The base is `HEAD`, so the buttons between the panes and the commit box are on
+screen while it is measured.
+
+**Decisions**
+
+| Decision | Why |
+|---|---|
+| `Mod+Alt+S`, `U`, `K` and `C` | `Alt` and a letter types a character on a Mac; the family of `Mod+Alt+R` |
+| The index's new text is worked out first, and git makes the patch from it | The rules for a last line without a newline are then in one pure module, and git still checks the context. Every case of the prototype's table is a test |
+| Taking only the last line away, when that is all that differs, gives exactly what HEAD has | The prototype keeps a newline there that HEAD does not have. The one difference from its table |
+| Part of a file is discarded by writing the file, not with `git apply --reverse` | That converts the line endings of all the rest |
+| Sections only for the base `HEAD` by that name | Against a branch, "staged" would be a third text that neither side shows |
+| Hooks are off for all but the commit | A `post-index-change` hook would run on each stage |
+
+**Missing**
+
+- Version Control ▸ Recover Discarded…, planned for this phase. What was discarded
+  is kept, under `refs/quillex/discards/` and in `.git/quillex/discards.log`, but
+  only the last discard can be undone from Quillex; for an earlier one use
+  `git cat-file blob <ref>`. Nothing removes old ones.
+- Staging in a repository without a commit: it has no list yet (1b's "Missing").
+- A Save button in "Save … before staging"; tooltips on the buttons between the
+  panes; git's prepared message after a merge in the commit box.
+- All of 1c's "Missing".
+
+**Known limits**
+
+- A commit takes the index as it is at that moment. If a terminal stages something
+  just before, that is in it too, and nothing says so.
+- Discarding a whole file saves it and then has git put the old one back. What
+  another program writes in the instant between the two is lost.
+- A file that a filter of the repository rewrites can only be staged whole.
+- The wheel does nothing over the strip of buttons.
+
+**How it was tested first.** Spex 340 to 343 were run and seen to fail before their
+code in Quillex was there, each on the first thing that was missing, so most of
+their steps were never seen red. 344 was written after the code; it found one of
+the faults above and showed another. The additions to 304 and 316 were written after the code too. The
+tests of `Staging` and `CommitBox` were written with or after them, and those of
+`MarginActions`, `Pick` and `Trust` together with them. 341, 342 and 316 had mistakes
+of their own to mend.
+
+**Not tested:** macOS; a real mouse and a person's typing; themes other than
+Alchemical Dark and High Contrast by eye; a signed commit; a file added with
+`git add --intent-to-add`; a filter such as LFS in a real repository; the whole
+spex suite.
+
+**Regressions.** All 30 vcs spex files three times in a row; they and 01, 04, 10, 13,
+31, 32, 33, 37, 41, 45, 47, 53, 67, 69, 82, 88, 89, 145 and 246 in one go, 87
+scenarios, all green. `mix test` has its three known failures, the widget library
+its six.
