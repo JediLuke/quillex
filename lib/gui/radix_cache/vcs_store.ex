@@ -27,7 +27,7 @@ defmodule Quillex.RadixCache.VcsStore do
         },
         options: %{algorithm:, whitespace:, ignore_blank_lines:, intraline:,
                    renames:, include_untracked:},
-        view: %{layout: :list | :tree, filter:, sort:, expanded: MapSet},
+        view: %{layout: :list | :tree, filter:, sort:, collapsed: MapSet},
         changes: [VCS.Change],           # every one; filtering is the pane's job
         totals: %{files:, added:, removed:},
         load: :idle | :loading | {:error, VCS.Error},
@@ -78,7 +78,7 @@ defmodule Quillex.RadixCache.VcsStore do
       renames: true,
       include_untracked: true
     },
-    view: %{layout: :list, filter: "", sort: :path, expanded: MapSet.new()},
+    view: %{layout: :list, filter: "", sort: :path, collapsed: MapSet.new()},
     changes: [],
     totals: @no_totals,
     load: :idle,
@@ -92,6 +92,32 @@ defmodule Quillex.RadixCache.VcsStore do
 
   @doc "The retained snapshot (instant ETS read)."
   def get_state, do: Scenic.PubSub.get(Sources.vcs())
+
+  @doc "The snapshot before anything has happened."
+  def initial, do: @initial
+
+  # Setting => where it is kept in the snapshot.
+  @saved %{
+    vcs_algorithm: [:options, :algorithm],
+    vcs_whitespace: [:options, :whitespace],
+    vcs_ignore_blank_lines: [:options, :ignore_blank_lines],
+    vcs_intraline: [:options, :intraline],
+    vcs_include_untracked: [:options, :include_untracked],
+    vcs_changes_view: [:view, :layout]
+  }
+
+  @doc """
+  A snapshot's part of "Save Settings as Default": how the user likes to
+  compare. What is compared is not in it. A stale base is worse than none.
+  """
+  def saved_settings(snapshot),
+    do: Map.new(@saved, fn {setting, where} -> {setting, get_in(snapshot, where)} end)
+
+  defp with_settings(snapshot, settings) do
+    for {setting, where} <- @saved, is_map_key(settings, setting), reduce: snapshot do
+      snapshot -> put_in(snapshot, where, settings[setting])
+    end
+  end
 
   @doc "The snapshot's options as the diff engine takes them."
   @spec diff_options(map()) :: Options.t()
@@ -139,7 +165,7 @@ defmodule Quillex.RadixCache.VcsStore do
   defp valid_option?(_option, _value), do: false
 
   @doc "Set one of the snapshot's `view` fields: how the list is drawn."
-  def set_view(field, value) when field in [:layout, :filter, :sort, :expanded],
+  def set_view(field, value) when field in [:layout, :filter, :sort, :collapsed],
     do: GenServer.cast(__MODULE__, {:set_view, field, value})
 
   @doc "Show a file's comparison, by its path in the repository. nil shows none."
@@ -148,6 +174,12 @@ defmodule Quillex.RadixCache.VcsStore do
 
   @doc "Compare again now. Does nothing while the mode is off."
   def refresh, do: GenServer.cast(__MODULE__, :refresh)
+
+  @doc """
+  As `refresh/0`, for when a file may have changed and nobody asked: nothing is
+  published unless the answer is another one, so the list does not flicker.
+  """
+  def look_again, do: GenServer.cast(__MODULE__, :look_again)
 
   @doc "Synchronous heartbeat: returns once every earlier cast has been processed."
   def sync, do: GenServer.call(__MODULE__, :sync)
@@ -160,11 +192,12 @@ defmodule Quillex.RadixCache.VcsStore do
   @impl true
   def init(:ok) do
     Scenic.PubSub.register(Sources.vcs())
-    Scenic.PubSub.publish(Sources.vcs(), @initial)
+    view = with_settings(@initial, Quillex.SettingsFile.load())
+    Scenic.PubSub.publish(Sources.vcs(), view)
 
     {:ok,
      %{
-       view: @initial,
+       view: view,
        folder: nil,
        # The mode asked for, which a missing common ancestor can override.
        mode: @initial.comparison.mode,
@@ -235,6 +268,11 @@ defmodule Quillex.RadixCache.VcsStore do
   def handle_cast(:refresh, %{view: %{active?: false}} = state), do: {:noreply, state}
   def handle_cast(:refresh, state), do: {:noreply, run(state)}
 
+  def handle_cast(:look_again, %{view: %{active?: false}} = state), do: {:noreply, state}
+  # Whoever is waiting for the running comparison is still waiting for this one.
+  def handle_cast(:look_again, %{view: %{load: :loading}} = state), do: {:noreply, run(state)}
+  def handle_cast(:look_again, state), do: {:noreply, start_task(state)}
+
   @impl true
   def handle_info({:poll, ref}, %{poll: ref} = state) do
     state = schedule_poll(state)
@@ -248,7 +286,10 @@ defmodule Quillex.RadixCache.VcsStore do
   def handle_info({ref, result}, %{task: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
 
-    {:noreply, %{state | task: nil} |> put_answer(result) |> publish() |> notify_waiters()}
+    before = state.view
+    state = put_answer(%{state | task: nil}, result)
+    state = if state.view == before, do: state, else: publish(state)
+    {:noreply, notify_waiters(state)}
   end
 
   def handle_info({ref, _late_result}, state) when is_reference(ref) do
@@ -271,7 +312,9 @@ defmodule Quillex.RadixCache.VcsStore do
   defp run_or_publish(%{view: %{active?: true}} = state), do: run(state)
   defp run_or_publish(state), do: publish(state)
 
-  defp run(state) do
+  defp run(state), do: state |> start_task() |> put_view(%{load: :loading}) |> publish()
+
+  defp start_task(state) do
     state = cancel_task(state)
 
     request = %{
@@ -286,7 +329,7 @@ defmodule Quillex.RadixCache.VcsStore do
     task =
       Task.Supervisor.async_nolink(Quillex.VCS.TaskSupervisor, fn -> compare(request) end)
 
-    %{state | task: task, request: request} |> put_view(%{load: :loading}) |> publish()
+    %{state | task: task, request: request}
   end
 
   # Everything below here to `put_answer` runs in the task.

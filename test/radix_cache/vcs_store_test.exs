@@ -311,4 +311,62 @@ defmodule Quillex.RadixCache.VcsStoreTest do
       20 -> :ok
     end
   end
+
+  test "looking again publishes only another answer", %{scratch: scratch} do
+    entered(scratch)
+    calls = Exec.call_count()
+    assert_receive {{Scenic.PubSub, :data}, {:radix_vcs, %{load: :idle}, _}}
+    flush()
+
+    VcsStore.look_again()
+    :ok = VcsStore.await_idle()
+    assert Exec.call_count() > calls
+    refute_receive {{Scenic.PubSub, :data}, {:radix_vcs, _, _}}, 50
+
+    ScratchRepo.write(scratch, "b.txt", "b\nedited\n")
+    VcsStore.look_again()
+    assert_receive {{Scenic.PubSub, :data}, {:radix_vcs, view, _}}, 2_000
+    assert view.load == :idle
+    assert paths(view) == ["a.txt", "b.txt"]
+    assert MapSet.to_list(view.touched) == ["b.txt"]
+  end
+
+  test "looking again does nothing while the mode is off" do
+    calls = Exec.call_count()
+    VcsStore.look_again()
+    VcsStore.sync()
+    assert Exec.call_count() == calls
+    assert VcsStore.get_state().load == :idle
+  end
+
+  # As at startup: a second instance would need the name and the source.
+  test "saved settings are in force from the start, without git" do
+    dir = Path.join(System.tmp_dir!(), "qlx_vcs_settings_#{System.unique_integer([:positive])}")
+    before = System.get_env("XDG_CONFIG_HOME")
+    System.put_env("XDG_CONFIG_HOME", dir)
+
+    restart = fn ->
+      :ok = Supervisor.terminate_child(Quillex.RadixCache.Supervisor, VcsStore)
+      {:ok, _} = Supervisor.restart_child(Quillex.RadixCache.Supervisor, VcsStore)
+      published()
+    end
+
+    on_exit(fn ->
+      if before,
+        do: System.put_env("XDG_CONFIG_HOME", before),
+        else: System.delete_env("XDG_CONFIG_HOME")
+
+      File.rm_rf!(dir)
+      restart.()
+    end)
+
+    {:ok, _} = Quillex.SettingsFile.save(%{vcs_algorithm: :minimal, vcs_changes_view: :tree})
+    calls = Exec.call_count()
+    view = restart.()
+    assert view.options.algorithm == :minimal
+    assert view.options.whitespace == :all
+    assert view.view.layout == :tree
+    refute view.active?
+    assert Exec.call_count() == calls
+  end
 end

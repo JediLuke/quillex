@@ -86,4 +86,40 @@ defmodule Quillex.SettingsFileTest do
              word_wrap: true
            }
   end
+
+  test "how to compare is saved; what is compared is not" do
+    alias Quillex.RadixCache.VcsStore
+
+    snapshot =
+      VcsStore.initial()
+      |> put_in([:options, :algorithm], :histogram)
+      |> put_in([:options, :whitespace], :amount)
+      |> put_in([:options, :include_untracked], false)
+      |> put_in([:view, :layout], :tree)
+      |> put_in([:comparison, :base], "main")
+
+    {:ok, path} = SettingsFile.save(VcsStore.saved_settings(snapshot))
+
+    assert SettingsFile.load() == %{
+             vcs_algorithm: :histogram,
+             vcs_whitespace: :amount,
+             vcs_ignore_blank_lines: false,
+             vcs_intraline: true,
+             vcs_include_untracked: false,
+             vcs_changes_view: :tree
+           }
+
+    refute File.read!(path) =~ "main"
+  end
+
+  test "a method or whitespace choice there is no such thing as is dropped" do
+    File.mkdir_p!(Path.dirname(SettingsFile.path()))
+
+    File.write!(
+      SettingsFile.path(),
+      ~s({"vcs_algorithm": "magic", "vcs_whitespace": 3, "vcs_intraline": "yes", "tab_width": 3})
+    )
+
+    assert SettingsFile.load() == %{tab_width: 3}
+  end
 end

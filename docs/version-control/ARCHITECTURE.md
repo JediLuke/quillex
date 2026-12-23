@@ -352,7 +352,7 @@ the wrong lines (section 7.1).
     note: nil | {:no_common_ancestor | :shallow | :base_gone | :far_behind, map}
   },
   options: %{algorithm:, whitespace:, ignore_blank_lines:, intraline:, renames:, include_untracked:},
-  view: %{layout: :list | :tree, filter: "", sort: :path, expanded: MapSet.t()},
+  view: %{layout: :list | :tree, filter: "", sort: :path, collapsed: MapSet.t()},
   changes: [%VCS.Change{}],               # the full list; filtering is the pane model's job
   totals: %{files:, added:, removed:},
   load: :idle | :loading | {:error, %VCS.Error{}},

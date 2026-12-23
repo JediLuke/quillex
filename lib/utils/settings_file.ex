@@ -27,7 +27,8 @@ defmodule Quillex.SettingsFile do
   ## What is saved
 
   The editor and appearance settings from `ViewStore` — the things the View
-  menu changes. Layout that is really "where I was" rather than "how I like
+  menu changes, and how the Version Control menu compares, from `VcsStore`.
+  Layout that is really "where I was" rather than "how I like
   it" (which files were open, sidebar visibility, dialog flags) is not saved:
   session restore is a different feature, deliberately not part of 1.0.
   """
@@ -53,8 +54,21 @@ defmodule Quillex.SettingsFile do
     :primary_modifier,
     :theme,
     :chrome_zoom,
-    :file_nav_width
+    :file_nav_width,
+    :vcs_algorithm,
+    :vcs_whitespace,
+    :vcs_ignore_blank_lines,
+    :vcs_intraline,
+    :vcs_changes_view,
+    :vcs_include_untracked
   ]
+
+  # The version control settings that are one of a few names.
+  @choices %{
+    vcs_algorithm: Quillex.Diff.Options.algorithms(),
+    vcs_whitespace: Quillex.Diff.Options.whitespace_choices(),
+    vcs_changes_view: [:list, :tree]
+  }
 
   @doc "The settings file's path, whether or not it exists."
   def path do
@@ -119,6 +133,7 @@ defmodule Quillex.SettingsFile do
     |> encode_atom(:theme)
     |> encode_atom(:search_results_view)
     |> encode_atom(:primary_modifier)
+    |> then(&Enum.reduce(Map.keys(@choices), &1, fn key, all -> encode_atom(all, key) end))
   end
 
   defp encode_atom(settings, key) do
@@ -137,6 +152,7 @@ defmodule Quillex.SettingsFile do
         {:ok, :theme} -> theme_pair(value)
         {:ok, :search_results_view} -> results_view_pair(value)
         {:ok, :primary_modifier} -> modifier_pair(value)
+        {:ok, key} when is_map_key(@choices, key) -> choice_pair(key, value)
         {:ok, atom} -> if valid?(atom, value), do: [{atom, value}], else: []
         :error -> []
       end
@@ -177,6 +193,10 @@ defmodule Quillex.SettingsFile do
   defp results_view_pair("tree"), do: [search_results_view: :tree]
   defp results_view_pair("list"), do: [search_results_view: :list]
   defp results_view_pair(_), do: []
+
+  defp choice_pair(key, name) do
+    for choice <- Map.fetch!(@choices, key), Atom.to_string(choice) == name, do: {key, choice}
+  end
 
   defp modifier_pair("ctrl"), do: [primary_modifier: :ctrl]
   defp modifier_pair("meta"), do: [primary_modifier: :meta]
