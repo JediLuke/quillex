@@ -15,6 +15,8 @@ defmodule Quillex.RadixCache.Supervisor do
 
   use Supervisor
 
+  alias Quillex.RadixCache.PaneStore
+
   def start_link(opts) do
     Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
   end
@@ -30,7 +32,7 @@ defmodule Quillex.RadixCache.Supervisor do
     # which live under the Buffers supervision tree.
     children = [
       {Quillex.RadixCache.ViewStore, []},
-      {Quillex.RadixCache.PaneStore, []},
+      {PaneStore, pane: :main, follow: :active_buffer, name: PaneStore},
       # Project searches run off-process so typing never waits on ripgrep.
       {Task.Supervisor, name: Quillex.Search.TaskSupervisor},
       {Quillex.RadixCache.ProjectSearchStore, []},
@@ -38,7 +40,9 @@ defmodule Quillex.RadixCache.Supervisor do
       {Quillex.RadixCache.HighlightStore, []},
       # Every git command, and the store tasks that wait for them. Nothing is
       # started under it until Version Control is entered.
-      {Task.Supervisor, name: Quillex.VCS.TaskSupervisor}
+      {Task.Supervisor, name: Quillex.VCS.TaskSupervisor},
+      # The left side of a comparison.
+      {PaneStore, pane: :base, follow: :explicit, name: PaneStore.Base}
     ]
 
     Supervisor.init(children, strategy: :one_for_one)

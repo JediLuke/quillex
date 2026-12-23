@@ -55,4 +55,16 @@ defmodule Quillex.BufferSupervisor do
 
     {:ok, buf_ref}
   end
+
+  @doc """
+  Stop a buffer that was started here with `do_start_buffer/1` and never given
+  to `BufferManager`, which closes the ones it lists itself.
+  """
+  @spec stop_buffer(String.t()) :: :ok
+  def stop_buffer(uuid) when is_binary(uuid) do
+    [{pid, _meta}] =
+      Registry.lookup(Quillex.BufferRegistry, {uuid, Quillex.Buffer.Process})
+
+    :ok = DynamicSupervisor.terminate_child(__MODULE__, pid)
+  end
 end

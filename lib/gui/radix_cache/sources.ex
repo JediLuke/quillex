@@ -3,8 +3,8 @@ defmodule Quillex.RadixCache.Sources do
   The single place RadixCache Scenic.PubSub source ids are minted.
 
   Scenic.PubSub sources must be atoms. Per-buffer sources are derived from the
-  buffer uuid — bounded by the number of open buffers, so dynamic atom
-  creation is safe here.
+  buffer uuid — one for each buffer opened, and one for each base document a
+  comparison shows — so dynamic atom creation is safe here.
   """
 
   @doc "Buffer-list store source: `%{buffers: [Ref], active_buf: Ref | nil}`"
@@ -18,6 +18,15 @@ defmodule Quillex.RadixCache.Sources do
 
   @doc "Token spans for the pane's document (`Quillex.RadixCache.HighlightStore`)."
   def highlights, do: :radix_highlights
+
+  @doc "Version control: the comparison and its changed files (`Quillex.RadixCache.VcsStore`)."
+  def vcs, do: :radix_vcs
+
+  @doc "The file on show as a diff (`Quillex.RadixCache.DiffStore`)."
+  def diff, do: :radix_diff
+
+  @doc "How a pane's lines are decorated while a diff is on show; nil when none is."
+  def decorations(pane_id) when is_atom(pane_id), do: :"radix_decor_#{pane_id}"
 
   @doc "Per-buffer store source: the full BufState snapshot for one buffer"
   def buffer(uuid) when is_binary(uuid), do: :"radix_buf_#{uuid}"

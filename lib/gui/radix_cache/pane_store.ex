@@ -21,31 +21,78 @@ defmodule Quillex.RadixCache.PaneStore do
   simply no retained value yet, which the TextField's hydrate path already
   treats as "render from init params".
 
-  Multiple panes later (splits) = more PaneStore instances with their own
-  pane ids; the widget contract doesn't change.
+  ## Instances
+
+  Each pane is one PaneStore, with its own source and its own way of choosing a
+  buffer:
+
+    * `pane: :main, follow: :active_buffer` — the editor, as described above,
+      registered under this module's name.
+    * `pane: :base, follow: :explicit` — shows whatever `show/2` says and
+      ignores the buffer list. Registered as `PaneStore.Base`; it holds the
+      left side of a comparison, whose buffer is in no list.
+
+  The widget contract is the same for both.
   """
   use GenServer
   require Logger
 
   alias Quillex.RadixCache.Sources
 
-  @pane :main
+  @type follow :: :active_buffer | :explicit
 
-  def start_link(_opts) do
-    GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
+  def child_spec(opts) do
+    %{id: Keyword.fetch!(opts, :name), start: {__MODULE__, :start_link, [opts]}}
+  end
+
+  @doc "Start one pane's store: `:pane`, `:follow` and `:name` are all required."
+  @spec start_link(pane: atom(), follow: follow(), name: atom()) :: GenServer.on_start()
+  def start_link(opts) do
+    pane = Keyword.fetch!(opts, :pane)
+    follow = Keyword.fetch!(opts, :follow)
+    GenServer.start_link(__MODULE__, {pane, follow}, name: Keyword.fetch!(opts, :name))
   end
 
   @doc "The pane's Scenic.PubSub source — what a TextField subscribes to."
-  def source, do: Sources.pane(@pane)
+  def source(pane \\ :main), do: Sources.pane(pane)
+
+  @doc """
+  Show a buffer in a `follow: :explicit` pane, or nothing. When this returns
+  the buffer's document has been published on the pane's source. `nil` stops
+  following and leaves the last document there, since a source never publishes
+  nil; whoever draws the pane stops drawing it.
+  """
+  @spec show(GenServer.server(), String.t() | nil) :: :ok
+  def show(server, uuid) when is_binary(uuid) or is_nil(uuid),
+    do: GenServer.call(server, {:show, uuid})
 
   # ── GenServer ──
 
-  def init(:ok) do
-    Scenic.PubSub.register(Sources.pane(@pane))
+  def init({pane, follow}) when follow in [:active_buffer, :explicit] do
+    Scenic.PubSub.register(Sources.pane(pane))
     # Subscribe before the buffer tree boots; the first :radix_buffers
     # publish tells us which buffer to follow.
-    Scenic.PubSub.subscribe(Sources.buffers())
-    {:ok, %{buffer_uuid: nil, last_action_at: nil, views: %{}}}
+    if follow == :active_buffer, do: Scenic.PubSub.subscribe(Sources.buffers())
+    {:ok, %{pane: pane, follow: follow, buffer_uuid: nil, last_action_at: nil, views: %{}}}
+  end
+
+  def handle_call({:show, uuid}, _from, %{follow: :explicit, buffer_uuid: uuid} = state),
+    do: {:reply, :ok, state}
+
+  def handle_call({:show, uuid}, _from, %{follow: :explicit} = state) do
+    unsubscribe_buffer(state.buffer_uuid)
+    # A buffer shown this way is not coming back, so its viewport is forgotten.
+    state = %{state | buffer_uuid: uuid, views: Map.delete(state.views, state.buffer_uuid)}
+
+    if uuid do
+      # Subscribed first: that waits for everything the buffer has published,
+      # so there is a snapshot to read.
+      Scenic.PubSub.subscribe(Sources.buffer(uuid))
+      buf = Scenic.PubSub.get!(Sources.buffer(uuid))
+      Scenic.PubSub.publish(Sources.pane(state.pane), pane_snapshot(buf, state, uuid))
+    end
+
+    {:reply, :ok, state}
   end
 
   # Action dispatch from the TextField — forward to the active buffer's store.
@@ -93,8 +140,11 @@ defmodule Quillex.RadixCache.PaneStore do
         # so nothing published in between can be missed (republishing the
         # same snapshot twice is an idempotent render).
         case Scenic.PubSub.get(Sources.buffer(new_uuid)) do
-          nil -> :ok
-          buf -> Scenic.PubSub.publish(Sources.pane(@pane), pane_snapshot(buf, state, new_uuid))
+          nil ->
+            :ok
+
+          buf ->
+            Scenic.PubSub.publish(Sources.pane(state.pane), pane_snapshot(buf, state, new_uuid))
         end
 
         Scenic.PubSub.subscribe(Sources.buffer(new_uuid))
@@ -106,7 +156,7 @@ defmodule Quillex.RadixCache.PaneStore do
   # from a source we already switched away from are dropped.
   def handle_info({{Scenic.PubSub, :data}, {source, buf, _ts}}, %{buffer_uuid: uuid} = state) do
     if uuid && source == Sources.buffer(uuid) do
-      Scenic.PubSub.publish(Sources.pane(@pane), pane_snapshot(buf, state, uuid))
+      Scenic.PubSub.publish(Sources.pane(state.pane), pane_snapshot(buf, state, uuid))
     end
 
     # Dispatch-latency telemetry: how long from the last action forward to
