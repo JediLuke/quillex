@@ -100,6 +100,9 @@ defmodule Quillex.TestHelpers.AppReset do
   the project search pane widens it to at least 360, the pane's minimum. A
   file that measures rows against the sidebar (27's sideways wheel needs a
   row wider than it) then ran against whatever width the last file left.
+
+  And the theme: 45, 60, 317 and 319 choose others, and a file that names a
+  colour (31's divider, 33's rows) means the default theme's.
   """
   def reset_display! do
     Quillex.RadixCache.ViewStore.set_chrome_zoom(100)
@@ -117,6 +120,7 @@ defmodule Quillex.TestHelpers.AppReset do
     Quillex.RadixCache.ViewStore.set_current_line_highlight(false)
     Quillex.RadixCache.ViewStore.set_current_column_highlight(false)
     Quillex.RadixCache.ViewStore.set_file_nav_width(250)
+    Quillex.RadixCache.ViewStore.set_theme(:alchemical_dark)
 
     :ok
   end

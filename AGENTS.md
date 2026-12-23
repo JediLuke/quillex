@@ -95,21 +95,19 @@ When building complex UIs with overlapping elements (dropdowns, modals, search b
 
 **Problem**: Adding/deleting/recreating primitives can corrupt z-order. When a component is deleted and recreated, it ends up at the END of the graph (on top), even if it should be behind other elements.
 
-**Solution**: When any component needs recreation that affects layout, delete ALL components and recreate them in the correct z-order (bottom to top).
+**Solution**: When any component needs recreation that affects layout, delete ALL components and recreate them in the correct z-order (bottom to top). The buffer pane is the exception: it is at the bottom and stays there, as the same process, and is told its new frame and settings.
 
 ```elixir
 # In renderizer:
 def render(graph, scene, old_state, state) do
-  needs_reorder = needs_buffer_pane_recreation?(old_state, state)
+  needs_reorder = needs_reorder?(old_state, state)
 
   if needs_reorder do
     # Delete all and recreate in correct z-order (bottom to top)
     graph
-    |> Scenic.Graph.delete(:buffer_pane)   # bottom layer
     |> Scenic.Graph.delete(:search_bar)    # middle layer
     |> Scenic.Graph.delete(:tab_bar)       # top layer
     |> Scenic.Graph.delete(:icon_menu)     # top layer
-    |> create_buffer_pane(state, frame)    # added first = bottom
     |> create_search_bar(state, frame)     # added second = middle
     |> create_tab_bar(state, frame)        # added last = top
     |> create_icon_menu(state, frame)      # added last = top

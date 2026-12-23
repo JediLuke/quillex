@@ -77,10 +77,8 @@ show, stopped when the file changes or the mode ends.
 
 **What happens to open files, sidebar state and scroll on entering and
 leaving?** Nothing is closed or reset. `side_mode` is saved on entry and
-restored on exit. The main pane is resized, not recreated, where the widget
-allows (`{:update_frame, …}`); when the pane's geometry change forces
-recreation the existing restore path (`_restore_cursor`,
-`_restore_first_visible_line`) is used, as it is for a sidebar resize today.
+restored on exit. The main pane is resized, never recreated, and keeps by itself
+the row that was at its top (`TextField.Reducer.rest_on_anchor/1`).
 
 **How does it refresh?** No timer runs outside the mode. Inside it, `VcsStore`
 refreshes the change list on: entering; a `dirty? → false` transition of any

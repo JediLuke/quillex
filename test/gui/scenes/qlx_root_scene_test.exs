@@ -655,15 +655,15 @@ defmodule Quillex.RootSceneTest do
   end
 
   # ---------------------------------------------------------------------------
-  # needs_buffer_pane_recreation? — status bar layout change
+  # needs_reorder? — status bar layout change
   # ---------------------------------------------------------------------------
   #
   # When status_message transitions from nil → non-nil (or vice versa), the
   # buffer frame height changes by @status_bar_height (24px).
-  # needs_buffer_pane_recreation? must detect this so the buffer pane is
+  # needs_reorder? must detect this so the buffer pane is
   # resized rather than left at the wrong size.
 
-  describe "Renderizer.needs_buffer_pane_recreation? via render/4 — status_bar_changed" do
+  describe "Renderizer.needs_reorder? via render/4 — status_bar_changed" do
     test "render/4 returns graph unchanged when state.frame is nil (guard)" do
       # Both old and new states have frame: nil — guard fires, graph returned as-is
       old_state = %Quillex.RootScene.State{frame: nil, status_message: nil}
@@ -673,7 +673,7 @@ defmodule Quillex.RootSceneTest do
       assert result == graph
     end
 
-    test "needs_buffer_pane_recreation? detects status bar appearance via public render/4" do
+    test "needs_reorder? detects status bar appearance via public render/4" do
       # We verify the check indirectly: render/4 with frame: nil always returns graph unchanged.
       # The important thing is the function compiles and the path exists.
       # Full layout behaviour is validated in spex integration tests.

@@ -76,7 +76,14 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
         settle()
         assert top_line(working()) > 1
         offset = working().scroll.offset_y
-        {:ok, Map.merge(context, %{before: editor(), offset: offset, ref: ref})}
+
+        {:ok,
+         Map.merge(context, %{
+           before: editor(),
+           offset: offset,
+           ref: ref,
+           process: child_pid(:buffer_pane)
+         })}
       end
 
       when_ "the mode is entered and the file is compared", context do
@@ -113,8 +120,10 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
 
         now = editor()
         for {key, was} <- context.before, do: assert({key, now[key]} == {key, was})
-        # Wrapped text comes back at the start of its line: here, part of a row.
+        # On the same row, though every row was laid out anew: twice wrapped at
+        # another width, and once not at all.
         assert_in_delta working().scroll.offset_y, context.offset, working().font.size
+        assert child_pid(:buffer_pane) == context.process
         {:ok, context}
       end
 

@@ -70,7 +70,7 @@ defmodule Quillex.SaveDefaultsUnwritableSpex do
 
       then_ "the refusal is drawn, and nothing was written", context do
         assert wait_until(fn -> Query.text_visible?("permission denied") end),
-               "no message said the settings could not be saved (the root scene crashed?)"
+               "no message said the settings could not be saved: #{Query.rendered_text()}"
 
         refute Query.text_visible?("Save these settings as the default?"),
                "the prompt is still up"

@@ -28,8 +28,13 @@ defmodule Quillex.VcsSplitSpex do
         assert wait_until(fn -> root_state().active_buf.uuid == ref.uuid end)
         ViewStore.toggle_word_wrap()
         assert wait_until(fn -> working().wrap_mode == :word end)
-        {:ok, _} = Quillex.Buffer.dispatch(ref, {:set_cursor, {70, 3}})
-        assert wait_until(fn -> working().cursor == {70, 3} end)
+        # Up from the last row: the headers take some of the height, and a caret
+        # on that row would have to take the view with it.
+        for at <- [{70, 3}, {60, 3}] do
+          {:ok, _} = Quillex.Buffer.dispatch(ref, {:set_cursor, at})
+          assert wait_until(fn -> working().cursor == at end)
+        end
+
         settle()
         assert top_line(working()) > 1
         {:ok, Map.put(context, :before, place(working()))}

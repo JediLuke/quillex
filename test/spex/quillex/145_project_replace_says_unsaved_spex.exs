@@ -115,9 +115,12 @@ defmodule Quillex.ProjectReplaceSaysUnsavedSpex do
         assert File.read!(open_file()) == "an #{token()} here\n",
                "the open file's disk copy must be untouched"
 
-        ref = buffer_for(open_file())
-        assert {:ok, %{lines: ["an Z here" | _]}} = Quillex.Buffer.fetch(ref)
-        assert ref.dirty?
+        # Another process than the one that wrote the file changes the tab.
+        assert wait_until(fn ->
+                 {:ok, %{lines: lines}} = Quillex.Buffer.fetch(buffer_for(open_file()))
+                 hd(lines) == "an Z here" and buffer_for(open_file()).dirty?
+               end),
+               "the open file was not changed in its tab"
 
         assert wait_until(fn -> Query.text_visible?("Replaced 2 matches in 2 files") end),
                "no count: #{Query.rendered_text()}"

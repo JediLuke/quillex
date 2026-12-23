@@ -238,9 +238,10 @@ pane gets whatever remains.
 The doctrine (`:87-111`, expanded in `AGENTS.md`): Scenic renders in
 add-order, and a deleted-then-recreated primitive lands at the *end* of the
 graph — i.e., on top. So when layout *structure* changes, the Renderizer
-deletes **all six children** and rebuilds bottom-to-top; when it doesn't,
+deletes the children above the buffer pane and rebuilds them bottom-to-top (the
+pane itself is at the bottom, and stays); when it doesn't,
 the incremental `maybe_update_*` branch touches nothing structural and
-z-order is preserved by inaction. `needs_buffer_pane_recreation?/2` (`:396`)
+z-order is preserved by inaction. `needs_reorder?/2`
 is the gatekeeper predicate — settings, layout visibility, status-bar
 appearance. Deliberately **not** buffer switch (that's PaneStore's job, §3).
 

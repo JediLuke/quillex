@@ -98,25 +98,21 @@ defmodule Quillex.RootScene.Renderizer do
       end
 
     # Check if we need full z-order rebuild
-    needs_reorder = needs_buffer_pane_recreation?(old_state, state)
+    needs_reorder = needs_reorder?(old_state, state)
 
     if needs_reorder do
-      # Rebuild overlay children for z-order. Preserve the buffer pane when
-      # only transient chrome (currently the status strip) changed.
+      # Rebuild overlay children for z-order. The buffer pane is not one: it is
+      # at the bottom from the first render, and is only ever given another
+      # frame.
       #
       # Recreating it opens a window where the outgoing TextField is still
       # alive and focused while the incoming one has not yet registered for
       # input: keystrokes there are lost, or applied to the document by the
       # dying instance (that is how search-bar keystrokes edited the file).
+      # The first wheel event after it was lost too. And a sidebar that opened
+      # and closed in one breath killed the replacement while it was starting
+      # up, with whatever of a comparison lay above it.
       #
-      # A genuine geometry transition still recreates it until cursor-state
-      # preservation across those transitions is fully unified with PaneStore.
-      #
-      # The pane follows the stable PaneStore source, including cursor and
-      # active-buffer changes, so it survives transient chrome rebuilds.
-      # Keeping that process alive is important for pointer input too:
-      # deleting it during the short-lived "opened file" status transition
-      # made the first wheel event disappear until a later click.
       # The side pane is NOT in this list. It is a stable child like the buffer
       # pane: deleting it kills the SideNav process, and with it the expanded
       # folders, the selection and the scroll offset. Because every file
@@ -136,14 +132,13 @@ defmodule Quillex.RootScene.Renderizer do
       # place, and the tab bar cannot be overlapped by anything except the
       # icon-menu dropdown, which IS recreated here and so still lands above
       # it.
-      # The find bar floats over the buffer pane, so it is re-created (to land
-      # above it again) only when the pane is, or when the chrome is rescaled.
-      # A status message appearing or clearing does neither. Re-creating the
-      # bar then wiped the replacement being typed, and handed the next key
+      # The find bar floats over the buffer pane, and is re-created only when
+      # the chrome is rescaled, or when a sidebar opens: that is added above
+      # it. A status message appearing or clearing does neither. Re-creating
+      # the bar then wiped the replacement being typed, and handed the next key
       # to the query field, whose text a fresh bar holds selected.
       recreate_search_bar? =
-        buffer_pane_geometry_changed?(old_state, state) or
-          old_state.chrome_zoom != state.chrome_zoom
+        side_pane_toggled?(old_state, state) or old_state.chrome_zoom != state.chrome_zoom
 
       # The icons and the cursor label are re-added at the END of the graph,
       # which is ABOVE a modal the root scene added earlier (the file picker,
@@ -151,7 +146,12 @@ defmodule Quillex.RootScene.Renderizer do
       # message clearing under the Open picker drew the File icon above its
       # backdrop, and a click there opened the File menu over the picker
       # (QA B-122).
+      #
+      # Raised, not re-created: two layout changes in one breath killed the
+      # replacement while it was starting up. Only a zoom needs new ones, for
+      # another size of type.
       raise_top_bar? = not modal_open?(state)
+      zoomed? = old_state != nil and old_state.chrome_zoom != state.chrome_zoom
 
       graph = Scenic.Graph.delete(graph, :status_bar)
 
@@ -160,11 +160,15 @@ defmodule Quillex.RootScene.Renderizer do
       # (QA B-127). It stays put with the icons while a modal is up.
       graph =
         if raise_top_bar?,
+          do: Scenic.Graph.delete(graph, :file_nav_resize_handle_group),
+          else: graph
+
+      graph =
+        if raise_top_bar? and zoomed?,
           do:
             graph
             |> Scenic.Graph.delete(:cursor_pos_label)
-            |> Scenic.Graph.delete(:icon_menu)
-            |> Scenic.Graph.delete(:file_nav_resize_handle_group),
+            |> Scenic.Graph.delete(:icon_menu),
           else: graph
 
       # The bar about to be re-created says where its carets are, so a zoom
@@ -178,15 +182,14 @@ defmodule Quillex.RootScene.Renderizer do
       graph =
         if recreate_search_bar?, do: Scenic.Graph.delete(graph, :search_bar), else: graph
 
+      apply_buffer_pane_settings(scene, old_state, state, actual_buffer_frame)
+
       graph =
-        if buffer_pane_geometry_changed?(old_state, state) do
+        if old_state == nil do
           graph
-          |> Scenic.Graph.delete(:buffer_pane)
-          |> Scenic.Graph.delete(@comparison_layer)
           |> do_create_buffer_pane(state, actual_buffer_frame)
           |> group(fn graph -> graph end, id: @comparison_layer)
         else
-          apply_buffer_pane_settings(scene, old_state, state, actual_buffer_frame)
           move_component(graph, :buffer_pane, actual_buffer_frame)
         end
         |> render_comparison(scene, old_state, state, layout)
@@ -210,7 +213,11 @@ defmodule Quillex.RootScene.Renderizer do
       |> update_base_picker(scene, old_state, state)
       |> then(fn graph ->
         if raise_top_bar?,
-          do: maybe_create_file_nav_resize_handle(graph, state, file_nav_frame),
+          do:
+            graph
+            |> maybe_create_file_nav_resize_handle(state, file_nav_frame)
+            |> raise_component(:cursor_pos_label)
+            |> raise_component(:icon_menu),
           else: graph
       end)
       |> render_top_bar(scene, old_state, state, top_bar_frame)
@@ -223,13 +230,11 @@ defmodule Quillex.RootScene.Renderizer do
       # A bar opened here (Ctrl+F, Ctrl+H) is added at the END of the graph,
       # which paints it over the icon menu's dropdowns: the top rows of the
       # File, Edit and View menus were hidden under it (QA B-124). The icons
-      # are re-added after it, as the z-order path does; never above a modal
+      # are raised above it, as the z-order path does; never above a modal
       # (QA B-122).
-      graph =
-        if search_bar_frame != nil and Scenic.Graph.get(graph, :search_bar) == [] and
-             not modal_open?(state),
-           do: Scenic.Graph.delete(graph, :icon_menu),
-           else: graph
+      raise_icons? =
+        search_bar_frame != nil and Scenic.Graph.get(graph, :search_bar) == [] and
+          not modal_open?(state)
 
       graph
       |> move_component(:buffer_pane, actual_buffer_frame)
@@ -240,6 +245,7 @@ defmodule Quillex.RootScene.Renderizer do
       |> maybe_update_search_bar(scene, state, search_bar_frame)
       |> update_base_picker(scene, old_state, state)
       |> maybe_update_file_nav_resize_handle(state, file_nav_frame)
+      |> then(&if(raise_icons?, do: raise_component(&1, :icon_menu), else: &1))
       |> render_top_bar(scene, old_state, state, top_bar_frame)
     end
   end
@@ -1387,6 +1393,16 @@ defmodule Quillex.RootScene.Renderizer do
     end)
   end
 
+  # To the end of the graph, above everything there is. A component goes by the
+  # name in its primitive, so what is put back is the same process.
+  defp raise_component(graph, id) do
+    case Scenic.Graph.get(graph, id) do
+      [primitive] -> graph |> Scenic.Graph.delete(id) |> Scenic.Graph.add(primitive)
+      # The first render is about to add it.
+      [] -> graph
+    end
+  end
+
   # Check if tab bar needs recreation
   # Initial render
   defp needs_tab_bar_recreation?(nil, _new_state), do: true
@@ -1968,26 +1984,15 @@ defmodule Quillex.RootScene.Renderizer do
   defp max_dropdown_width(%{frame: nil}), do: nil
   defp max_dropdown_width(state), do: max(state.frame.size.width - 16, 200)
 
-  # Check if buffer_pane needs to be recreated based on state changes
-  # Initial render
-  defp needs_buffer_pane_recreation?(nil, _new_state), do: true
+  # Whether something above the buffer pane has to be put on top again. The pane
+  # itself is never replaced: a switch of the active buffer publishes another
+  # document on its source, and settings and frame are applied in place.
+  defp needs_reorder?(nil, _new_state), do: true
 
-  defp needs_buffer_pane_recreation?(old_state, new_state) do
-    # NOTE: switching the active buffer does NOT recreate the buffer pane —
-    # the TextField is a view over the stable pane source and PaneStore just
-    # publishes a different document (same for buffer-process restarts: the
-    # pane dispatch target is the PaneStore, never a raw buffer pid).
-
-    # Editor settings are applied IN PLACE (see apply_buffer_pane_settings/3):
-    # recreating the pane opens a window where the old TextField has died and
-    # the new one has not yet requested input, and anything typed or clicked
-    # in that window is lost. Settings alone therefore no longer force a
-    # rebuild.
-    # Recreate if search bar, replace mode, or file nav visibility changed (affects buffer frame size)
-    # Recreate if status bar appears or disappears (carves @status_bar_height from content area)
+  defp needs_reorder?(old_state, new_state) do
     status_bar_changed = old_state.status_message == nil != (new_state.status_message == nil)
 
-    buffer_pane_geometry_changed?(old_state, new_state) or status_bar_changed or
+    side_pane_toggled?(old_state, new_state) or status_bar_changed or
       old_state.chrome_zoom != new_state.chrome_zoom
   end
 
@@ -2005,30 +2010,16 @@ defmodule Quillex.RootScene.Renderizer do
   defp search_bar_open?(nil), do: false
   defp search_bar_open?(%{show_search_bar: open?}), do: open?
 
-  defp buffer_pane_geometry_changed?(nil, _new_state), do: true
+  defp side_pane_toggled?(nil, _new_state), do: true
 
-  defp buffer_pane_geometry_changed?(old_state, new_state) do
-    # Search/replace is an overlay and does not participate in pane geometry.
-    layout_changed = side_pane_open?(old_state) != side_pane_open?(new_state)
-
-    # Viewport reshapes are intentionally NOT a recreation trigger. They arrive
-    # in bursts while the user drags the window and every surviving child has
-    # an in-place frame update path.
-    layout_changed
-  end
+  defp side_pane_toggled?(old_state, new_state),
+    do: side_pane_open?(old_state) != side_pane_open?(new_state)
 
   # Helper to create the buffer_pane TextField
   defp do_create_buffer_pane(graph, state, frame) do
     # Fetch buffer to get content for the initial render (the TextField
     # hydrates from the pane's retained snapshot when one exists)
     {:ok, buf} = Quillex.Buffer.Process.fetch_buf(state.active_buf)
-
-    # Check if we have a cursor position to restore (from resize or saved in buffer)
-    # Priority: 1) _restore_cursor from state (explicit restore), 2) buffer's saved cursor
-    initial_cursor = Map.get(state, :_restore_cursor) || get_buffer_cursor(buf)
-
-    # Check if we have a first visible line to restore (for scroll preservation during word wrap toggle)
-    first_visible_line = Map.get(state, :_restore_first_visible_line)
 
     # Who holds the keyboard is recorded in the state, not inferred here. This
     # line used to read `not state.show_search_bar`, which meant that every
@@ -2041,6 +2032,7 @@ defmodule Quillex.RootScene.Renderizer do
       buffer_pane_settings(state, frame)
       |> Map.merge(%{
         initial_text: Enum.join(buf.data, "\n"),
+        initial_cursor: {buf.cursor.line, buf.cursor.col},
         mode: :multi_line,
         # STORE-BACKED: TextField is a pure view over the PANE — a stable
         # source/dispatch pair that never changes for the widget's life.
@@ -2065,10 +2057,6 @@ defmodule Quillex.RootScene.Renderizer do
         viewport_buffer_lines: 5,
         id: :buffer_pane
       })
-      # Add initial_cursor if we're restoring from a resize or buffer switch
-      |> maybe_add_cursor(initial_cursor)
-      # Add first_visible_line if we're restoring scroll position (e.g., after word wrap toggle)
-      |> maybe_add_first_visible_line(first_visible_line)
 
     graph
     |> ScenicWidgets.TextField.add_to_graph(
@@ -2077,20 +2065,4 @@ defmodule Quillex.RootScene.Renderizer do
       translate: frame.pin.point
     )
   end
-
-  # Helper to add initial_cursor to text_field_data if present
-  defp maybe_add_cursor(data, nil), do: data
-  defp maybe_add_cursor(data, cursor), do: Map.put(data, :initial_cursor, cursor)
-
-  # Helper to add first_visible_line to text_field_data if present
-  defp maybe_add_first_visible_line(data, nil), do: data
-  defp maybe_add_first_visible_line(data, line), do: Map.put(data, :first_visible_line, line)
-
-  # Extract cursor position from buffer's cursor field
-  # Returns {line, col} tuple or nil if not available
-  defp get_buffer_cursor(%{cursor: %{line: line, col: col}}) when line >= 1 and col >= 1 do
-    {line, col}
-  end
-
-  defp get_buffer_cursor(_), do: nil
 end

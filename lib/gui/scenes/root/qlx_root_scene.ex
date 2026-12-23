@@ -969,8 +969,6 @@ defmodule Quillex.RootScene do
         do: %{new_state | keyboard_owner: :side_pane, changes_take_keyboard?: false},
         else: new_state
 
-    offsets = offsets_to_keep(scene, old_state, new_state)
-
     result =
       if editor_layout_changed?(old_state, new_state) do
         update_editor_settings(scene, new_state)
@@ -1001,7 +999,6 @@ defmodule Quillex.RootScene do
     drawn = drawn |> forget_file_nav() |> put_changes()
     drawn = if entering?, do: grant_keyboard(drawn, :side_pane), else: drawn
     drawn = put_picker(drawn)
-    if offsets, do: Scenic.Scene.put_child(drawn, :buffer_pane, {:scroll_to, offsets})
 
     case {:noreply, drawn} do
       {:noreply, new_scene} when old_state.file_nav_revision != new_state.file_nav_revision ->
@@ -1457,36 +1454,6 @@ defmodule Quillex.RootScene do
       {line, col}
     else
       _ -> nil
-    end
-  end
-
-  # Scroll position is now preserved by the pane itself (it survives layout
-  # changes instead of being recreated), so nothing needs to read it back
-  # out of the component. Kept only for the initial-creation path.
-  #
-  # It must NOT be called on the hot path: fetch_child blocks on whatever
-  # the component is currently rendering, and on a large document that is
-  # long enough to time out and crash the scene.
-  defp get_first_visible_line(scene) do
-    alias ScenicWidgets.TextField.State, as: TFState
-
-    try do
-      case Scenic.Scene.fetch_child(scene, :buffer_pane) do
-        {:ok, [%TFState{scroll: scroll, font: font} = pane]} ->
-          # Which SOURCE line is on the top row: wrapped and folded lines, and
-          # the blank rows of a comparison, make the two different numbers.
-          row = trunc(scroll.offset_y / font.size) + 1
-
-          {line, _col} =
-            ScenicWidgets.TextField.Renderer.display_to_source_cursor(pane, {row, 1})
-
-          line
-
-        _ ->
-          nil
-      end
-    catch
-      :exit, _ -> nil
     end
   end
 
@@ -4506,49 +4473,12 @@ defmodule Quillex.RootScene do
   # Updates editor settings (word wrap, line numbers) and re-renders.
   # This syncs the TextField to the buffer first, then rebuilds with new settings.
   defp update_editor_settings(scene, new_state) do
-    # With store_backed mode, just get cursor position from buffer (no sync needed)
-    cursor_pos = get_buffer_cursor(scene)
-
-    # Get first visible line for scroll preservation during word wrap toggle
-    first_visible_line =
-      case new_state.leaving_from do
-        nil -> get_first_visible_line(scene)
-        line -> line
-      end
-
     # Update the IconMenu checkmarks to reflect new state
     new_menus = Quillex.RootScene.Renderizer.build_menus(new_state)
     # put_child sends message to child but returns :ok, not scene
     Scenic.Scene.put_child(scene, :icon_menu, {:update_menus, new_menus})
 
-    # Add cursor position and first visible line for restoration after re-render
-    new_state = %{
-      new_state
-      | _restore_cursor: cursor_pos,
-        _restore_first_visible_line: first_visible_line
-    }
-
-    # Reuse existing graph to preserve component PIDs and avoid race conditions
-    old_state = scene.assigns.state
-
-    new_graph =
-      Quillex.RootScene.Renderizer.render(scene.assigns.graph, scene, old_state, new_state)
-
-    # Remove the temporary restore keys from state
-    final_state = %{
-      new_state
-      | _restore_cursor: nil,
-        _restore_first_visible_line: nil,
-        leaving_from: nil
-    }
-
-    new_scene =
-      scene
-      |> assign(state: final_state)
-      |> assign(graph: new_graph)
-      |> push_graph(new_graph)
-
-    {:noreply, new_scene}
+    {:noreply, render_snapshot(scene, new_state)}
   end
 
   # ===========================================================================
@@ -4981,17 +4911,10 @@ defmodule Quillex.RootScene do
     close_menu(scene)
     ViewStore.open_changes()
 
-    assign(scene,
-      state: %{scene.assigns.state | changes_take_keyboard?: true, leaving_from: nil}
-    )
+    assign(scene, state: %{scene.assigns.state | changes_take_keyboard?: true})
   end
 
-  # In between the text is wrapped at a width it will not keep, and scrolled to
-  # hold the caret in sight: the line to come back to is the one at the top now.
-  #
-  # The sidebar goes last. The editor's component is replaced with it, and
-  # must be put back where the old one was: that has to be measured when the
-  # comparison is off the screen, not on its way off it.
+  # The sidebar goes last: see close_changes_once_off/1.
   defp leave_version_control(scene) do
     scene = close_base_picker(scene)
     close_menu(scene)
@@ -5000,15 +4923,14 @@ defmodule Quillex.RootScene do
       scene.assigns.state
       | changes_take_keyboard?: false,
         landing: nil,
-        base_asked: nil,
-        # Only the sidebar's closing uses it up.
-        leaving_from:
-          if(scene.assigns.state.side_mode == :changes, do: get_first_visible_line(scene))
+        base_asked: nil
     }
 
     scene |> assign(state: state) |> grant_keyboard(:buffer) |> close_changes_once_off()
   end
 
+  # When the comparison is off the screen, so that the editor is laid out in the
+  # whole window once, not in half of it first.
   defp close_changes_once_off(%{assigns: %{state: state}} = scene) do
     if not state.vcs.active? and state.compare == :off and state.diff.state == :none and
          state.side_mode == :changes,
@@ -5326,18 +5248,6 @@ defmodule Quillex.RootScene do
 
     if menus != Renderizer.build_menus(old_state),
       do: Scenic.Scene.put_child(scene, :icon_menu, {:update_menus, menus})
-  end
-
-  # A sidebar that opens or closes replaces the editor's component, which
-  # starts at the top of a line. Version control promises to move nothing, so
-  # there the new one is put where the old one was, to the pixel. Wrapped text
-  # is laid out anew at another width, and has only its line to go by.
-  defp offsets_to_keep(scene, old_state, new_state) do
-    if :changes in [old_state.side_mode, new_state.side_mode] and not new_state.word_wrap and
-         side_pane_open?(old_state) != side_pane_open?(new_state) do
-      {:ok, [pane]} = Scenic.Scene.fetch_child(scene, :buffer_pane)
-      Map.take(pane.scroll, [:offset_x, :offset_y])
-    end
   end
 
   # The navigator is a process, and another pane in its slot ends it. What the

@@ -76,9 +76,6 @@ defmodule Quillex.RootScene.State do
             landing: nil,
             # The change that was chosen and could not be opened: %{path:, reason:}.
             unopened: nil,
-            # The line at the top of the document when the mode was left, until
-            # the sidebar has closed as well.
-            leaving_from: nil,
             # The "Compare against" dialog while it is open: what
             # Quillex.GUI.BasePickerModel.new/0 gives, and who had the keyboard
             # (`back_to`). `base_asked` is the lack of a base it has opened
@@ -201,11 +198,7 @@ defmodule Quillex.RootScene.State do
             # string or nil
             status_message: nil,
             # :info | :warning | :error
-            status_severity: :info,
-            # Render-only restoration hints. Keeping these as real struct fields
-            # preserves RootScene.State's type through resize/settings updates.
-            _restore_cursor: nil,
-            _restore_first_visible_line: nil
+            status_severity: :info
 
   def new(%{frame: %Widgex.Frame{} = frame, buffers: buffers}) when is_list(buffers) do
     %__MODULE__{
