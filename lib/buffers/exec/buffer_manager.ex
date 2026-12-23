@@ -65,6 +65,24 @@ defmodule Quillex.Buffer.BufferManager do
     GenServer.call(__MODULE__, {:close_buffer, buf_ref})
   end
 
+  @doc """
+  As `close_buffer/1`, for a tab nobody is to keep: one that is gone already is
+  no matter, and there is always one, so the last gives way to an empty one.
+  """
+  def close_tab(buf_ref) do
+    case close_buffer(buf_ref) do
+      :ok ->
+        :ok
+
+      {:error, :not_found} ->
+        :ok
+
+      {:error, :last_buffer} ->
+        {:ok, _untitled} = new_buffer(%{})
+        :ok = close_buffer(buf_ref)
+    end
+  end
+
   @doc "Edge-cast from Buffer.Process when display metadata (dirty?, name) transitions."
   def update_buffer_meta(uuid, meta) when is_map(meta) do
     GenServer.cast(__MODULE__, {:buffer_meta, uuid, meta})

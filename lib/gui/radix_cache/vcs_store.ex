@@ -33,7 +33,17 @@ defmodule Quillex.RadixCache.VcsStore do
         totals: %{files:, added:, removed:},
         load: :idle | :loading | {:error, VCS.Error},
         selected: path | nil,
-        touched: MapSet of paths,        # changed since they were last selected
+        area: :staged | :unstaged | nil, # which of its two entries is selected
+        touched: MapSet of VCS.Change keys, # changed since they were last selected
+        staging: nil                     # one list of changes
+            | %{index: term},            # two, see below; differs once it has moved
+        asking: nil | :stage | :unstage | :discard | :commit,  # waits for answer_trust/1
+        writing: nil | the same | :undo_discard,
+        outcome: nil                     # of the last write
+            | %{id: integer, action:, ok?: boolean, kind: nil | VCS.Error kind,
+                message: String.t(), detail: String.t()},
+        undo: nil | %{label: String.t()},   # there is a discard to undo
+        amend: nil | :loading | %{short: String.t(), message: String.t()},
         refs: nil                        # for a picker; see load_refs/0
             | :loading
             | {:ok, %{refs: [VCS.Ref], behind: %{name => commits},
@@ -57,8 +67,11 @@ defmodule Quillex.RadixCache.VcsStore do
 
   alias Quillex.Diff.Options
   alias Quillex.RadixCache.{Sources, ViewStore}
+  alias Quillex.Buffer
+  alias Quillex.Buffer.{BufferManager, PathIdentity}
+  alias Quillex.Files.ExternalFileSync
   alias Quillex.VCS
-  alias Quillex.VCS.Error
+  alias Quillex.VCS.{Change, Error, Trust}
 
   @poll_ms 2_000
 
@@ -94,7 +107,14 @@ defmodule Quillex.RadixCache.VcsStore do
     totals: @no_totals,
     load: :idle,
     selected: nil,
+    area: nil,
     touched: MapSet.new(),
+    staging: nil,
+    asking: nil,
+    writing: nil,
+    outcome: nil,
+    undo: nil,
+    amend: nil,
     refs: nil,
     refused: nil
   }
@@ -210,9 +230,13 @@ defmodule Quillex.RadixCache.VcsStore do
   def set_view(field, value) when field in [:layout, :filter, :sort, :collapsed],
     do: GenServer.cast(__MODULE__, {:set_view, field, value})
 
-  @doc "Show a file's comparison, by its path in the repository. nil shows none."
-  def select(path) when is_binary(path) or is_nil(path),
-    do: GenServer.cast(__MODULE__, {:select, path})
+  @doc """
+  Show a file's comparison, by its path in the repository. nil shows none.
+  Where what is staged is listed apart, `area` says which of the two.
+  """
+  def select(path, area \\ nil)
+      when (is_binary(path) or is_nil(path)) and area in [nil, :staged, :unstaged],
+      do: GenServer.cast(__MODULE__, {:select, path, area})
 
   @doc """
   Show no comparison any more, if `path`'s is the one that is shown. Whoever
@@ -234,6 +258,43 @@ defmodule Quillex.RadixCache.VcsStore do
   published unless the answer is another one, so the list does not flicker.
   """
   def look_again, do: GenServer.cast(__MODULE__, :look_again)
+
+  # ── Writing: one at a time, in the order they were asked for ──
+
+  @doc "Stage whole files, or part of one: see `t:Quillex.VCS.what/0`."
+  def stage(what), do: write({:stage, what})
+
+  @doc "Take whole files, or part of one, out of what is staged."
+  def unstage(what), do: write({:unstage, what})
+
+  @doc "Throw away what is not staged. Whoever calls this has asked the user."
+  def discard(what), do: write({:discard, what})
+
+  @doc "Put back what the last discard threw away, if nothing was done there since."
+  def undo_discard, do: write({:undo_discard, :last})
+
+  @doc "Commit what is staged, or, after `set_amend/1`, commit it with the last commit's."
+  def commit(message) when is_binary(message), do: write({:commit, message})
+
+  defp write(action), do: GenServer.cast(__MODULE__, {:write, action})
+
+  @doc """
+  The answer to `asking`, may Quillex write to this repository: with true what
+  was asked for is done and it is never asked again, with false it is dropped.
+  """
+  def answer_trust(allowed?) when is_boolean(allowed?),
+    do: GenServer.cast(__MODULE__, {:answer_trust, allowed?})
+
+  @doc "Is the next commit to take the place of the last? Its message is read into `amend`."
+  def set_amend(amend?) when is_boolean(amend?),
+    do: GenServer.cast(__MODULE__, {:set_amend, amend?})
+
+  @doc """
+  Keep a commit message while it is written, for when the box it is in comes
+  back. Not in the snapshot: nobody is told of every key.
+  """
+  def put_draft(text) when is_binary(text), do: GenServer.cast(__MODULE__, {:put_draft, text})
+  def draft, do: GenServer.call(__MODULE__, :draft)
 
   @doc "Synchronous heartbeat: returns once every earlier cast has been processed."
   def sync, do: GenServer.call(__MODULE__, :sync)
@@ -259,6 +320,15 @@ defmodule Quillex.RadixCache.VcsStore do
        refs_task: nil,
        # The name being looked up: {side, revspec, task}.
        choice: nil,
+       # The write that is being made, {action, task}, and those after it.
+       writing: nil,
+       queue: [],
+       # What waits for answer_trust/1.
+       asked_for: nil,
+       # The files as they were before the last discard, for undo_discard/0.
+       discards: [],
+       amend_task: nil,
+       draft: "",
        # What the running task was asked, and what the list on show answers.
        request: nil,
        answered: nil,
@@ -271,8 +341,14 @@ defmodule Quillex.RadixCache.VcsStore do
   @impl true
   def handle_call(:sync, _from, state), do: {:reply, :ok, state}
 
-  def handle_call(:await_idle, _from, %{task: nil, refs_task: nil, choice: nil} = state),
-    do: {:reply, :ok, state}
+  def handle_call(:draft, _from, state), do: {:reply, state.draft, state}
+
+  def handle_call(
+        :await_idle,
+        _from,
+        %{task: nil, refs_task: nil, choice: nil, writing: nil, amend_task: nil} = state
+      ),
+      do: {:reply, :ok, state}
 
   def handle_call(:await_idle, from, state),
     do: {:noreply, %{state | waiters: [from | state.waiters]}}
@@ -284,8 +360,16 @@ defmodule Quillex.RadixCache.VcsStore do
     {:noreply, state |> put_view(%{active?: true}) |> schedule_poll() |> run()}
   end
 
+  # What is being written, and what waits behind it, is done all the same.
   def handle_cast(:leave, state) do
-    state = state |> cancel_task() |> cancel_refs() |> cancel_choice() |> cancel_poll()
+    state =
+      state
+      |> cancel_task()
+      |> cancel_refs()
+      |> cancel_choice()
+      |> cancel_amend()
+      |> cancel_poll()
+      |> Map.put(:asked_for, nil)
 
     {:noreply,
      state
@@ -293,7 +377,10 @@ defmodule Quillex.RadixCache.VcsStore do
        active?: false,
        load: :idle,
        selected: nil,
+       area: nil,
        touched: MapSet.new(),
+       asking: nil,
+       amend: nil,
        refs: nil,
        refused: nil
      })
@@ -363,13 +450,15 @@ defmodule Quillex.RadixCache.VcsStore do
   def handle_cast({:set_view, field, value}, state),
     do: {:noreply, state |> put_view(%{view: %{state.view.view | field => value}}) |> publish()}
 
-  def handle_cast({:select, path}, state) do
-    touched = MapSet.delete(state.view.touched, path)
-    {:noreply, state |> put_view(%{selected: path, touched: touched}) |> publish()}
+  def handle_cast({:select, path, area}, state) do
+    area = if state.view.staging != nil and path != nil, do: area || :unstaged
+    touched = MapSet.delete(state.view.touched, {area, path})
+    view = %{selected: path, area: area, touched: touched}
+    {:noreply, state |> put_view(view) |> publish()}
   end
 
   def handle_cast({:deselect, path}, %{view: %{selected: path}} = state),
-    do: {:noreply, state |> put_view(%{selected: nil}) |> publish()}
+    do: {:noreply, state |> put_view(%{selected: nil, area: nil}) |> publish()}
 
   def handle_cast({:deselect, _path}, state), do: {:noreply, state}
 
@@ -385,6 +474,51 @@ defmodule Quillex.RadixCache.VcsStore do
 
   # Nothing to read them from.
   def handle_cast(:load_refs, state), do: {:noreply, state}
+
+  # Nothing to write to, or a system that has no index.
+  def handle_cast({:write, _action}, %{view: %{repo: nil}} = state), do: {:noreply, state}
+
+  def handle_cast({:write, {kind, _} = action}, %{view: %{repo: repo}} = state) do
+    true = MapSet.member?(state.view.capabilities, :staging)
+
+    if Trust.trusted?(repo.root),
+      do: {:noreply, enqueue(state, action)},
+      else: {:noreply, %{state | asked_for: action} |> put_view(%{asking: kind}) |> publish()}
+  end
+
+  def handle_cast({:answer_trust, _allowed?}, %{asked_for: nil} = state), do: {:noreply, state}
+
+  def handle_cast({:answer_trust, allowed?}, %{asked_for: action, view: %{repo: repo}} = state) do
+    state = put_view(%{state | asked_for: nil}, %{asking: nil})
+
+    if allowed? do
+      :ok = Trust.trust(repo.root)
+      {:noreply, enqueue(state, action)}
+    else
+      {:noreply, publish(state)}
+    end
+  end
+
+  def handle_cast({:put_draft, text}, state), do: {:noreply, %{state | draft: text}}
+
+  def handle_cast({:set_amend, false}, state),
+    do: {:noreply, state |> cancel_amend() |> put_view(%{amend: nil}) |> publish()}
+
+  def handle_cast({:set_amend, true}, %{view: %{status: %{head: %{} = head}}} = state) do
+    repo = state.view.repo
+    state = cancel_amend(state)
+
+    task =
+      Task.Supervisor.async_nolink(Quillex.VCS.TaskSupervisor, fn ->
+        with {:ok, message} <- repo.impl.last_message(repo),
+             do: {:ok, %{short: head.short, message: String.trim_trailing(message)}}
+      end)
+
+    {:noreply, %{state | amend_task: task} |> put_view(%{amend: :loading}) |> publish()}
+  end
+
+  # There is no commit yet.
+  def handle_cast({:set_amend, true}, state), do: {:noreply, state}
 
   def handle_cast(:refresh, %{view: %{active?: false}} = state), do: {:noreply, state}
   def handle_cast(:refresh, state), do: {:noreply, run(state)}
@@ -430,6 +564,24 @@ defmodule Quillex.RadixCache.VcsStore do
     end
   end
 
+  def handle_info({ref, result}, %{writing: {action, %Task{ref: ref}}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, written(state, action, result)}
+  end
+
+  def handle_info({ref, result}, %{amend_task: %Task{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    state = %{state | amend_task: nil}
+
+    state =
+      case result do
+        {:ok, last} -> put_view(state, %{amend: last})
+        {:error, error} -> state |> put_view(%{amend: nil}) |> put_outcome(:commit, error)
+      end
+
+    {:noreply, state |> publish() |> notify_waiters()}
+  end
+
   def handle_info({ref, _late_result}, state) when is_reference(ref) do
     Process.demonitor(ref, [:flush])
     {:noreply, state}
@@ -451,7 +603,175 @@ defmodule Quillex.RadixCache.VcsStore do
       ),
       do: {:noreply, refuse(%{state | choice: nil}, side, revspec, crash(reason))}
 
+  def handle_info(
+        {:DOWN, ref, :process, _pid, reason},
+        %{writing: {action, %Task{ref: ref}}} = state
+      ),
+      do: {:noreply, written(state, action, {:error, crash(reason)})}
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{amend_task: %Task{ref: ref}} = state) do
+    state = %{state | amend_task: nil} |> put_view(%{amend: nil})
+    {:noreply, state |> put_outcome(:commit, crash(reason)) |> publish() |> notify_waiters()}
+  end
+
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
+
+  # ── Writing ──
+
+  defp enqueue(state, action),
+    do: %{state | queue: state.queue ++ [{state.view.repo, action}]} |> write_next() |> publish()
+
+  defp write_next(%{writing: nil, queue: [{repo, {kind, _} = action} | queue]} = state) do
+    # Decided when its turn comes: what came before may have changed it.
+    given = %{discards: state.discards, amend?: state.view.amend != nil}
+
+    task =
+      Task.Supervisor.async_nolink(Quillex.VCS.TaskSupervisor, fn ->
+        perform(repo, action, given)
+      end)
+
+    put_view(%{state | writing: {{repo, action}, task}, queue: queue}, %{writing: kind})
+  end
+
+  # One is being made, or there are none.
+  defp write_next(%{writing: nil} = state), do: put_view(state, %{writing: nil})
+  defp write_next(state), do: state
+
+  # Runs in the task. What is on disk and in the index is about to be changed
+  # from what is on disk, and unsaved text is not there.
+  defp perform(repo, {kind, what}, _given) when kind in [:stage, :discard] do
+    with :ok <- saved(repo, what, kind),
+         {:ok, done} <- answer(apply(repo.impl, kind, [repo, what])) do
+      if kind == :discard, do: follow_files(repo, done)
+      {:ok, done}
+    end
+  end
+
+  defp perform(repo, {:unstage, what}, _given), do: answer(repo.impl.unstage(repo, what))
+
+  defp perform(repo, {:undo_discard, :last}, %{discards: discards}) do
+    with {:ok, _} <- answer(repo.impl.undo_discard(repo, discards)) do
+      ExternalFileSync.poll_now()
+      {:ok, nil}
+    end
+  end
+
+  defp perform(repo, {:commit, message}, %{amend?: amend?}),
+    do: repo.impl.commit(repo, message, amend: amend?)
+
+  defp answer(:ok), do: {:ok, nil}
+  defp answer(found_or_failed), do: found_or_failed
+
+  defp saved(repo, what, kind) do
+    case Enum.find(paths(what), &open_in(repo, &1, fn ref -> ref.dirty? end)) do
+      nil ->
+        :ok
+
+      path ->
+        how = if kind == :stage, do: "staging", else: "discarding"
+        message = "Save #{name(path)} before #{how} (the change shown includes unsaved text)"
+        {:error, %Error{kind: :refused, message: message, detail: message}}
+    end
+  end
+
+  defp open_in(repo, path, which) do
+    Enum.find(Buffer.list(), fn ref ->
+      is_binary(ref.path) and which.(ref) and
+        PathIdentity.same_file?(ref.path, Path.join(repo.root, path))
+    end)
+  end
+
+  # Every open document of a file that was put back is that file again, and one
+  # of a file that is gone has nothing left to be a document of. Its text is
+  # safe, and undoing the discard brings back the file.
+  defp follow_files(repo, discards) do
+    for %{left: :absent, path: path} <- discards,
+        ref = open_in(repo, path, fn _any -> true end),
+        do: BufferManager.close_tab(ref)
+
+    ExternalFileSync.poll_now()
+  end
+
+  defp paths({:files, changes}), do: Enum.map(changes, & &1.path)
+  defp paths({:part, part}), do: [part.change.path]
+
+  defp written(state, {repo, action}, result) do
+    # Another project may have been opened since.
+    here? = state.view.repo == repo
+    state = %{state | writing: nil}
+    state = if here?, do: put_written(state, action, result), else: state
+    state = write_next(state)
+
+    # Looked at again in any case: what was refused was out of date, perhaps.
+    # What is listed otherwise now is the user's own doing, and no news.
+    if here? and state.view.active?,
+      do: run(%{state | answered: nil}),
+      else: state |> publish() |> notify_waiters()
+  end
+
+  defp put_written(state, {kind, _}, {:error, %Error{} = error}),
+    do: put_outcome(state, kind, error)
+
+  defp put_written(state, {:discard, what}, {:ok, discards}) do
+    gone? = Enum.any?(discards, &(&1.path == state.view.selected and &1.left == :absent))
+    state = if gone?, do: put_view(state, %{selected: nil, area: nil}), else: state
+
+    %{state | discards: discards}
+    |> put_view(%{undo: %{label: names(what)}})
+    |> put_outcome(:discard, "Discarded #{described(what)}")
+  end
+
+  defp put_written(state, {:undo_discard, :last}, {:ok, nil}) do
+    message = "Put back #{state.view.undo.label}"
+
+    %{state | discards: []}
+    |> put_view(%{undo: nil})
+    |> put_outcome(:undo_discard, message)
+  end
+
+  defp put_written(state, {:commit, _message}, {:ok, revision}) do
+    replaced = if state.view.amend, do: " (was #{state.view.amend.short})", else: ""
+    message = "Committed #{revision.short} #{revision.subject}#{replaced}"
+
+    %{state | draft: ""}
+    |> put_view(%{amend: nil})
+    |> put_outcome(:commit, message)
+  end
+
+  defp put_written(state, {kind, what}, {:ok, nil}) when kind in [:stage, :unstage] do
+    done = if kind == :stage, do: "Staged", else: "Unstaged"
+    put_outcome(state, kind, "#{done} #{described(what)}")
+  end
+
+  defp put_outcome(state, action, %Error{} = error) do
+    message = in_words(error)
+    detail = if error.detail == "", do: message, else: error.detail
+    outcome = %{ok?: false, kind: error.kind, message: message, detail: detail}
+    put_view(state, %{outcome: Map.merge(outcome, %{id: next_id(), action: action})})
+  end
+
+  defp put_outcome(state, action, message) do
+    outcome = %{id: next_id(), action: action, ok?: true, kind: nil, message: message, detail: ""}
+    put_view(state, %{outcome: outcome})
+  end
+
+  defp next_id, do: System.unique_integer([:positive, :monotonic])
+
+  defp in_words(%Error{kind: :locked}),
+    do: "Another git command is running in this repository. Try again."
+
+  defp in_words(%Error{kind: :stale_patch, message: message}), do: message <> ". Refreshed."
+  defp in_words(%Error{kind: :commit_failed, message: message}), do: "Not committed: #{message}"
+  defp in_words(%Error{message: message}), do: message
+
+  defp described({:files, _} = what), do: names(what)
+  defp described({:part, _} = what), do: "part of #{names(what)}"
+
+  defp names({:files, [change]}), do: name(change.path)
+  defp names({:files, changes}), do: "#{length(changes)} files"
+  defp names({:part, part}), do: name(part.change.path)
+
+  defp name(path), do: path |> Path.basename() |> String.replace_invalid()
 
   defp refuse(state, side, revspec, error) do
     state
@@ -516,7 +836,8 @@ defmodule Quillex.RadixCache.VcsStore do
     with {:ok, status} <- repo.impl.status(repo),
          {:ok, base} <- base(request),
          {:ok, comparison} <- sides(request, base, status),
-         {:ok, changes} <- changes(request, comparison),
+         staging? = staging?(repo, comparison),
+         {:ok, changes} <- changes(request, comparison, staging?),
          {:ok, comparison} <- moved_on(repo, comparison, changes) do
       {:ok,
        %{
@@ -525,6 +846,7 @@ defmodule Quillex.RadixCache.VcsStore do
          capabilities: repo.impl.capabilities(repo),
          status: status,
          comparison: comparison,
+         staging: if(staging?, do: %{index: fingerprint}),
          changes: changes,
          totals: totals(changes)
        }, fingerprint}
@@ -590,10 +912,29 @@ defmodule Quillex.RadixCache.VcsStore do
   defp to(%{right: nil}), do: :working_copy
   defp to(%{right: right}), do: {:rev, right.id}
 
-  defp changes(_request, %{left: nil}), do: {:ok, []}
+  # Against the last commit, and nothing else, what the working copy has is in
+  # two steps: what is staged for the next one, and what is not. By that name:
+  # a branch may have the same commit, and is still another thing to ask about.
+  defp staging?(repo, comparison) do
+    comparison.base == "HEAD" and comparison.target == :working_copy and
+      comparison.left != nil and MapSet.member?(repo.impl.capabilities(repo), :staging)
+  end
 
-  defp changes(%{repo: repo, options: options}, comparison) do
-    repo.impl.changes(repo, {:rev, comparison.left.id}, to(comparison),
+  defp changes(_request, %{left: nil}, _staging?), do: {:ok, []}
+
+  defp changes(request, comparison, false),
+    do: changes_between(request, {:rev, comparison.left.id}, to(comparison))
+
+  defp changes(request, comparison, true) do
+    with {:ok, staged} <- changes_between(request, {:rev, comparison.left.id}, :index),
+         {:ok, unstaged} <- changes_between(request, :index, :working_copy),
+         do: {:ok, in_area(staged, :staged) ++ in_area(unstaged, :unstaged)}
+  end
+
+  defp in_area(changes, area), do: Enum.map(changes, &%{&1 | area: area})
+
+  defp changes_between(%{repo: repo, options: options}, from, to) do
+    repo.impl.changes(repo, from, to,
       diff: diff_options(options),
       renames: options.renames,
       include_untracked: options.include_untracked
@@ -651,7 +992,7 @@ defmodule Quillex.RadixCache.VcsStore do
         else: MapSet.new()
 
     %{state | fingerprint: fingerprint, answered: answered}
-    |> put_view(Map.merge(found, %{load: :idle, touched: touched}))
+    |> put_view(Map.merge(found, %{load: :idle, touched: touched, area: area(state.view, found)}))
   end
 
   defp put_answer(state, :no_repository),
@@ -666,12 +1007,24 @@ defmodule Quillex.RadixCache.VcsStore do
   defp put_answer(state, {:error, repo, error}),
     do: state |> put_view(%{repo: repo, availability: :ok}) |> put_error(error)
 
+  # What was staged and no longer is has been committed or unstaged, perhaps
+  # elsewhere. Then it is the file itself that is on show. The other way about
+  # nothing is taken from under the user, who may be typing in it.
+  defp area(_view, %{staging: nil}), do: nil
+  defp area(%{selected: nil}, _found), do: nil
+
+  defp area(%{selected: path, area: :staged}, %{changes: changes}),
+    do: if(Enum.any?(changes, &(Change.key(&1) == {:staged, path})), do: :staged, else: :unstaged)
+
+  defp area(_view, _found), do: :unstaged
+
   # The list is cleared, not kept: it would be read as the answer.
   defp put_error(state, error) do
     %{state | answered: nil}
     |> put_view(%{
       load: {:error, error},
       changes: [],
+      staging: nil,
       totals: @no_totals,
       comparison: %{state.view.comparison | left: nil, right: nil, note: nil}
     })
@@ -680,27 +1033,37 @@ defmodule Quillex.RadixCache.VcsStore do
   defp forget_repo(state) do
     %{state | answered: nil, fingerprint: nil}
     |> put_view(
-      Map.take(@initial, [:repo, :capabilities, :status, :comparison, :changes, :totals])
+      Map.take(@initial, [:repo, :capabilities, :status, :comparison, :staging, :changes, :totals])
     )
   end
 
-  defp touched(%{changes: before, selected: selected}, changes) do
-    before = Map.new(before, &{&1.path, &1})
+  defp touched(%{changes: before} = view, changes) do
+    before = Map.new(before, &{Change.key(&1), &1})
 
     for change <- changes,
-        change.path != selected,
-        before[change.path] != change,
+        key = Change.key(change),
+        key != {view.area, view.selected},
+        before[key] != change,
         into: MapSet.new(),
-        do: change.path
+        do: key
   end
 
   # ── Internals ──
 
   # Options and the list's layout are the user's, not the repository's.
   defp start_over(state, folder) do
-    state = state |> cancel_task() |> cancel_refs() |> cancel_choice()
+    state = state |> cancel_task() |> cancel_refs() |> cancel_choice() |> cancel_amend()
 
-    %{state | folder: folder, mode: @initial.comparison.mode, answered: nil, fingerprint: nil}
+    %{
+      state
+      | folder: folder,
+        mode: @initial.comparison.mode,
+        answered: nil,
+        fingerprint: nil,
+        asked_for: nil,
+        discards: [],
+        draft: ""
+    }
     |> put_view(%{@initial | options: state.view.options, view: state.view.view})
   end
 
@@ -747,7 +1110,17 @@ defmodule Quillex.RadixCache.VcsStore do
     %{state | choice: nil}
   end
 
-  defp notify_waiters(%{task: nil, refs_task: nil, choice: nil, waiters: waiters} = state) do
+  defp cancel_amend(%{amend_task: nil} = state), do: state
+
+  defp cancel_amend(%{amend_task: task} = state) do
+    Task.shutdown(task, :brutal_kill)
+    %{state | amend_task: nil}
+  end
+
+  defp notify_waiters(
+         %{task: nil, refs_task: nil, choice: nil, writing: nil, amend_task: nil} = state
+       ) do
+    waiters = state.waiters
     Enum.each(waiters, &GenServer.reply(&1, :ok))
     %{state | waiters: []}
   end

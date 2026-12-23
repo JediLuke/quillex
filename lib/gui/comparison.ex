@@ -93,9 +93,8 @@ defmodule Quillex.GUI.Comparison do
   def header(%{left: %{absent?: true} = left}, :base, _line), do: {"Not in #{base(left)}", ""}
 
   def header(%{left: left} = diff, :base, _line) do
-    how = if left.mode == :since_branching, do: "since branching", else: "directly"
     renamed = if left.path != diff.path, do: " · #{printable(left.path)}", else: ""
-    {"#{printable(left.label)} (#{how})#{renamed}", no_newline(left, diff.right)}
+    {"#{side(left.label)}#{how(left.mode)}#{renamed}", no_newline(left, diff.right)}
   end
 
   def header(diff, :working, line) do
@@ -103,12 +102,22 @@ defmodule Quillex.GUI.Comparison do
     {"#{target(diff)} · #{name}", diff |> notes(line) |> Enum.join(" · ")}
   end
 
+  # Against the last commit there is one way to compare, and nothing to say of it.
+  defp how(nil), do: ""
+  defp how(:since_branching), do: " (since branching)"
+  defp how(:direct), do: " (directly)"
+
   defp target(%{target: :working_copy}), do: "Working copy"
-  defp target(%{target: label}), do: printable(label)
+  defp target(%{target: label}), do: side(label)
+
+  defp side(:index), do: "Index (what is staged)"
+  defp side(label), do: printable(label)
 
   defp base(%{label: label}), do: revspec(label)
 
   # A side's name: what is before it in the label is the commit.
+  defp revspec(:index), do: "the index"
+
   defp revspec(label) do
     [_commit, revspec] = String.split(label, " · ", parts: 2)
     printable(revspec)
@@ -158,6 +167,8 @@ defmodule Quillex.GUI.Comparison do
   @spec refusal(map(), :base | :target) :: String.t()
   def refusal(%{left: left}, :base), do: refused(left.label)
   def refusal(%{target: target}, :target), do: refused(target)
+
+  defp refused(:index), do: "This side is what is staged and cannot be edited"
 
   defp refused(label) do
     [commit, _name] = String.split(label, " · ", parts: 2)

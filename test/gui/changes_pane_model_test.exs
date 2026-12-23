@@ -224,7 +224,7 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
     end
 
     test "dots what was touched, and lights what is selected" do
-      vcs = vcs([change("a"), change("b")], %{touched: MapSet.new(["b"])})
+      vcs = vcs([change("a"), change("b")], %{touched: MapSet.new([{nil, "b"}])})
       assert Enum.map(build(vcs).rows, & &1.marker) == [nil, :dot]
       assert build(%{vcs | selected: "b"}).selected_id == "b"
       assert build(%{vcs | selected: "gone"}).selected_id == nil

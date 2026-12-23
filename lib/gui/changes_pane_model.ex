@@ -316,7 +316,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
         tone: Map.fetch!(@tones, change.status)
       },
       trailing: trailing(change),
-      marker: if(MapSet.member?(vcs.touched, change.path), do: :dot),
+      marker: if(MapSet.member?(vcs.touched, Change.key(change)), do: :dot),
       struck?: change.status == :deleted,
       check: nil,
       actions: []

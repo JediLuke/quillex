@@ -19,6 +19,7 @@ defmodule Quillex.RadixCache.DiffStore do
 
       %{
         path: path | nil,              # in the repository, raw bytes
+        area: nil | :staged | :unstaged,  # which of its two comparisons
         state: :none                   # nothing selected, or nothing to compare with
              | :loading                # the base is being read, or first compared
              | :waiting                # the main pane shows some other document
@@ -26,16 +27,16 @@ defmodule Quillex.RadixCache.DiffStore do
              | {:unshowable, reason}
              | {:error, VCS.Error},
         left: nil | %{
-          label: "a4465ae · main",
-          mode: :since_branching | :direct,
-          revision: VCS.Revision,
+          label: "a4465ae · main" | :index,
+          mode: :since_branching | :direct | nil,  # nil: with area
+          revision: VCS.Revision | nil,
           path: path,                  # the old name, for a rename
           absent?: boolean,            # not in that revision; shown as empty
           line_ending: :lf | :crlf,
           final_newline?: boolean,
           buffer_uuid: uuid | nil      # what PaneStore.Base is showing
         },
-        target: nil | :working_copy | "a4465ae · feature",  # what is on the right
+        target: nil | :working_copy | :index | "a4465ae · feature",  # on the right
         right: nil | %{editable?: boolean, revision: VCS.Revision | nil,
                        buffer_uuid: uuid | nil, line_ending:, final_newline?:},
         sizes: nil | {bytes | nil, bytes | nil},  # of a binary file; nil: not there
@@ -86,20 +87,21 @@ defmodule Quillex.RadixCache.DiffStore do
   alias Quillex.Buffer.{BufferManager, PathIdentity}
   alias Quillex.BufferSupervisor
   alias Quillex.Diff
-  alias Quillex.Diff.{Alignment, Collapse, Decorations, Revert}
+  alias Quillex.Diff.{Alignment, Collapse, Decorations, Hunk, Pick, Revert}
   alias Quillex.Files.TextFile
   alias Quillex.RadixCache.{PaneStore, Sources, VcsStore}
   alias Quillex.Structs.BufState
-  alias Quillex.VCS.{Change, Error}
+  alias Quillex.VCS.{Change, Error, Part, Revision}
 
   @debounce_ms 60
   @max_bytes 2_000_000
   @max_lines 50_000
 
-  @shown [:path, :state, :target, :left, :right, :sizes]
+  @shown [:path, :area, :state, :target, :left, :right, :sizes]
 
   @initial %{
     path: nil,
+    area: nil,
     state: :none,
     target: nil,
     left: nil,
@@ -147,6 +149,18 @@ defmodule Quillex.RadixCache.DiffStore do
     * `:comparing` - the text was edited a moment ago, and is being compared
   """
   def reversal(line) when is_integer(line), do: GenServer.call(__MODULE__, {:reversal, line})
+
+  @doc """
+  Part of what was done to the file on show, for `VcsStore.stage/1` and the
+  others, and how many lines are added or removed by it. Of `side`:
+
+    * `{:line, side, line}` - the change that line is in
+    * `{:lines, side, first, last}` - what those lines have of any change
+    * `:all` - every change
+
+  Or `:no_change`, or `:comparing` as for `reversal/1`.
+  """
+  def part(pick), do: GenServer.call(__MODULE__, {:part, pick})
 
   @doc "Block until nothing is loading, comparing or waiting to (tests)."
   def await_idle(timeout \\ 5_000), do: GenServer.call(__MODULE__, :await_idle, timeout)
@@ -211,6 +225,9 @@ defmodule Quillex.RadixCache.DiffStore do
   @impl true
   def handle_call({:reversal, line}, _from, state),
     do: {:reply, if(current?(state), do: reversal(state, line), else: :comparing), state}
+
+  def handle_call({:part, pick}, _from, state),
+    do: {:reply, if(current?(state), do: part(state, pick), else: :comparing), state}
 
   def handle_call(:await_idle, from, state),
     do: {:noreply, notify_waiters(%{state | waiters: [from | state.waiters]})}
@@ -330,27 +347,60 @@ defmodule Quillex.RadixCache.DiffStore do
 
   # Everything that decides the content of the two sides, and nothing else: a
   # refresh that changes none of it must not reload the file.
-  defp wanted(%{active?: true, selected: path, comparison: %{left: left} = comparison} = vcs)
+  defp wanted(%{active?: true, selected: path, comparison: %{left: left}} = vcs)
        when is_binary(path) and left != nil do
     # A file that is not in the list does not differ (any more). It is still
     # there to compare: an edit may have just put it back as it was.
-    change = Enum.find(vcs.changes, %Change{path: path, status: :modified}, &(&1.path == path))
+    unlisted = %Change{path: path, status: :modified, area: vcs.area}
+    listed = Enum.find(vcs.changes, &(Change.key(&1) == {vcs.area, path}))
+    change = listed || unlisted
 
-    %{
+    vcs
+    |> sides(change)
+    |> Map.merge(%{
       repo: vcs.repo,
       path: path,
       old_path: change.old_path || path,
-      revision: left,
-      right: comparison.right,
-      base: comparison.base,
-      target: comparison.target,
-      mode: comparison.mode,
+      area: vcs.area,
+      change: change,
+      # The index is no revision: another text in it is another thing to load.
+      index: index(vcs, listed),
       deleted?: change.status == :deleted,
       unshowable: unshowable(change)
-    }
+    })
   end
 
   defp wanted(_vcs), do: nil
+
+  # What is on the left and on the right, and what they are called. `revision`
+  # and `right` are a VCS.Revision, `:index`, or nil for the working copy.
+  defp sides(%{comparison: comparison, area: nil}, _change) do
+    %{
+      revision: comparison.left,
+      right: comparison.right,
+      base: comparison.base,
+      target: comparison.target,
+      mode: comparison.mode
+    }
+  end
+
+  defp sides(%{comparison: %{left: head}, area: :staged}, _change),
+    do: %{revision: head, right: :index, base: "HEAD", target: :index, mode: nil}
+
+  # The index has both sides of a conflict, and no text of its own.
+  defp sides(%{comparison: %{left: head}, area: :unstaged}, %{status: :unmerged}),
+    do: %{revision: head, right: nil, base: "HEAD", target: :working_copy, mode: nil}
+
+  defp sides(%{area: :unstaged}, _change),
+    do: %{revision: :index, right: nil, base: :index, target: :working_copy, mode: nil}
+
+  defp index(%{staging: nil}, _listed), do: nil
+  defp index(%{staging: %{index: index}}, nil), do: index
+  defp index(_vcs, %{area: :staged, new_id: id}), do: id
+  defp index(_vcs, %{area: :unstaged, old_id: id}), do: id
+
+  defp side(:index), do: :index
+  defp side(%Revision{id: id}), do: {:rev, id}
 
   # While VcsStore is still comparing, its snapshot names the new base beside
   # the old one's revision. The file on show waits for the two to agree.
@@ -402,6 +452,7 @@ defmodule Quillex.RadixCache.DiffStore do
     %{state | wanted: wanted}
     |> publish(%{
       path: wanted.path,
+      area: wanted.area,
       state: {:unshowable, reason},
       target: target(wanted),
       left: left(wanted)
@@ -431,6 +482,7 @@ defmodule Quillex.RadixCache.DiffStore do
       else:
         publish(state, %{
           path: wanted.path,
+          area: wanted.area,
           state: :loading,
           target: target(wanted),
           left: left(wanted)
@@ -441,7 +493,7 @@ defmodule Quillex.RadixCache.DiffStore do
   defp read_base(%{unshowable: :binary} = wanted), do: binary(wanted)
 
   defp read_base(%{repo: repo, revision: revision, old_path: path} = wanted) do
-    case repo.impl.read_file(repo, {:rev, revision.id}, path) do
+    case repo.impl.read_file(repo, side(revision), path) do
       {:ok, content} ->
         case TextFile.validate(content) do
           :ok -> {:ok, false, TextFile.split(content)} |> refuse_too_large()
@@ -463,7 +515,7 @@ defmodule Quillex.RadixCache.DiffStore do
   defp read_target(%{deleted?: true}), do: {:ok, nil}
 
   defp read_target(%{repo: repo, right: right, path: path} = wanted) do
-    case repo.impl.read_file(repo, {:rev, right.id}, path) do
+    case repo.impl.read_file(repo, side(right), path) do
       {:ok, content} ->
         case TextFile.validate(content) do
           :ok -> {:ok, false, TextFile.split(content)} |> refuse_too_large() |> text()
@@ -500,7 +552,7 @@ defmodule Quillex.RadixCache.DiffStore do
   # What there is to say about it is how large it is, and was.
   defp binary(%{repo: repo, revision: revision} = wanted) do
     with {:ok, before} <-
-           present(repo.impl.file_size(repo, {:rev, revision.id}, wanted.old_path)),
+           present(repo.impl.file_size(repo, side(revision), wanted.old_path)),
          {:ok, now} <- present(size_now(wanted)),
          do: {:unshowable, :binary, {before, now}}
   end
@@ -512,7 +564,7 @@ defmodule Quillex.RadixCache.DiffStore do
     do: size_on_disk(Path.join(wanted.repo.root, wanted.path))
 
   defp size_now(%{repo: repo, right: right, path: path}),
-    do: repo.impl.file_size(repo, {:rev, right.id}, path)
+    do: repo.impl.file_size(repo, side(right), path)
 
   defp size_on_disk(path) do
     case File.lstat(path) do
@@ -560,7 +612,7 @@ defmodule Quillex.RadixCache.DiffStore do
   defp loaded(state, {:error, %Error{} = error}), do: failed(state, error)
 
   defp loaded_target(%{wanted: %{path: path, right: right}} = state, text) do
-    name = "#{Path.basename(path)} (#{right.short})"
+    name = "#{Path.basename(path)} (#{short(right)})"
 
     if match?(%{path: ^path, name: ^name, text: ^text}, state.target),
       do: compare(state),
@@ -583,7 +635,7 @@ defmodule Quillex.RadixCache.DiffStore do
       })
 
     # The new one is in front before the old one goes.
-    if before, do: close_tab(before.ref)
+    if before, do: BufferManager.close_tab(before.ref)
     %{state | target: Map.put(target, :ref, ref), back_to: back_to, live: nil}
   end
 
@@ -593,25 +645,9 @@ defmodule Quillex.RadixCache.DiffStore do
     if active_tab() == ref.uuid and back_to != nil and tab_open?(%{uuid: back_to}),
       do: BufferManager.activate_buffer(%{uuid: back_to})
 
-    close_tab(ref)
+    BufferManager.close_tab(ref)
     live = if state.live && state.live.uuid != ref.uuid, do: state.live
     %{state | target: nil, back_to: nil, live: live}
-  end
-
-  defp close_tab(ref) do
-    case BufferManager.close_buffer(ref) do
-      :ok ->
-        :ok
-
-      # The user has closed it.
-      {:error, :not_found} ->
-        :ok
-
-      # The user has closed all the others, and there is always one.
-      {:error, :last_buffer} ->
-        {:ok, _untitled} = BufferManager.new_buffer(%{})
-        :ok = BufferManager.close_buffer(ref)
-    end
   end
 
   defp tab_open?(%{uuid: uuid}), do: Enum.any?(tabs().buffers, &(&1.uuid == uuid))
@@ -629,7 +665,7 @@ defmodule Quillex.RadixCache.DiffStore do
     {:ok, ref} =
       BufferSupervisor.do_start_buffer(
         BufState.new(%{
-          name: "#{Path.basename(wanted.old_path)} (#{wanted.revision.short})",
+          name: "#{Path.basename(wanted.old_path)} (#{short(wanted.revision)})",
           data: lines,
           line_ending: line_ending,
           source: %{revision_of: wanted.old_path},
@@ -703,12 +739,13 @@ defmodule Quillex.RadixCache.DiffStore do
     |> redraw()
     |> publish(%{
       path: state.wanted.path,
+      area: state.wanted.area,
       state: :ready,
       target: target(state.wanted),
       left: left(state),
       right: %{
         editable?: state.wanted.right == nil,
-        revision: state.wanted.right,
+        revision: revision(state.wanted.right),
         buffer_uuid: state.live.uuid,
         line_ending: state.live.line_ending,
         final_newline?: final_newline?(state.live.lines)
@@ -764,8 +801,46 @@ defmodule Quillex.RadixCache.DiffStore do
   defp reversal(%{base: base, live: live, aligned: aligned}, line),
     do: Revert.action(aligned.hunks, base.lines, live.lines, line)
 
+  defp part(%{wanted: wanted, base: base, live: live} = state, pick) do
+    case picked(state, pick) do
+      [] ->
+        :no_change
+
+      hunks ->
+        part = %Part{
+          change: wanted.change,
+          hunks: hunks,
+          left: if(base.absent?, do: nil, else: base.lines),
+          right: live.lines
+        }
+
+        {:ok, part, Enum.sum_by(hunks, fn %Hunk{} = hunk -> hunk.old_count + hunk.new_count end)}
+    end
+  end
+
+  defp picked(%{aligned: %{hunks: hunks}}, :all), do: hunks
+
+  defp picked(%{aligned: %{hunks: hunks}} = state, {:line, side, line}),
+    do: List.wrap(Pick.at(hunks, side, line, length(lines(state, side))))
+
+  defp picked(%{aligned: %{hunks: hunks}}, {:lines, side, first, last}),
+    do: Pick.within(hunks, side, first, last)
+
+  defp lines(%{base: base}, :left), do: base.lines
+  defp lines(%{live: live}, :right), do: live.lines
+
   defp target(%{right: nil}), do: :working_copy
+  defp target(%{right: :index}), do: :index
   defp target(%{right: right, target: target}), do: "#{right.short} · #{target}"
+
+  defp short(:index), do: "staged"
+  defp short(%Revision{short: short}), do: short
+
+  defp revision(%Revision{} = revision), do: revision
+  defp revision(_index_or_working_copy), do: nil
+
+  defp label(%{revision: :index}), do: :index
+  defp label(%{revision: revision, base: base}), do: "#{revision.short} · #{base}"
 
   defp payload(decorations, %{uuid: uuid}), do: Decorations.payload(decorations, uuid)
 
@@ -785,9 +860,9 @@ defmodule Quillex.RadixCache.DiffStore do
 
   defp left(%{revision: revision} = wanted) do
     %{
-      label: "#{revision.short} · #{wanted.base}",
+      label: label(wanted),
       mode: wanted.mode,
-      revision: revision,
+      revision: revision(revision),
       path: wanted.old_path,
       absent?: false,
       line_ending: :lf,
@@ -809,6 +884,7 @@ defmodule Quillex.RadixCache.DiffStore do
     |> publish(
       Map.merge(no_changes(), %{
         path: state.wanted.path,
+        area: state.wanted.area,
         state: shown,
         target: target(state.wanted),
         left: left(state.wanted),

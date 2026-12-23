@@ -338,11 +338,11 @@ defmodule Quillex.RadixCache.VcsStoreTest do
     ScratchRepo.write(scratch, "a.txt", "one\nTWO\nthree\n")
     ScratchRepo.write(scratch, "new.txt", "1\n")
     VcsStore.refresh()
-    assert settled().touched == MapSet.new(["a.txt", "new.txt"])
+    assert settled().touched == MapSet.new([{nil, "a.txt"}, {nil, "new.txt"}])
 
     VcsStore.select("a.txt")
     assert %{selected: "a.txt", touched: touched} = settled()
-    assert touched == MapSet.new(["new.txt"])
+    assert touched == MapSet.new([{nil, "new.txt"}])
   end
 
   test "entering again keeps the comparison; another folder starts a new one", %{
@@ -401,7 +401,7 @@ defmodule Quillex.RadixCache.VcsStoreTest do
     assert_receive {{Scenic.PubSub, :data}, {:radix_vcs, view, _}}, 2_000
     assert view.load == :idle
     assert paths(view) == ["a.txt", "b.txt"]
-    assert MapSet.to_list(view.touched) == ["b.txt"]
+    assert MapSet.to_list(view.touched) == [{nil, "b.txt"}]
   end
 
   test "refs are read when asked for, and only then", %{scratch: scratch} do

@@ -8,6 +8,9 @@ defmodule Quillex.VCS.Change do
   `added` and `removed` are nil where lines were not counted: binary files,
   submodules, untracked files, and a file that is no longer tracked but is
   still on disk.
+
+  `area` says which of the two lists a file is in when what is staged is told
+  apart from what is not, and is nil otherwise. The same file can be in both.
   """
 
   import Bitwise
@@ -16,6 +19,7 @@ defmodule Quillex.VCS.Change do
   defstruct [
     :path,
     :status,
+    area: nil,
     old_path: nil,
     similarity: nil,
     added: nil,
@@ -37,9 +41,12 @@ defmodule Quillex.VCS.Change do
           | :unmerged
           | :untracked
 
+  @type area :: :staged | :unstaged | nil
+
   @type t :: %__MODULE__{
           path: binary(),
           status: status(),
+          area: area(),
           old_path: binary() | nil,
           similarity: 0..100 | nil,
           added: non_neg_integer() | nil,
@@ -50,6 +57,10 @@ defmodule Quillex.VCS.Change do
           old_id: String.t() | nil,
           new_id: String.t() | nil
         }
+
+  @doc "What tells one entry of a list from every other."
+  @spec key(t()) :: {area(), binary()}
+  def key(%__MODULE__{area: area, path: path}), do: {area, path}
 
   @file_type_mask 0o170000
 

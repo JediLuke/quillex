@@ -366,7 +366,7 @@ defmodule Quillex.RadixCache.DiffStoreTest do
     Scenic.PubSub.subscribe(Sources.diff_shown())
     {ref, view} = show(scratch, "a.txt")
     shown = Scenic.PubSub.get(Sources.diff_shown())
-    assert shown == Map.take(view, [:path, :state, :target, :left, :right, :sizes])
+    assert shown == Map.take(view, [:path, :area, :state, :target, :left, :right, :sizes])
     # Every earlier one has been taken once this one has.
     receive_shown(shown)
 

@@ -5069,13 +5069,14 @@ defmodule Quillex.RootScene do
   defp active_path(%{active_buf: buf}), do: buf.path
 
   # The active file as the list names it, or nil if it is not in the list. With
-  # a revision for the target the list is not about the files in the editor.
+  # a revision for the target the list is not about the files in the editor, and
+  # neither is what of it is staged.
   defp active_change(%{vcs: %{comparison: %{target: revspec}}}) when is_binary(revspec), do: nil
 
   defp active_change(%{vcs: %{repo: repo, changes: changes}} = state) do
     with path when is_binary(path) and repo != nil <- active_path(state),
          {:ok, relative} <- Quillex.Buffer.PathIdentity.below(path, repo.root),
-         true <- Enum.any?(changes, &(&1.path == relative)) do
+         true <- Enum.any?(changes, &(&1.path == relative and &1.area != :staged)) do
       relative
     else
       _not_a_change -> nil
@@ -5092,11 +5093,11 @@ defmodule Quillex.RootScene do
         scene
 
       change ->
-        VcsStore.select(change.path)
+        VcsStore.select(change.path, change.area)
         scene = assign(scene, state: %{scene.assigns.state | landing: nil, unopened: nil})
 
         cond do
-          vcs.comparison.target != :working_copy ->
+          vcs.comparison.target != :working_copy or change.area == :staged ->
             show_changed_revision(scene, change, keyboard, at)
 
           ChangesPaneModel.openable?(change) ->
@@ -5111,7 +5112,9 @@ defmodule Quillex.RootScene do
   # There is a list where there was none. If one was selected before, the target
   # has just become the working copy, and that file may be in no tab.
   defp open_working_file(%{assigns: %{state: %{vcs: vcs}}} = scene) do
-    change = vcs.selected && Enum.find(vcs.changes, &(&1.path == vcs.selected))
+    change =
+      vcs.selected &&
+        Enum.find(vcs.changes, &(Quillex.VCS.Change.key(&1) == {vcs.area, vcs.selected}))
 
     if vcs.active? and vcs.comparison.target == :working_copy and change != nil,
       do: open_change(scene, ChangesPaneModel.row_id(change), :side_pane),
@@ -5148,7 +5151,7 @@ defmodule Quillex.RootScene do
   # The editor area follows the diff, the open document and the list.
   defp recompare(scene) do
     %{diff: diff, vcs: vcs} = state = scene.assigns.state
-    change = Enum.find(vcs.changes, &(&1.path == diff.path))
+    change = Enum.find(vcs.changes, &(Quillex.VCS.Change.key(&1) == {diff.area, diff.path}))
     active_is_change? = diff.state == :waiting and active_change(state) != nil
 
     layout =
