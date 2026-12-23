@@ -4510,7 +4510,11 @@ defmodule Quillex.RootScene do
     cursor_pos = get_buffer_cursor(scene)
 
     # Get first visible line for scroll preservation during word wrap toggle
-    first_visible_line = get_first_visible_line(scene)
+    first_visible_line =
+      case new_state.leaving_from do
+        nil -> get_first_visible_line(scene)
+        line -> line
+      end
 
     # Update the IconMenu checkmarks to reflect new state
     new_menus = Quillex.RootScene.Renderizer.build_menus(new_state)
@@ -4531,7 +4535,12 @@ defmodule Quillex.RootScene do
       Quillex.RootScene.Renderizer.render(scene.assigns.graph, scene, old_state, new_state)
 
     # Remove the temporary restore keys from state
-    final_state = %{new_state | _restore_cursor: nil, _restore_first_visible_line: nil}
+    final_state = %{
+      new_state
+      | _restore_cursor: nil,
+        _restore_first_visible_line: nil,
+        leaving_from: nil
+    }
 
     new_scene =
       scene
@@ -4972,9 +4981,14 @@ defmodule Quillex.RootScene do
     close_menu(scene)
     ViewStore.open_changes()
 
-    assign(scene, state: %{scene.assigns.state | changes_take_keyboard?: true})
+    assign(scene,
+      state: %{scene.assigns.state | changes_take_keyboard?: true, leaving_from: nil}
+    )
   end
 
+  # In between the text is wrapped at a width it will not keep, and scrolled to
+  # hold the caret in sight: the line to come back to is the one at the top now.
+  #
   # The sidebar goes last. The editor's component is replaced with it, and
   # must be put back where the old one was: that has to be measured when the
   # comparison is off the screen, not on its way off it.
@@ -4986,7 +5000,10 @@ defmodule Quillex.RootScene do
       scene.assigns.state
       | changes_take_keyboard?: false,
         landing: nil,
-        base_asked: nil
+        base_asked: nil,
+        # Only the sidebar's closing uses it up.
+        leaving_from:
+          if(scene.assigns.state.side_mode == :changes, do: get_first_visible_line(scene))
     }
 
     scene |> assign(state: state) |> grant_keyboard(:buffer) |> close_changes_once_off()

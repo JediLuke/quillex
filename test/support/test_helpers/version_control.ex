@@ -239,6 +239,41 @@ defmodule Quillex.TestHelpers.VersionControl do
 
   def menu_item(menu, id), do: Enum.find(menu_items(menu), &(&1.id == id))
 
+  @doc """
+  What the root scene is sent while `fun` runs, less the input it asked the
+  driver for and what asks for its state, as this module does all the time.
+  """
+  def root_hears(fun) do
+    root = Process.whereis(Quillex.RootScene)
+    :erlang.trace(root, true, [:receive])
+    fun.()
+    settle()
+    :erlang.trace(root, false, [:receive])
+    :erlang.trace_delivered(root)
+
+    receive do
+      {:trace_delivered, ^root, _ref} -> :ok
+    end
+
+    Enum.reject(heard([]), fn
+      {:"$gen_cast", {:user_input, _}} -> true
+      {:"$gen_cast", input} when elem(input, 0) == :_input -> true
+      {:"$gen_call", _from, _request} -> true
+      {:system, _from, _request} -> true
+      {reference, _answer} when is_reference(reference) -> true
+      {[:alias | _], _answer} -> true
+      _other -> false
+    end)
+  end
+
+  defp heard(messages) do
+    receive do
+      {:trace, _pid, :receive, message} -> heard([message | messages])
+    after
+      0 -> Enum.reverse(messages)
+    end
+  end
+
   @doc "Wait for a condition; true, or false when the time is up."
   def wait_until(fun, timeout \\ 5_000),
     do: poll(fun, System.monotonic_time(:millisecond) + timeout)

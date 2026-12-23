@@ -76,6 +76,9 @@ defmodule Quillex.RootScene.State do
             landing: nil,
             # The change that was chosen and could not be opened: %{path:, reason:}.
             unopened: nil,
+            # The line at the top of the document when the mode was left, until
+            # the sidebar has closed as well.
+            leaving_from: nil,
             # The "Compare against" dialog while it is open: what
             # Quillex.GUI.BasePickerModel.new/0 gives, and who had the keyboard
             # (`back_to`). `base_asked` is the lack of a base it has opened

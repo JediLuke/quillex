@@ -318,4 +318,28 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
 
     assert ScenicWidgets.RowPane.State.row_count(state) == 3
   end
+
+  describe "going through the files" do
+    test "is in the order of the list, or of the tree with its folders open" do
+      changes = [change("z.ex"), change("lib/b.ex"), change("a.ex")]
+      assert Model.order(vcs(changes)) == ["a.ex", "lib/b.ex", "z.ex"]
+      # In the tree folders come first, and a shut one is no reason to skip.
+      shut = in_tree(vcs(changes), %{collapsed: MapSet.new(["lib/"])})
+      assert Model.order(shut) == ["lib/b.ex", "a.ex", "z.ex"]
+      assert Model.order(in_tree(vcs(changes), %{filter: "b."})) == ["lib/b.ex"]
+    end
+
+    test "stops at the ends, and starts there when no listed file is selected" do
+      vcs = vcs([change("a"), change("b"), change("c")])
+      ids = Model.order(vcs)
+      on = &Model.beside(ids, %{vcs | selected: &1}, &2)
+      assert on.("a", :next) == "b"
+      assert on.("c", :next) == nil
+      assert on.("b", :previous) == "a"
+      assert on.("a", :previous) == nil
+      assert on.(nil, :next) == "a"
+      assert on.(nil, :previous) == "c"
+      assert Model.beside([], vcs, :next) == nil
+    end
+  end
 end

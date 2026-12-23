@@ -19,39 +19,6 @@ defmodule Quillex.VcsLiveDiffSpex do
     settle()
   end
 
-  # Every message the root scene is sent while `fun` runs.
-  defp root_hears(fun) do
-    root = Process.whereis(Quillex.RootScene)
-    :erlang.trace(root, true, [:receive])
-    fun.()
-    settle()
-    :erlang.trace(root, false, [:receive])
-    :erlang.trace_delivered(root)
-    assert_receive {:trace_delivered, ^root, _}
-    heard([])
-  end
-
-  defp heard(acc) do
-    receive do
-      {:trace, _pid, :receive, message} -> heard([message | acc])
-    after
-      0 -> Enum.reverse(acc)
-    end
-  end
-
-  # The driver tells every scene about input it asked for, and this process
-  # asks for state; neither has to do with the comparison.
-  defp about_the_document(messages) do
-    Enum.reject(messages, fn
-      {:"$gen_cast", {:user_input, _}} -> true
-      {:"$gen_cast", {:_input, _, _, _}} -> true
-      {:"$gen_cast", {:_input, _, _}} -> true
-      {:system, _from, _request} -> true
-      {:"$gen_call", _from, _request} -> true
-      message -> not (inspect(message) =~ ~r/radix_diff|radix_pane|radix_decor|text_changed/)
-    end)
-  end
-
   spex "A live comparison" do
     scenario "typing" do
       given_ "a changed file side by side", context do
@@ -123,7 +90,12 @@ defmodule Quillex.VcsLiveDiffSpex do
             assert wait_until(fn -> base().decorations.marks[60] == "~" end)
           end)
 
-        assert about_the_document(messages) == []
+        # Once, that the document has unsaved changes. Five letters, and the
+        # comparison made again, are none of its business.
+        assert Enum.all?(messages, &match?({_, {:radix_buffers, _, _}}, &1)),
+               inspect(messages, limit: 20)
+
+        assert length(messages) <= 1
         Probes.send_keys("z", ["ctrl"])
         settle()
         {:ok, context}
