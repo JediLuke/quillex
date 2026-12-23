@@ -2117,6 +2117,7 @@ defmodule Quillex.RootScene do
     "vcs_whitespace" => :whitespace,
     "vcs_ignore_blank_lines" => :ignore_blank_lines,
     "vcs_intraline" => :intraline,
+    "vcs_collapse_unchanged" => :collapse_unchanged,
     "vcs_include_untracked" => :include_untracked
   }
 
@@ -2482,6 +2483,17 @@ defmodule Quillex.RootScene do
 
   def handle_event({:scrolled, :base_pane, offsets}, _from, scene) do
     Scenic.Scene.put_child(scene, :buffer_pane, {:scroll_to, offsets})
+    {:noreply, scene}
+  end
+
+  # Lines hidden as unchanged: clicked, or come upon by a caret.
+  def handle_event({:collapsed_clicked, pane, line}, _from, scene) do
+    DiffStore.show_lines(side(pane), line, :run)
+    {:noreply, scene}
+  end
+
+  def handle_event({:hidden_line_reached, pane, line}, _from, scene) do
+    DiffStore.show_lines(side(pane), line, :around)
     {:noreply, scene}
   end
 
@@ -5293,6 +5305,9 @@ defmodule Quillex.RootScene do
     ViewStore.show_status(Comparison.refusal(scene.assigns.state.diff, side), :info)
     scene
   end
+
+  defp side(:base_pane), do: :left
+  defp side(:buffer_pane), do: :right
 
   defp say_covered(scene) do
     ViewStore.show_status("There is no text of this file to do that in", :info)

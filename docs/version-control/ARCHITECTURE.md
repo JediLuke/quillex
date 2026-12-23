@@ -399,6 +399,15 @@ that side too, into a read-only buffer in a tab of its own, one tab for whicheve
 file is on show; it closes the tab, and goes back to the one before it, when the
 target is the working copy again or the mode is left.
 
+With "Collapse unchanged lines" on, `Quillex.Diff.Collapse` goes over each new
+alignment before the panes are given it. It works in rows, of which both sides
+have as many, so it hides the same ones on each. The store keeps the alignment as
+it was: a click or the option redraws without comparing. The panes say which row
+was clicked (`{:collapsed_clicked, id, line}`) or which hidden line a caret has
+come to (`{:hidden_line_reached, id, line}`), and RootScene passes that on to
+`DiffStore.show_lines/3`. What was opened is kept in lines of the base, whose
+numbers typing does not change.
+
 The decoration sources publish `nil` when no diff is on show; a TextField
 with a `nil` decoration draws exactly as it does today.
 
@@ -473,7 +482,8 @@ decoration_source: atom | nil          # a Scenic.PubSub source, like highlight_
   fill:    %{source_line => n},        # blank rows before that line; line_count + 1 = after the last
   line_bg: %{source_line => :added | :removed | :changed},
   ranges:  %{source_line => [{from, to_exclusive, kind}]},
-  marks:   %{source_line => String.t()}      # one gutter character
+  marks:   %{source_line => String.t()},     # one gutter character
+  collapsed: %{first_line => %{count: n, label: String.t()}}   # drawn as one row
 } | nil
 # new colours (host supplies; the widget has neutral defaults)
 colors: %{..., decor_added:, decor_removed:, decor_changed:, decor_added_strong:,

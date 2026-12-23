@@ -113,7 +113,19 @@ defmodule Quillex.GUI.PaletteTest do
 
   test "a comparison's styles name every kind of line" do
     styles = Palette.decoration_styles(Palette.get(:alchemical_dark))
-    assert Enum.sort(Map.keys(styles)) == [:added, :changed, :filler_bg, :mark, :removed]
+
+    assert Enum.sort(Map.keys(styles)) ==
+             [:added, :changed, :collapsed_bg, :collapsed_text, :filler_bg, :mark, :removed]
+  end
+
+  test "the row that stands for hidden lines can be read, and is not one of them" do
+    for id <- Palette.ids() do
+      palette = Palette.get(id)
+      %{collapsed_bg: bg, collapsed_text: text} = Palette.decoration_styles(palette)
+      assert contrast(text, bg) >= 4.5, "#{id} text: #{contrast(text, bg)}"
+      assert contrast(bg, palette.editor_bg) >= 1.2, "#{id}: #{contrast(bg, palette.editor_bg)}"
+      assert bg != palette.diff_filler
+    end
   end
 
   # Typewriter is made from High Contrast, whose tokens it would inherit in

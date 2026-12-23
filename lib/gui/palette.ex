@@ -128,6 +128,7 @@ defmodule Quillex.GUI.Palette do
       diff_removed_strong: {112, 28, 66},
       diff_changed_strong: {94, 60, 16},
       diff_filler: {92, 76, 190},
+      diff_collapsed: {55, 58, 70},
       diff_mark: {255, 255, 255},
       handle_bg: {55, 60, 72},
       handle_stroke: {105, 115, 135},
@@ -201,6 +202,7 @@ defmodule Quillex.GUI.Palette do
       diff_removed_strong: {240, 160, 172},
       diff_changed_strong: {238, 202, 110},
       diff_filler: {210, 203, 232},
+      diff_collapsed: {186, 177, 220},
       diff_mark: {38, 32, 60},
       handle_bg: {222, 217, 240},
       handle_stroke: {180, 172, 214},
@@ -273,6 +275,7 @@ defmodule Quillex.GUI.Palette do
       diff_removed_strong: {112, 32, 44},
       diff_changed_strong: {82, 60, 0},
       diff_filler: {16, 74, 88},
+      diff_collapsed: {28, 90, 106},
       diff_mark: {238, 232, 213},
       handle_bg: {7, 54, 66},
       handle_stroke: {88, 110, 117},
@@ -345,6 +348,7 @@ defmodule Quillex.GUI.Palette do
       diff_removed_strong: {250, 202, 190},
       diff_changed_strong: {240, 212, 130},
       diff_filler: {228, 220, 196},
+      diff_collapsed: {212, 202, 172},
       diff_mark: {60, 80, 88},
       handle_bg: {238, 232, 213},
       handle_stroke: {147, 161, 161},
@@ -418,6 +422,7 @@ defmodule Quillex.GUI.Palette do
       diff_removed_strong: {172, 34, 34},
       diff_changed_strong: {135, 104, 0},
       diff_filler: {52, 52, 52},
+      diff_collapsed: {0, 50, 110},
       diff_mark: {255, 255, 255},
       handle_bg: {0, 0, 0},
       handle_stroke: {255, 255, 255},
@@ -485,6 +490,7 @@ defmodule Quillex.GUI.Palette do
       diff_removed_strong: {250, 165, 165},
       diff_changed_strong: {245, 210, 90},
       diff_filler: {216, 216, 216},
+      diff_collapsed: {192, 206, 226},
       diff_mark: {0, 0, 0},
       handle_bg: {245, 245, 245},
       handle_stroke: {0, 0, 0},
@@ -526,7 +532,9 @@ defmodule Quillex.GUI.Palette do
       removed: %{bg: p.diff_removed_bg, strong: p.diff_removed_strong},
       changed: %{bg: p.diff_changed_bg, strong: p.diff_changed_strong},
       filler_bg: p.diff_filler,
-      mark: p.diff_mark
+      mark: p.diff_mark,
+      collapsed_bg: p.diff_collapsed,
+      collapsed_text: p.diff_mark
     }
   end
 

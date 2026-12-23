@@ -26,7 +26,7 @@ defmodule Quillex.RadixCache.VcsStore do
           note: nil | {:no_common_ancestor | :shallow | :base_gone | :base_moved, map}
         },
         options: %{algorithm:, whitespace:, ignore_blank_lines:, intraline:,
-                   renames:, include_untracked:},
+                   collapse_unchanged:, renames:, include_untracked:},
         view: %{layout: :list | :tree, filter:, collapsed: MapSet,
                 sort: :path | :name | :status | :most_changed},
         changes: [VCS.Change],           # every one; filtering is the pane's job
@@ -85,6 +85,7 @@ defmodule Quillex.RadixCache.VcsStore do
       whitespace: :all,
       ignore_blank_lines: false,
       intraline: true,
+      collapse_unchanged: false,
       renames: true,
       include_untracked: true
     },
@@ -114,6 +115,7 @@ defmodule Quillex.RadixCache.VcsStore do
     vcs_whitespace: [:options, :whitespace],
     vcs_ignore_blank_lines: [:options, :ignore_blank_lines],
     vcs_intraline: [:options, :intraline],
+    vcs_collapse_unchanged: [:options, :collapse_unchanged],
     vcs_include_untracked: [:options, :include_untracked],
     vcs_changes_view: [:view, :layout],
     vcs_sort: [:view, :sort]
@@ -178,7 +180,10 @@ defmodule Quillex.RadixCache.VcsStore do
   def set_mode(mode) when mode in [:since_branching, :direct],
     do: GenServer.cast(__MODULE__, {:compare, %{mode: mode}})
 
-  @doc "Set one of the snapshot's `options`. All but `:intraline` compare again."
+  @doc """
+  Set one of the snapshot's `options`. All but `:intraline` and
+  `:collapse_unchanged`, which are how a file is drawn, compare again.
+  """
   def set_option(option, value) do
     if not valid_option?(option, value),
       do: raise(ArgumentError, "not an option: #{inspect(option)}, #{inspect(value)}")
@@ -190,7 +195,13 @@ defmodule Quillex.RadixCache.VcsStore do
   defp valid_option?(:whitespace, value), do: value in Options.whitespace_choices()
 
   defp valid_option?(option, value)
-       when option in [:ignore_blank_lines, :intraline, :renames, :include_untracked],
+       when option in [
+              :ignore_blank_lines,
+              :intraline,
+              :collapse_unchanged,
+              :renames,
+              :include_untracked
+            ],
        do: is_boolean(value)
 
   defp valid_option?(_option, _value), do: false
@@ -344,7 +355,7 @@ defmodule Quillex.RadixCache.VcsStore do
     cond do
       unchanged? -> {:noreply, state}
       # Drawn differently, compared the same.
-      option == :intraline -> {:noreply, publish(state)}
+      option in [:intraline, :collapse_unchanged] -> {:noreply, publish(state)}
       true -> {:noreply, run_or_publish(state)}
     end
   end

@@ -1658,6 +1658,12 @@ defmodule Quillex.RootScene.Renderizer do
             },
             %Divider{id: "vcs_show_divider"},
             %Section{id: "vcs_show", label: "SHOW"},
+            %Toggle{
+              id: "vcs_collapse_unchanged",
+              label: "Collapse unchanged lines",
+              checked?: vcs.options.collapse_unchanged,
+              tooltip: "Hide long runs of lines that are the same. A click shows them again."
+            },
             %Segmented{
               id: "vcs_changes_view",
               label: "Files as",

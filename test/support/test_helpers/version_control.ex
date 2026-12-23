@@ -258,6 +258,7 @@ defmodule Quillex.TestHelpers.VersionControl do
     Enum.reject(heard([]), fn
       {:"$gen_cast", {:user_input, _}} -> true
       {:"$gen_cast", input} when elem(input, 0) == :_input -> true
+      input when elem(input, 0) == :_input -> true
       {:"$gen_call", _from, _request} -> true
       {:system, _from, _request} -> true
       {reference, _answer} when is_reference(reference) -> true

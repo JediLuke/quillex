@@ -95,6 +95,7 @@ defmodule Quillex.SettingsFileTest do
       |> put_in([:options, :algorithm], :histogram)
       |> put_in([:options, :whitespace], :amount)
       |> put_in([:options, :include_untracked], false)
+      |> put_in([:options, :collapse_unchanged], true)
       |> put_in([:view, :layout], :tree)
       |> put_in([:view, :sort], :name)
       |> put_in([:comparison, :base], "main")
@@ -106,6 +107,7 @@ defmodule Quillex.SettingsFileTest do
              vcs_whitespace: :amount,
              vcs_ignore_blank_lines: false,
              vcs_intraline: true,
+             vcs_collapse_unchanged: true,
              vcs_include_untracked: false,
              vcs_changes_view: :tree,
              vcs_sort: :name

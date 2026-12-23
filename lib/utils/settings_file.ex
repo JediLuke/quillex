@@ -59,6 +59,7 @@ defmodule Quillex.SettingsFile do
     :vcs_whitespace,
     :vcs_ignore_blank_lines,
     :vcs_intraline,
+    :vcs_collapse_unchanged,
     :vcs_changes_view,
     :vcs_sort,
     :vcs_include_untracked

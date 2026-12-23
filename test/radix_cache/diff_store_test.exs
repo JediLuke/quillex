@@ -37,6 +37,7 @@ defmodule Quillex.RadixCache.DiffStoreTest do
     on_exit(fn ->
       VcsStore.leave()
       VcsStore.set_option(:whitespace, :all)
+      VcsStore.set_option(:collapse_unchanged, false)
       VcsStore.sync()
       eventually(fn -> DiffStore.get_state().state == :none end)
 
@@ -129,7 +130,8 @@ defmodule Quillex.RadixCache.DiffStoreTest do
              fill: %{4 => 1},
              line_bg: %{2 => :changed},
              marks: %{2 => "~"},
-             ranges: %{}
+             ranges: %{},
+             collapsed: %{}
            }
 
     assert decorations(:main) == %{
@@ -138,7 +140,8 @@ defmodule Quillex.RadixCache.DiffStoreTest do
              fill: %{},
              line_bg: %{2 => :changed, 4 => :added},
              marks: %{2 => "~", 4 => "+"},
-             ranges: %{}
+             ranges: %{},
+             collapsed: %{}
            }
 
     assert %{uuid: ^base_uuid, data: ["one", "two", "three", ""], read_only?: true} =
@@ -383,6 +386,75 @@ defmodule Quillex.RadixCache.DiffStoreTest do
     open(scratch, "a.txt")
     wait_for("a.txt", :ready)
     assert decorations(:main).line_count == 5
+  end
+
+  # A hundred lines, of which the first and the fifty-first are changed.
+  defp show_long(scratch) do
+    lines = for n <- 1..100, do: "#{n}\n"
+    ScratchRepo.commit_files(scratch, %{"long.txt" => lines}, "long")
+    changed = lines |> List.replace_at(0, "one\n") |> List.replace_at(50, "fifty-one\n")
+    ScratchRepo.write(scratch, "long.txt", changed)
+    VcsStore.set_mode(:direct)
+    VcsStore.set_base("work")
+    VcsStore.await_idle()
+    show(scratch, "long.txt")
+  end
+
+  defp hidden(pane),
+    do: Map.new(decorations(pane).collapsed, fn {at, run} -> {at, run.count} end)
+
+  test "unchanged lines are collapsed on both sides without a new comparison", %{
+    scratch: scratch
+  } do
+    {_ref, view} = show_long(scratch)
+    assert hidden(:main) == %{}
+
+    VcsStore.set_option(:collapse_unchanged, true)
+    eventually(fn -> hidden(:main) == %{5 => 43, 55 => 47} end)
+    assert hidden(:base) == %{5 => 43, 55 => 47}
+    assert DiffStore.get_state().generation == view.generation
+
+    VcsStore.set_option(:collapse_unchanged, false)
+    eventually(fn -> hidden(:main) == %{} end)
+    assert hidden(:base) == %{}
+  end
+
+  test "what is opened stays open while the text is edited, until the option is set again", %{
+    scratch: scratch
+  } do
+    {ref, _view} = show_long(scratch)
+    VcsStore.set_option(:collapse_unchanged, true)
+    eventually(fn -> hidden(:main) == %{5 => 43, 55 => 47} end)
+
+    DiffStore.show_lines(:right, 60, :run)
+    DiffStore.show_lines(:left, 20, :around)
+    DiffStore.show_lines(:left, 51, :run)
+    eventually(fn -> hidden(:main) == %{5 => 12, 24 => 24} end)
+
+    edit(ref, [{:set_cursor, {1, 1}}, {:insert, "zero\n", :at_cursor}])
+    eventually(fn -> hidden(:main) == %{6 => 12, 25 => 24} end)
+    assert hidden(:base) == %{5 => 12, 24 => 24}
+
+    VcsStore.set_option(:collapse_unchanged, false)
+    VcsStore.set_option(:collapse_unchanged, true)
+    eventually(fn -> hidden(:main) == %{6 => 43, 56 => 47} end)
+  end
+
+  test "a click that is late, or with nothing collapsed, shows nothing and harms nothing", %{
+    scratch: scratch
+  } do
+    store = Process.whereis(DiffStore)
+    DiffStore.show_lines(:right, 60, :run)
+    {ref, _view} = show_long(scratch)
+    DiffStore.show_lines(:right, 60, :run)
+    VcsStore.set_option(:collapse_unchanged, true)
+    eventually(fn -> hidden(:main) == %{5 => 43, 55 => 47} end)
+
+    edit(ref, [:select_all, {:insert, "all of it", :at_cursor}])
+    DiffStore.show_lines(:right, 60, :run)
+    eventually(fn -> decorations(:main).line_count == 1 end)
+    assert hidden(:main) == %{}
+    assert Process.whereis(DiffStore) == store
   end
 
   test "a base that moves replaces the document without closing the diff", %{scratch: scratch} do

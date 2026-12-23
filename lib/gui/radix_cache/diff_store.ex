@@ -63,6 +63,14 @@ defmodule Quillex.RadixCache.DiffStore do
   `BufferManager`: a cursor, selection, search and copy, but no tab and no
   save. This store starts and stops it, and tells `PaneStore.Base` to show it.
 
+  ## Unchanged lines
+
+  With the option `:collapse_unchanged` on, `Quillex.Diff.Collapse` hides them in
+  what the two panes are given, and in nothing else here. What the user has opened
+  (`show_lines/3`), and the lines around the caret, stay open until the file, its
+  base or the option changes: a run must not shut under a caret that has only
+  just left it.
+
   ## The target document
 
   When the target is a revision, not the working copy, there is no document for
@@ -76,7 +84,7 @@ defmodule Quillex.RadixCache.DiffStore do
   alias Quillex.Buffer.{BufferManager, PathIdentity}
   alias Quillex.BufferSupervisor
   alias Quillex.Diff
-  alias Quillex.Diff.Decorations
+  alias Quillex.Diff.{Collapse, Decorations}
   alias Quillex.Files.TextFile
   alias Quillex.RadixCache.{PaneStore, Sources, VcsStore}
   alias Quillex.Structs.BufState
@@ -113,6 +121,15 @@ defmodule Quillex.RadixCache.DiffStore do
   """
   def show_target(path) when is_binary(path), do: GenServer.cast(__MODULE__, {:show_target, path})
 
+  @doc """
+  Show lines that are collapsed: the whole `:run` that `line` of a side is in, or
+  those `:around` it. Nothing happens if that line is not hidden, which may be
+  because the text has changed since whoever asks saw it.
+  """
+  def show_lines(side, line, how)
+      when side in [:left, :right] and is_integer(line) and how in [:run, :around],
+      do: GenServer.cast(__MODULE__, {:show_lines, side, line, how})
+
   @doc "Block until nothing is loading, comparing or waiting to (tests)."
   def await_idle(timeout \\ 5_000), do: GenServer.call(__MODULE__, :await_idle, timeout)
 
@@ -148,6 +165,13 @@ defmodule Quillex.RadixCache.DiffStore do
        back_to: nil,
        # The main pane's document while it is the wanted file, else nil.
        live: nil,
+       # Its caret's line, on every movement and drawn by nobody here.
+       caret: nil,
+       # The comparison on show, before anything in it is collapsed; whether
+       # anything is to be, and the runs of the base's lines that are not.
+       aligned: nil,
+       collapse?: false,
+       opened: [],
        # {uuid, source, wanted path} => is it the wanted file; see showing?/2.
        identity: nil,
        loading: nil,
@@ -181,13 +205,22 @@ defmodule Quillex.RadixCache.DiffStore do
   # The one asked for is on its way, or it is no revision.
   def handle_cast({:show_target, _path}, state), do: {:noreply, state}
 
+  def handle_cast({:show_lines, side, line, how}, %{collapse?: true, aligned: %{}} = state) do
+    case Collapse.open(state.aligned, state.opened, side, line, how) do
+      :shown -> {:noreply, state}
+      {:ok, lines} -> {:noreply, redraw_if_current(%{state | opened: [lines | state.opened]})}
+    end
+  end
+
+  def handle_cast({:show_lines, _side, _line, _how}, state), do: {:noreply, state}
+
   # The comparison, the selection or an option changed; or nothing we follow did.
   @impl true
   def handle_info({{Scenic.PubSub, :data}, {:radix_vcs, vcs, _ts}}, state) do
     wanted = settled(wanted(vcs), vcs, state.wanted)
     options = VcsStore.diff_options(vcs.options)
     asked_before = {state.wanted, state.options}
-    state = %{state | options: options}
+    state = collapse(%{state | options: options}, vcs.options.collapse_unchanged)
 
     cond do
       # Something failed, and VcsStore has just looked again: so do we.
@@ -217,6 +250,7 @@ defmodule Quillex.RadixCache.DiffStore do
 
   def handle_info({{Scenic.PubSub, :data}, {:radix_pane_main, buf, _ts}}, state) do
     {showing?, state} = showing?(state, buf)
+    state = %{state | caret: if(showing?, do: buf.cursor.line)}
     live = if showing?, do: %{uuid: buf.uuid, lines: buf.data, line_ending: buf.line_ending}
 
     cond do
@@ -485,7 +519,11 @@ defmodule Quillex.RadixCache.DiffStore do
         # The same text under another revision: its cursor and scroll stay.
         %{state | base: Map.merge(state.base, base)}
       else
-        replace_base(state, Map.put(base, :uuid, start_base(wanted, lines, line_ending)))
+        # What was opened is counted in the lines of the one before.
+        replace_base(
+          %{state | opened: []},
+          Map.put(base, :uuid, start_base(wanted, lines, line_ending))
+        )
       end
 
     if target, do: loaded_target(state, target), else: state |> close_target() |> compare()
@@ -605,7 +643,7 @@ defmodule Quillex.RadixCache.DiffStore do
         do: {{:unshowable, :absent}, payload(Diff.all_removed(state.base.lines), state.base)},
         else: {:waiting, nil}
 
-    state
+    %{state | aligned: nil}
     |> stop_comparing()
     |> decorate(base, nil)
     |> publish(Map.merge(no_changes(), %{state: shown, left: left(state), right: nil}))
@@ -638,8 +676,8 @@ defmodule Quillex.RadixCache.DiffStore do
     do: length(lines) > @max_lines or IO.iodata_length(lines) > @max_bytes
 
   defp compared(state, {:ok, aligned}) do
-    state
-    |> decorate(payload(aligned.left, state.base), payload(aligned.right, state.live))
+    %{state | aligned: aligned}
+    |> redraw()
     |> publish(%{
       path: state.wanted.path,
       state: :ready,
@@ -661,6 +699,38 @@ defmodule Quillex.RadixCache.DiffStore do
 
   defp compared(state, {:unshowable, reason}), do: unshowable_now(state, reason)
   defp compared(state, {:error, %Error{} = error}), do: failed(state, error)
+
+  # What the two panes are given of the comparison there is.
+  defp redraw(%{aligned: aligned} = state) do
+    {drawn, state} = if state.collapse?, do: collapsed(state), else: {aligned, state}
+    decorate(state, payload(drawn.left, state.base), payload(drawn.right, state.live))
+  end
+
+  # The caret is never among the lines that are hidden, and where it has been
+  # stays open.
+  defp collapsed(%{aligned: aligned, opened: opened} = state) do
+    opened =
+      case Collapse.open(aligned, opened, :right, state.caret, :around) do
+        :shown -> opened
+        {:ok, lines} -> [lines | opened]
+      end
+
+    {Collapse.apply(aligned, opened), %{state | opened: opened}}
+  end
+
+  defp collapse(%{collapse?: same} = state, same), do: state
+
+  defp collapse(state, collapse?),
+    do: redraw_if_current(%{state | collapse?: collapse?, opened: []})
+
+  # The comparison may be of the text before the last key. Then there is another
+  # on its way, and that one is drawn as is wanted now.
+  defp redraw_if_current(
+         %{aligned: %{}, live: %{}, loading: nil, comparing: nil, debounce: nil} = state
+       ),
+       do: redraw(state)
+
+  defp redraw_if_current(state), do: state
 
   defp target(%{right: nil}), do: :working_copy
   defp target(%{right: right, target: target}), do: "#{right.short} · #{target}"
@@ -699,7 +769,7 @@ defmodule Quillex.RadixCache.DiffStore do
 
   # The file is still the wanted one, so its text is still followed.
   defp without_panes(state, shown, sizes \\ nil) do
-    state
+    %{state | aligned: nil}
     |> stop_tasks()
     |> decorate(nil, nil)
     |> replace_base(nil)
@@ -728,7 +798,17 @@ defmodule Quillex.RadixCache.DiffStore do
     state = if state.base, do: replace_base(state, nil), else: state
 
     view = %{@initial | generation: state.view.generation}
-    %{state | wanted: nil, live: nil, identity: nil, view: view}
+
+    %{
+      state
+      | wanted: nil,
+        live: nil,
+        caret: nil,
+        aligned: nil,
+        opened: [],
+        identity: nil,
+        view: view
+    }
   end
 
   defp no_changes, do: Map.take(@initial, [:hunks, :change_starts, :change_count])

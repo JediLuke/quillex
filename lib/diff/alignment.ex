@@ -10,14 +10,16 @@ defmodule Quillex.Diff.Alignment do
 
   alias Quillex.Diff.{Decorations, Hunk}
 
-  @enforce_keys [:hunks, :left, :right, :change_starts]
-  defstruct [:hunks, :left, :right, :change_starts]
+  @enforce_keys [:hunks, :left, :right, :change_starts, :rows, :change_rows]
+  defstruct [:hunks, :left, :right, :change_starts, :rows, :change_rows]
 
   @type t :: %__MODULE__{
           hunks: [Hunk.t()],
           left: Decorations.t(),
           right: Decorations.t(),
-          change_starts: [{pos_integer(), pos_integer()}]
+          change_starts: [{pos_integer(), pos_integer()}],
+          rows: non_neg_integer(),
+          change_rows: [{row :: pos_integer(), rows :: pos_integer()}]
         }
 
   @doc """
@@ -28,7 +30,8 @@ defmodule Quillex.Diff.Alignment do
   they are passed as `ignored`: they get blank rows and nothing else, and are
   not among the result's `hunks`.
 
-  `change_starts` has a line that exists on both sides for each hunk.
+  `change_starts` has a line that exists on both sides for each hunk, and
+  `change_rows` the rows it takes up, of the `rows` there are on either side.
   """
   @spec build([Hunk.t()], non_neg_integer(), non_neg_integer(), MapSet.t(Hunk.t())) :: t()
   def build(hunks, left_count, right_count, ignored \\ MapSet.new()) do
@@ -42,8 +45,12 @@ defmodule Quillex.Diff.Alignment do
       |> Enum.reduce({left, right}, &level/2)
       |> then(&Enum.reduce(shown, &1, fn h, acc -> mark(h, acc) end))
 
+    {rows, levelled} = Enum.map_reduce(hunks, 0, &place/2)
+
     %__MODULE__{
       hunks: shown,
+      rows: left_count + levelled,
+      change_rows: for({hunk, place} <- Enum.zip(hunks, rows), hunk not in ignored, do: place),
       left: left,
       right: right,
       change_starts:
@@ -60,6 +67,10 @@ defmodule Quillex.Diff.Alignment do
       Decorations.fill(right, Hunk.first_new(hunk) + new, max(old - new, 0))
     }
   end
+
+  # Where a hunk is, below `blank` rows that the left side was given before it.
+  defp place(%Hunk{old_count: old, new_count: new} = hunk, blank),
+    do: {{Hunk.first_old(hunk) + blank, max(old, new)}, blank + max(new - old, 0)}
 
   defp mark(%Hunk{old_count: old, new_count: new} = hunk, {left, right}) do
     paired = min(old, new)

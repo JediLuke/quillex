@@ -39,6 +39,7 @@ defmodule Quillex.VcsSettingsPersistSpex do
         enter!()
         VcsStore.set_option(:algorithm, :minimal)
         VcsStore.set_option(:whitespace, :amount)
+        VcsStore.set_option(:collapse_unchanged, true)
         VcsStore.set_view(:layout, :tree)
         VcsStore.set_view(:sort, :status)
         settle()
@@ -56,7 +57,7 @@ defmodule Quillex.VcsSettingsPersistSpex do
         {:ok, context}
       end
 
-      then_ "the seven choices are in the file, and no comparison is", context do
+      then_ "the eight choices are in the file, and no comparison is", context do
         saved = Quillex.SettingsFile.load()
         assert saved.vcs_algorithm == :minimal
         assert saved.vcs_whitespace == :amount
@@ -64,6 +65,7 @@ defmodule Quillex.VcsSettingsPersistSpex do
         assert saved.vcs_sort == :status
         assert saved.vcs_ignore_blank_lines == false
         assert saved.vcs_intraline == true
+        assert saved.vcs_collapse_unchanged == true
         assert saved.vcs_include_untracked == true
 
         text = File.read!(Quillex.SettingsFile.path())
@@ -87,6 +89,7 @@ defmodule Quillex.VcsSettingsPersistSpex do
         state = VcsStore.get_state()
         assert state.options.algorithm == :minimal
         assert state.options.whitespace == :amount
+        assert state.options.collapse_unchanged
         assert state.view.layout == :tree
         refute state.active?
         assert Quillex.VCS.Git.Exec.call_count() == calls

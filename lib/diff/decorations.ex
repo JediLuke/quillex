@@ -7,10 +7,11 @@ defmodule Quillex.Diff.Decorations do
     * `line_bg` - what happened to a line: `:added`, `:removed` or `:changed`
     * `ranges` - `{from, to_exclusive, kind}` spans of a line, in graphemes from 0
     * `marks` - the character beside a line's number
+    * `collapsed` - runs of lines drawn as one row, by the first of them
   """
 
   @enforce_keys [:line_count]
-  defstruct [:line_count, fill: %{}, line_bg: %{}, ranges: %{}, marks: %{}]
+  defstruct [:line_count, fill: %{}, line_bg: %{}, ranges: %{}, marks: %{}, collapsed: %{}]
 
   @type kind :: :added | :removed | :changed
   @type t :: %__MODULE__{
@@ -18,7 +19,8 @@ defmodule Quillex.Diff.Decorations do
           fill: %{pos_integer() => pos_integer()},
           line_bg: %{pos_integer() => kind()},
           ranges: %{pos_integer() => [{non_neg_integer(), non_neg_integer(), kind()}]},
-          marks: %{pos_integer() => String.t()}
+          marks: %{pos_integer() => String.t()},
+          collapsed: %{pos_integer() => %{count: pos_integer(), label: String.t()}}
         }
 
   @marks %{added: "+", removed: "−", changed: "~"}

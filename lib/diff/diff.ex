@@ -78,7 +78,9 @@ defmodule Quillex.Diff do
       hunks: whole(count, &%Hunk{old_start: 0, old_count: 0, new_start: 1, new_count: &1}),
       left: left,
       right: Decorations.mark(%Decorations{line_count: length(lines)}, 1, count, :added),
-      change_starts: whole(count, fn _count -> {1, 1} end)
+      change_starts: whole(count, fn _count -> {1, 1} end),
+      rows: length(lines),
+      change_rows: whole(count, &{1, &1})
     }
   end
 

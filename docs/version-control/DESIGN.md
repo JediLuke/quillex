@@ -97,6 +97,7 @@ do not appear before it is built: there are no greyed-out promises.
 │   ☑ Detect renames                                    │ ①b
 │ ───────────────────────────────────────────────────── │
 │   SHOW                                                 │
+│   ☐ Collapse unchanged lines                          │ ①c
 │   Files as     [ List | Tree ]                        │ ①
 │   ☐ Hide reviewed files                               │ ③
 │   ☑ Include untracked files                           │ ①
@@ -145,7 +146,7 @@ reported once, in the file's header line ("line endings: LF → CRLF"), not as a
 change on every line.
 
 **What persists.** `vcs_algorithm`, `vcs_whitespace`, `vcs_ignore_blank_lines`,
-`vcs_intraline`, `vcs_changes_view` (list or tree) and `vcs_include_untracked`
+`vcs_intraline`, `vcs_collapse_unchanged`, `vcs_changes_view` (list or tree) and `vcs_include_untracked`
 join the settings that "Save Settings as Default" writes. The base, the target
 and the compare mode do not persist: they are facts about one repository at one
 moment, and a stale base is exactly trap 1 of the brief.
@@ -357,7 +358,12 @@ threshold is a setting in advanced settings, not in the menu.
 - **Folds are opened** on entering the diff and manual folding is disabled in
   both panes. In its place, phase 1c adds **Collapse Unchanged**: runs of more
   than eight unchanged lines fold to one row ("… 212 unchanged lines") on both
-  sides at once, with three lines of context kept around each change.
+  sides at once, with three lines of context kept around each change. Off until
+  chosen. A click on the row shows its lines; a caret that is sent to a hidden
+  line (go to line, find, undo) shows that one and three on either side. What is
+  shown stays so until another file, another base, or the option is set again:
+  no run closes under a caret that has only just left it. Up and Down step over
+  a collapsed row, and a run is never collapsed where the caret is.
 - **Long lines** scroll horizontally, linked.
 
 ### Editing on the working side
