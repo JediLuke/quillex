@@ -1,7 +1,7 @@
 defmodule Quillex.RootScene do
   use Scenic.Scene
   alias Quillex.RootScene
-  alias Quillex.GUI.{ChangesPaneModel, Comparison, QueryEdit}
+  alias Quillex.GUI.{BasePickerModel, ChangesPaneModel, Comparison, QueryEdit}
   alias Quillex.RadixCache.{DiffStore, PaneStore, Sources, VcsStore, ViewStore}
   require Logger
 
@@ -136,6 +136,28 @@ defmodule Quillex.RootScene do
   # never delivers (Scenic uses atom keys like :key_f, not strings like "f").
   # Additionally, "v" is not a GLFW modifier key, so the chord cannot be
   # expressed as a simultaneous modifier combination. Access via File menu only.
+
+  # "Compare against" is a component with the keyboard to itself; here are only
+  # a click beside it, and the way out of the mode it belongs to.
+  defp route_input(
+         {:cursor_button, {_button, 1, _mods, _coords}},
+         :base_picker_backdrop,
+         %{assigns: %{state: %{vcs_picker: %{}}}} = scene
+       ),
+       do: {:noreply, close_base_picker(scene)}
+
+  defp route_input(
+         {:key, {:key_g, 1, [:ctrl, :shift]}},
+         _context,
+         %{assigns: %{state: %{vcs_picker: %{}}}} = scene
+       ) do
+    VcsStore.leave()
+    {:noreply, scene}
+  end
+
+  defp route_input({kind, _}, _context, %{assigns: %{state: %{vcs_picker: %{}}}} = scene)
+       when kind in [:key, :codepoint, :cursor_button, :cursor_scroll],
+       do: {:noreply, scene}
 
   # Go to Line prompt owns the keyboard entirely while it is open. These clauses
   # come FIRST so a digit does not also trip a document shortcut underneath.
@@ -978,6 +1000,7 @@ defmodule Quillex.RootScene do
     {:noreply, drawn} = result
     drawn = drawn |> forget_file_nav() |> put_changes()
     drawn = if entering?, do: grant_keyboard(drawn, :side_pane), else: drawn
+    drawn = put_picker(drawn)
     if offsets, do: Scenic.Scene.put_child(drawn, :buffer_pane, {:scroll_to, offsets})
 
     case {:noreply, drawn} do
@@ -1047,7 +1070,7 @@ defmodule Quillex.RootScene do
     case {old_state.vcs.active?, vcs.active?} do
       {false, true} -> {:noreply, enter_version_control(scene)}
       {true, false} -> {:noreply, leave_version_control(scene)}
-      _unchanged -> {:noreply, scene |> select_if_new(old_state) |> put_changes()}
+      _unchanged -> {:noreply, scene |> select_if_new(old_state) |> put_changes() |> put_picker()}
     end
   end
 
@@ -1404,7 +1427,8 @@ defmodule Quillex.RootScene do
       state.show_search_bar or state.show_unsaved_prompt or state.show_file_picker or
       state.show_nav_delete_prompt or state.show_save_settings_prompt or
       state.show_save_replace_prompt or state.show_project_replace_prompt or
-      Map.get(state, :show_about, false) or Map.get(state, :show_shortcuts, false)
+      Map.get(state, :show_about, false) or Map.get(state, :show_shortcuts, false) or
+      state.vcs_picker != nil
   end
 
   defp do_dispatch_to_active_buffer(scene, action) do
@@ -1549,12 +1573,10 @@ defmodule Quillex.RootScene do
 
   def handle_cast({:action, :toggle_version_control}, scene), do: toggle_version_control(scene)
 
-  # Where the picker for the two sides of the comparison will open.
-  def handle_cast({:action, picker}, scene) when picker in [:vcs_pick_base, :vcs_pick_target] do
-    Quillex.RadixCache.ViewStore.show_status(
-      "Choosing what to compare against is not built yet",
-      :info
-    )
+  def handle_cast({:action, :vcs_pick_base}, scene), do: {:noreply, open_base_picker(scene)}
+
+  def handle_cast({:action, :vcs_pick_target}, scene) do
+    ViewStore.show_status("Choosing what to compare is not built yet", :info)
 
     {:noreply, scene}
   end
@@ -2228,6 +2250,9 @@ defmodule Quillex.RootScene do
       "vcs_other_side" ->
         {:noreply, other_side(scene)}
 
+      "vcs_base" ->
+        {:noreply, open_base_picker(scene)}
+
       "file_nav" ->
         Quillex.RadixCache.ViewStore.toggle_file_nav()
         {:noreply, scene}
@@ -2471,6 +2496,29 @@ defmodule Quillex.RootScene do
       {:replace_mode_requested, _id} -> show_search_bar(scene, replace_mode: true)
       history when history in [:undo, :redo] -> {:noreply, to_working(scene, history)}
       _typing -> {:noreply, refuse_edit(scene)}
+    end
+  end
+
+  # ── "Compare against": the only pane of rows there is to hear while open ──
+
+  def handle_event(event, _from, %{assigns: %{state: %{vcs_picker: %{} = picker}}} = scene)
+      when elem(event, 0) == :row_pane do
+    case event do
+      {:row_pane, act, id} when act in [:activate, :preview] ->
+        VcsStore.set_base(BasePickerModel.revision(scene.assigns.state.vcs, id))
+        {:noreply, close_base_picker(scene)}
+
+      {:row_pane, :toggle, section} ->
+        {:noreply, change_picker(scene, BasePickerModel.toggle(picker, section))}
+
+      {:row_pane, :filter_changed, text} ->
+        {:noreply, change_picker(scene, %{picker | filter: text})}
+
+      {:row_pane, :clipboard_error, operation, reason} ->
+        clipboard_failed(scene, operation, reason)
+
+      {:row_pane, leave} when leave in [:close, :escape] ->
+        {:noreply, close_base_picker(scene)}
     end
   end
 
@@ -4834,6 +4882,84 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
+  # ── What to compare against ──
+
+  defp open_base_picker(scene) do
+    state = scene.assigns.state
+
+    if state.vcs.repo == nil or Quillex.RootScene.Renderizer.modal_open?(state) do
+      scene
+    else
+      VcsStore.load_refs()
+      blur_editors(scene)
+      Scenic.Scene.put_child(scene, :changes_pane, :blur)
+      Scenic.Scene.put_child(scene, :search_bar, :blur)
+      gate_editors(scene, true)
+      scene = clear_hover_under_modal(scene)
+
+      picker = Map.put(BasePickerModel.new(), :back_to, state.keyboard_owner)
+      state = %{scene.assigns.state | vcs_picker: picker, keyboard_owner: :base_picker}
+      graph = Quillex.RootScene.Renderizer.add_base_picker(scene.assigns.graph, state)
+      scene |> assign(state: state, graph: graph) |> push_graph(graph)
+    end
+  end
+
+  defp close_base_picker(%{assigns: %{state: %{vcs_picker: nil}}} = scene), do: scene
+
+  defp close_base_picker(scene) do
+    %{vcs_picker: %{back_to: owner}} = state = scene.assigns.state
+    graph = Scenic.Graph.delete(scene.assigns.graph, :base_picker_dialog)
+
+    scene
+    |> assign(state: %{state | vcs_picker: nil, base_asked: asked_still(state)}, graph: graph)
+    |> push_graph(graph)
+    |> grant_keyboard(owner)
+  end
+
+  # Asked and closed, it is not asked again until there has been a base.
+  defp asked_still(state), do: if(lacking_base(state) != nil, do: state.base_asked)
+
+  defp change_picker(scene, picker) do
+    state = %{scene.assigns.state | vcs_picker: picker}
+    model = Quillex.RootScene.Renderizer.base_picker_model(state)
+    Scenic.Scene.put_child(scene, :base_picker, {:set_model, model})
+    assign(scene, state: state)
+  end
+
+  # After the store has said something: the names it was asked for, or that
+  # there is nothing to compare with, and then the user is asked. Not before
+  # the sidebar is there: the editor is replaced with it, on top of a dialog.
+  defp put_picker(%{assigns: %{state: %{vcs_picker: nil} = state}} = scene) do
+    lack = lacking_base(state)
+
+    # Under another dialog the question waits: `base_asked` is not set.
+    ask? =
+      lack != nil and lack != state.base_asked and state.side_mode == :changes and
+        not Quillex.RootScene.Renderizer.modal_open?(state)
+
+    cond do
+      ask? -> scene |> assign(state: %{state | base_asked: lack}) |> open_base_picker()
+      lack == nil and state.vcs.load == :idle -> assign(scene, state: %{state | base_asked: nil})
+      true -> scene
+    end
+  end
+
+  # One that opened by itself goes when there is a base after all.
+  defp put_picker(%{assigns: %{state: %{vcs_picker: picker} = state}} = scene) do
+    if state.base_asked != nil and state.vcs.load == :idle and lacking_base(state) == nil,
+      do: close_base_picker(scene),
+      else: change_picker(scene, picker)
+  end
+
+  defp lacking_base(%{vcs: %{load: :idle, repo: repo, status: %{head: head}, comparison: now}})
+       when repo != nil and head != nil do
+    gone? = match?({:base_gone, _}, now.note)
+
+    if now.base == nil or gone?, do: {repo.root, now.base}
+  end
+
+  defp lacking_base(_state), do: nil
+
   # An open menu lies where the list or the editor is about to be redrawn, and
   # its icons are replaced with the layout: it could not say that it closed.
   defp close_menu(scene) do
@@ -4853,8 +4979,16 @@ defmodule Quillex.RootScene do
   # must be put back where the old one was: that has to be measured when the
   # comparison is off the screen, not on its way off it.
   defp leave_version_control(scene) do
+    scene = close_base_picker(scene)
     close_menu(scene)
-    state = %{scene.assigns.state | changes_take_keyboard?: false, landing: nil}
+
+    state = %{
+      scene.assigns.state
+      | changes_take_keyboard?: false,
+        landing: nil,
+        base_asked: nil
+    }
+
     scene |> assign(state: state) |> grant_keyboard(:buffer) |> close_changes_once_off()
   end
 

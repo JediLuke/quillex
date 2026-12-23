@@ -35,7 +35,8 @@ defmodule Quillex.RadixCache.VcsStore do
         touched: MapSet of paths,        # changed since they were last selected
         refs: nil                        # for a picker; see load_refs/0
             | :loading
-            | {:ok, %{refs: [VCS.Ref], behind: %{name => commits}}}
+            | {:ok, %{refs: [VCS.Ref], behind: %{name => commits},
+                      default: name | nil}}     # the base when none is chosen
             | {:error, VCS.Error}
       }
 
@@ -364,7 +365,8 @@ defmodule Quillex.RadixCache.VcsStore do
   defp read_refs(repo, head) do
     with {:ok, refs} <- repo.impl.refs(repo),
          {:ok, behind} <- if(head, do: repo.impl.ancestors(repo), else: {:ok, %{}}),
-         do: {:ok, %{refs: refs, behind: behind}}
+         {:ok, default} <- base(%{base: nil, repo: repo}),
+         do: {:ok, %{refs: refs, behind: behind, default: default}}
   end
 
   # ── Running a comparison ──

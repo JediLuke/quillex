@@ -347,7 +347,10 @@ defmodule Quillex.RadixCache.VcsStoreTest do
 
     VcsStore.load_refs()
     :ok = VcsStore.await_idle()
-    assert %{refs: {:ok, %{refs: refs, behind: behind}}, changes: ^before} = published()
+
+    assert %{refs: {:ok, %{refs: refs, behind: behind, default: "main"}}, changes: ^before} =
+             published()
+
     assert "main" in Enum.map(refs, & &1.name)
     # main has moved on since: HEAD does not contain it.
     assert behind == %{}

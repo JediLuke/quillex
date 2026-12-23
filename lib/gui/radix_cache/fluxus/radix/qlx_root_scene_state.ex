@@ -76,6 +76,12 @@ defmodule Quillex.RootScene.State do
             landing: nil,
             # The change that was chosen and could not be opened: %{path:, reason:}.
             unopened: nil,
+            # The "Compare against" dialog while it is open: what
+            # Quillex.GUI.BasePickerModel.new/0 gives, and who had the keyboard
+            # (`back_to`). `base_asked` is the lack of a base it has opened
+            # for by itself: once is enough.
+            vcs_picker: nil,
+            base_asked: nil,
             # Project search: layout flag mirrors ViewStore; the snapshot
             # (query, scope, results) mirrors ProjectSearchStore.
             show_project_search: false,

@@ -134,9 +134,13 @@ defmodule Quillex.VcsChangesListSpex do
     end
 
     scenario "the header" do
-      then_ "clicking the comparison says the picker is not built", context do
+      then_ "clicking the comparison opens the names there are to compare with", context do
         Probes.click_element("row_pane_header_base")
-        assert wait_until(fn -> Query.text_visible?("not built yet") end)
+        assert wait_until(fn -> child_state(:base_picker) != nil end)
+        settle()
+        Probes.send_keys("escape", [])
+        assert wait_until(fn -> child_state(:base_picker) == nil end)
+        settle()
         {:ok, context}
       end
     end

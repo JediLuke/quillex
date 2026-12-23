@@ -128,7 +128,7 @@ defmodule Quillex.VcsMenuSpex do
         assert child_state(:icon_menu).active_menu == nil
         assert menu_item(:vcs, "vcs_compare").checked?
         assert menu_item(:vcs, "vcs_refresh").enabled?
-        assert menu_item(:vcs, "vcs_base").label == "Base: main"
+        assert menu_item(:vcs, "vcs_base").label == "Base  main ▸"
         assert row_ids() == fixture_paths()
         {:ok, context}
       end

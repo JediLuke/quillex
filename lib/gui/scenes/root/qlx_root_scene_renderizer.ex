@@ -207,6 +207,7 @@ defmodule Quillex.RootScene.Renderizer do
             ),
           else: maybe_update_search_bar(graph, scene, state, search_bar_frame)
       end)
+      |> update_base_picker(scene, old_state, state)
       |> then(fn graph ->
         if raise_top_bar?,
           do: maybe_create_file_nav_resize_handle(graph, state, file_nav_frame),
@@ -237,6 +238,7 @@ defmodule Quillex.RootScene.Renderizer do
       |> maybe_move_side_pane(old_state, state, file_nav_frame)
       |> maybe_update_status_bar(state, status_bar_frame)
       |> maybe_update_search_bar(scene, state, search_bar_frame)
+      |> update_base_picker(scene, old_state, state)
       |> maybe_update_file_nav_resize_handle(state, file_nav_frame)
       |> render_top_bar(scene, old_state, state, top_bar_frame)
     end
@@ -377,6 +379,72 @@ defmodule Quillex.RootScene.Renderizer do
       host_keys: @base_pane_keys
     })
   end
+
+  # ── What to compare against ───────────────────────────────────────────────
+
+  @doc "The \"Compare against\" dialog, drawn over everything there is."
+  def add_base_picker(graph, state) do
+    frame = base_picker_frame(state)
+
+    group(
+      graph,
+      fn graph ->
+        graph
+        # Takes every click that is not on the dialog; the scene closes it.
+        |> rect(state.frame.size.box,
+          id: :base_picker_backdrop,
+          fill: {0, 0, 0, 90},
+          input: [:cursor_button]
+        )
+        |> ScenicWidgets.RowPane.add_to_graph(
+          %{
+            id: :base_picker,
+            frame: frame,
+            model: base_picker_model(state),
+            theme: changes_pane_theme(state),
+            focused: true,
+            filter_text: state.vcs_picker.filter
+          },
+          id: :base_picker,
+          translate: frame.pin.point
+        )
+      end,
+      id: :base_picker_dialog
+    )
+  end
+
+  @doc "What the dialog lists now."
+  def base_picker_model(state),
+    do: Quillex.GUI.BasePickerModel.build(state.vcs, state.vcs_picker, now: DateTime.utc_now())
+
+  defp base_picker_frame(state) do
+    %{width: width, height: height} = state.frame.size
+    w = min(scaled(700, state), width - 2 * scaled(20, state))
+    h = min(scaled(560, state), height - 2 * scaled(45, state))
+    Widgex.Frame.new(pin: {round((width - w) / 2), scaled(45, state)}, size: {w, h})
+  end
+
+  # The window or the theme changed under the open dialog.
+  defp update_base_picker(
+         graph,
+         scene,
+         %{vcs_picker: %{}} = old_state,
+         %{vcs_picker: %{}} = state
+       ) do
+    frame = base_picker_frame(state)
+
+    if base_picker_frame(old_state) != frame,
+      do: Scenic.Scene.put_child(scene, :base_picker, {:update_frame, frame})
+
+    if changes_pane_theme(old_state) != changes_pane_theme(state),
+      do: Scenic.Scene.put_child(scene, :base_picker, {:set_theme, changes_pane_theme(state)})
+
+    graph
+    |> Scenic.Graph.modify(:base_picker_backdrop, &rect(&1, state.frame.size.box, []))
+    |> move_component(:base_picker, frame)
+  end
+
+  defp update_base_picker(graph, _scene, _old_state, _state), do: graph
 
   # ── A comparison ──────────────────────────────────────────────────────────
 
@@ -1594,7 +1662,14 @@ defmodule Quillex.RootScene.Renderizer do
   # Shown, not chosen, until there is a picker to choose it in.
   defp base_row(%{active?: true, comparison: %{base: base}}) when base != nil do
     base = ScenicWidgets.DisplayText.visible(base)
-    [%Item{id: "vcs_base", label: "Base: #{base}", enabled?: false}]
+
+    [
+      %Item{
+        id: "vcs_base",
+        label: "Base  #{base} ▸",
+        tooltip: "Choose another branch, tag or commit to compare against."
+      }
+    ]
   end
 
   defp base_row(_vcs), do: []
@@ -1923,7 +1998,7 @@ defmodule Quillex.RootScene.Renderizer do
       state.show_file_picker or state.show_nav_delete_prompt or
       state.show_save_settings_prompt or state.show_save_replace_prompt or
       state.show_project_replace_prompt or Map.get(state, :show_about, false) or
-      Map.get(state, :show_shortcuts, false)
+      Map.get(state, :show_shortcuts, false) or state.vcs_picker != nil
   end
 
   # The first render has no old state, and no bar.
