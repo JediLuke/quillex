@@ -233,9 +233,6 @@ in phase 1. Hooks, fsmonitor, external diff and textconv do not run.
 
 **Known limits**
 
-- A save, or an outside edit to a file, does not refresh the list (slice 13).
-  The poll sees commits, staging, checkouts and fetches; `VcsStore.refresh/0`
-  sees everything.
 - `touched` compares listed facts (kind, counts, ids), so an edit that leaves a
   working file's line counts the same is missed.
 - Untracked files have no line counts and add nothing to the totals.
@@ -243,8 +240,7 @@ in phase 1. Hooks, fsmonitor, external diff and textconv do not run.
   `{:unshowable, :not_the_working_copy}` for its files (1b).
 - Symlinks are `{:unshowable, :symlink}`, not one line of text as in DESIGN.md.
 - `Intraline` pairs nothing and is not called: `ranges` is always empty (1b).
-- The method is not initialised from the user's `diff.algorithm`, and options
-  are not saved (slice 14).
+- The method is not initialised from the user's `diff.algorithm`.
 - A project folder below the repository's root lists the whole repository.
 - The refs for the base picker are not in the snapshot. `refs/1` starts a
   process, so call it from a task.
@@ -257,3 +253,57 @@ base document is up, and typing latency with a diff on show.
 (untracked included), over the 30 ms expected and inside the 150 ms budget;
 one diff of the 5,359-line root scene, 219 hunks, in 6.7 ms; the poll's
 fingerprint in 0.08 ms.
+
+### 2026-12-23: Phase 1a GUI, part 1
+
+Slices 6, 7, 13, 14 and 15; of 10, everything but the picker; of 11, `F5` and
+Escape; of 12, the tokens. The panes side by side and live (8, 9), the picker,
+next and previous change, `F6` and the gutter marks by eye are not done.
+
+**What works.** The Version Control menu, with every option acting at once;
+Compare Changes (`Ctrl+Shift+G`) and back; the list of changed files, as a list
+or a tree, with its filter; opening a file from it; `F5`; the list following
+files on disk; the six options in Save Settings as Default. Spex 300 to 305.
+
+**Stubs.** Clicking what is compared runs `{:action, :vcs_pick_base}`, which
+says that choosing is not built; `:vcs_pick_target` does the same and nothing
+sends it yet. Base is a grey row in the menu, and there is no Target row. The
+four commands for next and previous change and file are listed in Keyboard
+Shortcuts and do nothing yet. `F6` is not registered.
+
+**Decisions**
+
+| Decision | Why |
+|---|---|
+| The file navigator is captured and restored, not kept alive hidden | A hidden pane would go on taking input and redrawing. `SideNav.State.snapshot/1` gives open folders, selection and scroll. Project search has the same benefit; its own scroll is not kept |
+| `view.expanded` in `VcsStore` is now `view.collapsed` | Folders start open, those of files not seen yet included. A set of open ones cannot say that |
+| `Quillex.Files.WorkingCopySync` is new | `ExternalFileSync` watches open buffers and `NavigatorTreeSync` watches the tree's names, so neither sees an edit to a file in no tab. It reads names, sizes and times once a second while the mode is on (less often if that takes long), and starts git only when they differ |
+| It calls `VcsStore.look_again/0`, not `refresh/0` | The same comparison, but nothing is published unless the answer is another |
+| The list has the keyboard on entering; the editor has it on leaving | The arrow keys work at once |
+| The active file's row is selected when it comes to the front, or when it becomes a change. A tab that is not a change leaves the selection alone | The deleted file being looked at would otherwise be lost |
+| Dragging the sidebar shut leaves the mode | The list is the mode |
+| Alt with Down, Up, PageDown and PageUp are the registered keys for next and previous | They can be changed in `Quillex.Commands` |
+
+**Where it differs from DESIGN.md.** A binary file keeps its status letter and
+has `bin` where the counts go. A repository with no commits gets a sentence, not
+every file as added. Both header lines lead to the base. Not done: the notice
+that the base has moved, the sort menu, "N more changes outside this folder",
+and a switch for finding renames.
+
+**Known limits**
+
+- Changes below `.git`, `_build`, `deps`, `node_modules`, `.elixir_ls` and
+  `.lexical` are seen by `F5` only. A write to an ignored file costs one
+  comparison that changes nothing.
+- Links, submodules, deleted files and names that are not UTF-8 are selected
+  and open no tab. Space opens an ordinary tab, not the preview one.
+- With word wrap on, the editor comes back to the same line, not the same
+  pixel.
+- View > File Navigator, ticked while the list is up, changes what is under it.
+
+**Found on the way.** The current choice of an open select was white on white in
+High Contrast and black on black in Typewriter, View > Theme included.
+
+**Not tested:** macOS; a repository of tens of thousands of files, for the walk
+once a second; the list in Alchemical Light, Solarized and Typewriter by eye
+(contrast is checked by a unit test).
