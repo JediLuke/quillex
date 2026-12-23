@@ -121,6 +121,34 @@ defmodule Quillex.Search.ProjectTest do
     end
   end
 
+  test "a file matching on every line is scanned in one quick pass", %{root: root} do
+    # Each match looked its line up with Enum.at/2: a walk down the line list
+    # per match, quadratic in a file (or a dirty buffer) that matches on every
+    # line (QA B-248).
+    File.write!(Path.join(root, "many.txt"), Enum.map_join(1..60_000, &"needle #{&1}\n"))
+
+    {micros, {:ok, matches}} =
+      :timer.tc(fn -> Backend.Elixir.search(root, "needle", max_results: 100_000) end)
+
+    assert div(micros, 1000) < 1_500, "the scan took #{div(micros, 1000)} ms"
+    assert length(matches) == 60_000
+    assert %Match{line: 60_000, text: "needle 60000"} = List.last(matches)
+  end
+
+  test "a replace over a match on every line checks each one in one quick pass", %{root: root} do
+    # Each match was re-checked against the file with Enum.at/2 before the
+    # splice: quadratic, 1.7 s of a 50,000-line Replace All (QA B-249).
+    path = Path.join(root, "many.txt")
+    File.write!(path, Enum.map_join(1..60_000, &"needle #{&1}\n"))
+    {:ok, matches} = Backend.Elixir.search(root, "needle", max_results: 100_000)
+
+    {micros, result} = :timer.tc(fn -> Project.replace_matches([{path, matches}], "pin") end)
+
+    assert div(micros, 1000) < 1_500, "the replace took #{div(micros, 1000)} ms"
+    assert {:ok, %{files: 1, matches: 60_000}} = result
+    assert File.read!(path) |> String.split("\n") |> Enum.at(59_999) == "pin 60000"
+  end
+
   test "Project.search groups by file", %{root: root} do
     {:ok, files} = Project.search(root, "the")
 
@@ -148,10 +176,205 @@ defmodule Quillex.Search.ProjectTest do
     assert File.read!(a_path) == "a cat\nno match here\nTHE end — the\n"
   end
 
+  # QA B-103: a symlink (or a symlinked folder, walked as a second path) is a
+  # second result for the SAME file. Its matches were spliced again at the
+  # old columns into the already-rewritten text: "the foxglove order" with
+  # foxglove → FOX was saved as "the FOX", " order" gone.
+  test "Project.replace_matches rewrites a file reached by two paths once", %{root: root} do
+    dir = Path.join(root, "alias")
+    File.mkdir_p!(dir)
+    real = Path.join(dir, "notes.txt")
+    File.write!(real, "the foxglove order\n")
+    File.ln_s!("notes.txt", Path.join(dir, "link.txt"))
+
+    {:ok, files} = Project.search(dir, "foxglove")
+    assert length(files) == 2
+
+    assert {:ok, %{files: 1, matches: 1}} = Project.replace_matches(files, "FOX")
+    assert File.read!(real) == "the FOX order\n"
+  end
+
+  # QA B-104: a file another program changed after the search was spliced at
+  # the old columns: "about the foxglove order", with "URGENT " put in front
+  # of it, was saved as "aboFOXoxglove order". A match no longer where it was
+  # found is left alone (the pane re-runs the search after a replace).
+  test "Project.replace_matches leaves a match the disk has moved alone", %{root: root} do
+    path = Path.join(root, "moved.txt")
+    File.write!(path, "about the foxglove order\nfoxglove again\n")
+    {:ok, files} = Project.search(root, "foxglove")
+    {_, [_, _] = matches} = Enum.find(files, fn {p, _} -> p == path end)
+
+    File.write!(path, "URGENT about the foxglove order\nfoxglove again\n")
+
+    assert {:ok, %{files: 1, matches: 1, skipped: 1}} =
+             Project.replace_matches([{path, matches}], "FOX")
+
+    assert File.read!(path) == "URGENT about the foxglove order\nFOX again\n"
+
+    # With Regex on the stale match must not crash the template expansion.
+    File.write!(path, "about the foxglove order\n")
+    search = {"fox(glove)", [regex: true]}
+    {:ok, files} = Project.search(root, "fox(glove)", regex: true)
+    {_, [_] = matches} = Enum.find(files, fn {p, _} -> p == path end)
+    File.write!(path, "URGENT about the foxglove order\n")
+
+    assert {:ok, %{files: 0, matches: 0, skipped: 1}} =
+             Project.replace_matches([{path, matches}], "$1", search)
+
+    assert File.read!(path) == "URGENT about the foxglove order\n"
+  end
+
+  # Waits for `fun` in a task; a FIFO left blocking it is opened by a raw
+  # writer (no file server) so the rest of the suite isn't wedged behind it.
+  defp unless_stuck_on(fifo, fun) do
+    task = Task.async(fun)
+
+    case Task.yield(task, 2_000) do
+      {:ok, result} ->
+        result
+
+      nil ->
+        {:ok, writer} = :file.open(String.to_charlist(fifo), [:write, :raw])
+        :ok = :file.close(writer)
+        Task.await(task)
+        :stuck
+    end
+  end
+
+  # QA B-242: Replace All read and wrote each result file with a bare
+  # File.read / File.write. One that another program swapped for a FIFO since
+  # the search waited forever, and the editor with it (the class of B-105 and
+  # B-236). It is reported instead, as an unreadable file is.
+  test "Project.replace_matches reports a result file swapped for a FIFO", %{root: root} do
+    path = Path.join(root, "swapped.txt")
+    File.write!(path, "the foxglove order\n")
+    {:ok, files} = Project.search(root, "foxglove")
+    {_, [_] = matches} = Enum.find(files, fn {p, _} -> p == path end)
+
+    File.rm!(path)
+    {_, 0} = System.cmd("mkfifo", [path])
+
+    assert {:ok, %{files: 0, matches: 0, failed: [{^path, :not_regular_file}]}} =
+             unless_stuck_on(path, fn -> Project.replace_matches([{path, matches}], "FOX") end)
+  end
+
+  # QA B-242: a result file rewritten in Latin-1 since the search is no longer
+  # the text that was searched. It was spliced and joined back as editor
+  # lines anyway: the replacement in UTF-8 beside the Latin-1, and its line
+  # endings made uniform. Like the editor's own open, it is refused untouched.
+  test "Project.replace_matches leaves a result file that stopped being UTF-8 alone",
+       %{root: root} do
+    path = Path.join(root, "recoded.txt")
+    File.write!(path, "foxglove café\nmore\n")
+    {:ok, files} = Project.search(root, "foxglove")
+    {_, [_] = matches} = Enum.find(files, fn {p, _} -> p == path end)
+
+    latin1 = <<"foxglove caf", 0xE9, "\r\nmore\n">>
+    File.write!(path, latin1)
+
+    assert {:ok, %{files: 0, matches: 0, failed: [{^path, :binary_file}]}} =
+             Project.replace_matches([{path, matches}], "FOX")
+
+    assert File.read!(path) == latin1
+  end
+
+  # QA B-242: the project's .gitignore is read before every search; a FIFO in
+  # its place was waited on forever, so no search ever finished.
+  test "the ignore rules skip a .gitignore that is a FIFO", %{root: root} do
+    fifo = Path.join(root, ".gitignore")
+    {_, 0} = System.cmd("mkfifo", [fifo])
+
+    assert unless_stuck_on(fifo, fn -> Quillex.Search.IgnoreFile.rules(root) end) ==
+             %{ignore: [], unignore: []}
+  end
+
+  # QA B-101: a link back to an ancestor was walked until Linux's 40-link
+  # limit, so one file came back as 40 results (and 40 Replace All targets).
+  test "Project.search does not walk a link back to an ancestor", %{root: root} do
+    dir = Path.join(root, "cycle")
+    File.mkdir_p!(Path.join(dir, "inner"))
+    File.write!(Path.join(dir, "notes.txt"), "the foxglove order\n")
+    File.ln_s!("..", Path.join(dir, "inner/up"))
+
+    assert {:ok, [{path, [_match]}]} = Project.search(dir, "foxglove")
+    assert path == Path.join(dir, "notes.txt")
+  end
+
+  # QA B-128: a result file that can't be written (mode 444) or was deleted
+  # after the search raised inside the search store, after the files before
+  # it were already rewritten. It is reported, and the rest are replaced.
+  test "Project.replace_matches reports a file it can't write", %{root: root} do
+    ro = Path.join(root, "ro.txt")
+    gone = Path.join(root, "gone.txt")
+    File.write!(ro, "the locked\n")
+    File.write!(gone, "the vanished\n")
+    {:ok, files} = Project.search(root, "locked|vanished|cat", regex: true)
+    File.chmod!(ro, 0o444)
+    File.rm!(gone)
+    on_exit(fn -> File.chmod(ro, 0o644) end)
+
+    assert {:ok, %{files: 1, matches: 1, failed: failed}} =
+             Project.replace_matches(files, "X", {"locked|vanished|cat", [regex: true]})
+
+    assert Enum.sort(failed) == [{gone, :enoent}, {ro, :eacces}]
+    assert File.read!(ro) == "the locked\n"
+    assert File.read!(Path.join(root, "lib/a.ex")) =~ "the X\n"
+  end
+
   test "Project.replace_matches skips files with nothing selected", %{root: root} do
     path = Path.join(root, "vendor/c.txt")
     assert {:ok, %{files: 0, matches: 0}} = Project.replace_matches([{path, []}], "a")
     assert File.read!(path) == "the vendor"
+  end
+
+  # Q-009: with Regex on, project replace expands $n / \n / $0 / $$ per match.
+  test "Project.replace_matches expands a regex template per match", %{root: root} do
+    search = {"(t)(he)", [regex: true, case_sensitive: true]}
+    {:ok, files} = Project.search(root, elem(search, 0), elem(search, 1))
+    {a_path, matches} = Enum.find(files, fn {p, _} -> Path.basename(p) == "a.ex" end)
+
+    assert {:ok, %{files: 1, matches: 2}} =
+             Project.replace_matches([{a_path, matches}], "$2\\1$$", search)
+
+    assert File.read!(a_path) == "het$ cat\nno match here\nTHE end — het$\n"
+  end
+
+  # QA B-206: a file that is not open was matched with each line's "\r" still
+  # on it: `.*` took the CRLF's "\r" (that line was saved LF) and `$` never
+  # matched before one.
+  test "Project.replace_matches keeps a CRLF file's line endings", %{root: root} do
+    path = Path.join(root, "crlf.txt")
+    File.write!(path, "TODO one\r\nkeep\r\nTODO two\r\n")
+    search = {"TODO.*", [regex: true]}
+    {:ok, files} = Project.search(root, "TODO.*", regex: true)
+    {_, matches} = Enum.find(files, fn {p, _} -> p == path end)
+
+    assert Enum.map(matches, & &1.matched) == ["TODO one", "TODO two"]
+
+    assert {:ok, %{files: 1, matches: 2}} =
+             Project.replace_matches([{path, matches}], "DONE", search)
+
+    assert File.read!(path) == "DONE\r\nkeep\r\nDONE\r\n"
+  end
+
+  test "trailing spaces stripped by Project.replace_all leave the CRLFs", %{root: root} do
+    path = Path.join(root, "crlf.txt")
+    File.write!(path, "trail  \r\nnone\r\n")
+
+    assert {:ok, [{^path, [%Match{line: 1, col: 6, matched: "  "}]}]} =
+             Project.search(root, " +$", regex: true)
+
+    assert {:ok, %{files: 1, matches: 1}} = Project.replace_all([path], " +$", "", regex: true)
+    assert File.read!(path) == "trail\r\nnone\r\n"
+  end
+
+  test "Project.replace_all expands a regex template on disk", %{root: root} do
+    path = Path.join(root, "vendor/c.txt")
+
+    assert {:ok, %{files: 1, matches: 1}} =
+             Project.replace_all([path], "(\\w+) (\\w+)", "$2 $1 [$0]", regex: true)
+
+    assert File.read!(path) == "vendor the [the vendor]"
   end
 
   test "an exclude glob narrows the search the same way for every backend", %{root: root} do
@@ -400,6 +623,106 @@ defmodule Quillex.Search.ProjectTest do
     assert eventually(&match?(%{status: :idle}, &1)).status == :idle
   end
 
+  # QA B-138: for 150 ms after a keystroke, and until the new search reports,
+  # the rows on screen answer the PREVIOUS query. A Replace then ran the query
+  # in the box over them: an unfinished regex crashed the store.
+  test "a replace right after the query changes rewrites the rows on screen", %{root: root} do
+    on_exit(fn ->
+      ProjectSearchStore.set_option(:regex, false)
+      ProjectSearchStore.sync()
+    end)
+
+    ProjectSearchStore.set_root(root)
+    ProjectSearchStore.set_option(:regex, true)
+    ProjectSearchStore.set_query("th(e)")
+    :ok = ProjectSearchStore.await_idle()
+    store = Process.whereis(ProjectSearchStore)
+
+    ProjectSearchStore.set_query("th(e")
+    ProjectSearchStore.replace_all("[$1]")
+    ProjectSearchStore.sync()
+
+    assert Process.whereis(ProjectSearchStore) == store, "the search store crashed"
+    assert File.read!(Path.join(root, "lib/a.ex")) == "[e] cat\nno match here\n[E] end — [e]\n"
+  end
+
+  # QA B-138: the same race on an OPEN buffer crashed the buffer process, and
+  # it came back as the file on disk: the unsaved edit was gone.
+  test "a replace right after the query changes keeps an open buffer's edits", %{root: root} do
+    open_path = Path.join(root, "lib/deep/b.txt")
+    {:ok, %{buffer_ref: ref}} = Quillex.API.FileAPI.open(open_path)
+
+    on_exit(fn ->
+      ProjectSearchStore.set_option(:regex, false)
+      ProjectSearchStore.sync()
+      Quillex.Buffer.close(ref, :discard)
+      wait_for_closed(ref)
+    end)
+
+    {:ok, _} = Quillex.Buffer.dispatch(ref, [{:insert, "unsaved ", :at_cursor}])
+
+    ProjectSearchStore.set_root(root)
+    ProjectSearchStore.set_option(:regex, true)
+    ProjectSearchStore.set_query("th(e)")
+    :ok = ProjectSearchStore.await_idle()
+
+    ProjectSearchStore.set_query("th(e)x")
+    ProjectSearchStore.replace_all("[$1]")
+    ProjectSearchStore.sync()
+
+    {:ok, snapshot} = Quillex.Buffer.fetch(ref)
+    assert snapshot.lines == ["unsaved and yet [e]"]
+  end
+
+  # QA B-142: an open buffer's matches were spliced blind. The rows refresh
+  # 400 ms after an edit, so a Replace inside that cut into the moved text.
+  test "a replace after an edit moved an open buffer's match leaves it alone", %{root: root} do
+    open_path = Path.join(root, "lib/deep/b.txt")
+    {:ok, %{buffer_ref: ref}} = Quillex.API.FileAPI.open(open_path)
+
+    on_exit(fn ->
+      Quillex.Buffer.close(ref, :discard)
+      wait_for_closed(ref)
+    end)
+
+    ProjectSearchStore.set_root(root)
+    ProjectSearchStore.set_query("the")
+    :ok = ProjectSearchStore.await_idle()
+    eventually(&Enum.any?(&1.files, fn {path, _matches} -> path == open_path end))
+
+    {:ok, _} = Quillex.Buffer.dispatch(ref, [{:insert, "X", :at_cursor}])
+    ProjectSearchStore.replace_file(open_path, "a")
+    ProjectSearchStore.sync()
+
+    {:ok, snapshot} = Quillex.Buffer.fetch(ref)
+    assert snapshot.lines == ["Xand yet the"]
+  end
+
+  # QA B-269: the unsaved-buffer pass dropped the ignore file's negations, so
+  # a rescued file (`*.log` + `!keep.log`) was searched from DISK while it had
+  # unsaved edits, by a fresh search and by the live refresh alike.
+  test "an unsaved negation-rescued file is searched as the editor holds it", %{root: root} do
+    keep = Path.join(root, "keep.log")
+    File.write!(keep, "disk only\n")
+    {:ok, %{buffer_ref: ref}} = Quillex.API.FileAPI.open(keep)
+
+    on_exit(fn ->
+      Quillex.Buffer.close(ref, :discard)
+      wait_for_closed(ref)
+    end)
+
+    {:ok, _} = Quillex.Buffer.dispatch(ref, [{:insert, "the unsaved ", :at_cursor}])
+    opts = [exclude_globs: ["*.log"], unignore_globs: ["keep.log"]]
+
+    {:ok, files} = Project.search(root, "the", opts)
+
+    assert {^keep, [%Match{text: "the unsaved disk only"}]} = List.keyfind(files, keep, 0),
+           "keep.log's unsaved text is not in the results: #{inspect(Enum.map(files, &elem(&1, 0)))}"
+
+    refreshed = Project.refresh_dirty(files, root, "unsaved", opts)
+    assert {^keep, [%Match{matched: "unsaved"}]} = List.keyfind(refreshed, keep, 0)
+  end
+
   # Scenic.PubSub.publish is a send; the retained ETS value lands a moment
   # after the store's reply. Poll for the snapshot we expect.
   defp eventually(predicate, attempts \\ 100) do
@@ -416,5 +739,61 @@ defmodule Quillex.Search.ProjectTest do
         Process.sleep(10)
         eventually(predicate, attempts - 1)
     end
+  end
+
+  # B-331: `File.dir?` and then `File.stat!` on each folder: one deleted
+  # between the two calls (a build or test run churning `tmp/`) raised in the
+  # search task, so the pane showed an error instead of the results.
+  @tag :tmp_dir
+  test "folders created and deleted during the walk never fail the search", %{tmp_dir: root} do
+    File.write!(Path.join(root, "kept.txt"), "needle\n")
+    churners = start_churners(root)
+
+    walks =
+      walk_for(2000, fn ->
+        assert {:ok, [_]} = Backend.Elixir.search(root, "needle", [])
+      end)
+
+    stop_churners(churners)
+    assert walks > 0
+  end
+
+  # Each churner makes all of its folders, then removes them all, so a folder
+  # exists half the time and a removal can land inside a walker's
+  # `File.dir?` → stat gap. (mkdir-then-rmdir of ONE folder at a time left it
+  # alive for microseconds: the walk never met it, QA shift 20261018-160501.)
+  defp start_churners(root) do
+    test = self()
+
+    for c <- 1..3 do
+      dirs = for n <- 1..20, do: Path.join(root, "churn_#{c}_#{n}")
+
+      spawn_link(fn ->
+        send(test, :churning)
+        churn(dirs)
+      end)
+    end
+    |> tap(fn _ -> for _ <- 1..3, do: assert_receive(:churning) end)
+  end
+
+  defp stop_churners(churners) do
+    Enum.each(churners, fn pid ->
+      Process.unlink(pid)
+      Process.exit(pid, :kill)
+    end)
+  end
+
+  defp walk_for(ms, fun) do
+    deadline = System.monotonic_time(:millisecond) + ms
+
+    Stream.repeatedly(fun)
+    |> Stream.take_while(fn _ -> System.monotonic_time(:millisecond) < deadline end)
+    |> Enum.count()
+  end
+
+  defp churn(dirs) do
+    Enum.each(dirs, &File.mkdir/1)
+    Enum.each(dirs, &File.rmdir/1)
+    churn(dirs)
   end
 end

@@ -67,7 +67,7 @@ defmodule Quillex.RootScene.Renderizer do
         FloatingPanel.frame(buffer_frame,
           placement: :top_right,
           margin: margin,
-          size: {scaled(@search_popup_width, state), search_height}
+          size: {search_popup_width(buffer_frame, state), search_height}
         )
       else
         nil
@@ -139,13 +139,47 @@ defmodule Quillex.RootScene.Renderizer do
       # place, and the tab bar cannot be overlapped by anything except the
       # icon-menu dropdown, which IS recreated here and so still lands above
       # it.
+      # The find bar floats over the buffer pane, so it is re-created (to land
+      # above it again) only when the pane is, or when the chrome is rescaled.
+      # A status message appearing or clearing does neither. Re-creating the
+      # bar then wiped the replacement being typed, and handed the next key
+      # to the query field, whose text a fresh bar holds selected.
+      recreate_search_bar? =
+        buffer_pane_geometry_changed?(old_state, state) or
+          old_state.chrome_zoom != state.chrome_zoom
+
+      # The icons and the cursor label are re-added at the END of the graph,
+      # which is ABOVE a modal the root scene added earlier (the file picker,
+      # a confirm dialog). With a modal up they stay where they are: a status
+      # message clearing under the Open picker drew the File icon above its
+      # backdrop, and a click there opened the File menu over the picker
+      # (QA B-122).
+      raise_top_bar? = not modal_open?(state)
+
+      graph = Scenic.Graph.delete(graph, :status_bar)
+
+      # The file nav's resize handle takes input too: re-added above the Open
+      # picker's backdrop, a drag on it resized the tree under the modal
+      # (QA B-127). It stays put with the icons while a modal is up.
       graph =
-        graph
-        |> Scenic.Graph.delete(:status_bar)
-        |> Scenic.Graph.delete(:file_nav_resize_handle_group)
-        |> Scenic.Graph.delete(:search_bar)
-        |> Scenic.Graph.delete(:cursor_pos_label)
-        |> Scenic.Graph.delete(:icon_menu)
+        if raise_top_bar?,
+          do:
+            graph
+            |> Scenic.Graph.delete(:cursor_pos_label)
+            |> Scenic.Graph.delete(:icon_menu)
+            |> Scenic.Graph.delete(:file_nav_resize_handle_group),
+          else: graph
+
+      # The bar about to be re-created says where its carets are, so a zoom
+      # step moves nothing but sizes (QA B-163). Not the hot path: a zoom or
+      # a pane geometry change, never a keystroke.
+      search_bar_carets =
+        if recreate_search_bar? and search_bar_open?(old_state),
+          do: fetch_search_bar_carets(scene),
+          else: %{}
+
+      graph =
+        if recreate_search_bar?, do: Scenic.Graph.delete(graph, :search_bar), else: graph
 
       graph =
         if buffer_pane_geometry_changed?(old_state, state) do
@@ -163,14 +197,37 @@ defmodule Quillex.RootScene.Renderizer do
       |> maybe_update_file_nav(state, file_nav_frame)
       |> maybe_move_side_pane(old_state, state, file_nav_frame)
       |> maybe_create_status_bar(state, status_bar_frame)
-      |> maybe_create_search_bar(state, search_bar_frame)
-      |> maybe_create_file_nav_resize_handle(state, file_nav_frame)
+      |> then(fn graph ->
+        if recreate_search_bar?,
+          do:
+            maybe_create_search_bar(graph, state, search_bar_frame,
+              query_selected: not search_bar_open?(old_state),
+              carets: search_bar_carets
+            ),
+          else: maybe_update_search_bar(graph, scene, state, search_bar_frame)
+      end)
+      |> then(fn graph ->
+        if raise_top_bar?,
+          do: maybe_create_file_nav_resize_handle(graph, state, file_nav_frame),
+          else: graph
+      end)
       |> render_top_bar(scene, old_state, state, top_bar_frame)
     else
       # Incremental updates - z-order preserved
       apply_buffer_pane_settings(scene, old_state, state, actual_buffer_frame)
       apply_file_nav_frame(scene, old_state, state, file_nav_frame)
       apply_theme(scene, old_state, state)
+
+      # A bar opened here (Ctrl+F, Ctrl+H) is added at the END of the graph,
+      # which paints it over the icon menu's dropdowns: the top rows of the
+      # File, Edit and View menus were hidden under it (QA B-124). The icons
+      # are re-added after it, as the z-order path does; never above a modal
+      # (QA B-122).
+      graph =
+        if search_bar_frame != nil and Scenic.Graph.get(graph, :search_bar) == [] and
+             not modal_open?(state),
+           do: Scenic.Graph.delete(graph, :icon_menu),
+           else: graph
 
       graph
       |> maybe_move_buffer_pane(old_state, state, actual_buffer_frame)
@@ -391,6 +448,15 @@ defmodule Quillex.RootScene.Renderizer do
   defp highlight_styles(%{syntax_highlighting: true}), do: Quillex.GUI.Theme.highlight_styles()
   defp highlight_styles(_state), do: %{}
 
+  # Never wider than the editor beside the side pane: in a narrow window the
+  # bar ran left over the pane, covering its × and toggles and taking their
+  # clicks (QA B-165).
+  defp search_popup_width(buffer_frame, state) do
+    pane_w = if side_pane_open?(state), do: state.file_nav_width, else: 0
+    editor_w = buffer_frame.size.width - pane_w - 2 * scaled(@search_popup_margin, state)
+    min(scaled(@search_popup_width, state), max(editor_w, 1))
+  end
+
   @doc "Is anything showing in the sidebar slot?"
   def side_pane_open?(state), do: state.show_file_nav or state.show_project_search
 
@@ -421,7 +487,7 @@ defmodule Quillex.RootScene.Renderizer do
       FloatingPanel.frame(buffer_frame,
         placement: :top_right,
         margin: scaled(@search_popup_margin, state),
-        size: {scaled(@search_popup_width, state), height}
+        size: {search_popup_width(buffer_frame, state), height}
       )
 
     pane_x = if side_pane_open?(state), do: state.file_nav_width, else: 0
@@ -434,14 +500,34 @@ defmodule Quillex.RootScene.Renderizer do
     }
   end
 
-  defp maybe_create_search_bar(graph, _state, nil), do: graph
+  defp maybe_create_search_bar(graph, state, frame, opts \\ [])
 
-  defp maybe_create_search_bar(graph, state, %Widgex.Frame{} = frame) do
+  defp maybe_create_search_bar(graph, _state, nil, _opts), do: graph
+
+  defp maybe_create_search_bar(graph, state, %Widgex.Frame{} = frame, opts) do
     search_bar_data = %{
       id: :search_bar,
       frame: frame,
       query: state.search_query,
       replace_mode: state.show_replace,
+      # A bar re-created over a moved pane (side pane opened, chrome zoomed)
+      # comes back as it was: the replacement typed, the field that had the
+      # keyboard, and the query NOT selected, or the next key would wipe it.
+      replace_query: state.search_replace_query,
+      focused_field: state.search_focused_field,
+      query_selected: Keyword.get(opts, :query_selected, true),
+      carets: Keyword.get(opts, :carets, %{}),
+      # A status message rebuilds the graph and with it this bar: the new
+      # one must not come up holding the keyboard after the document was
+      # clicked, or every key the document handles is answered twice.
+      focused: state.keyboard_owner == :search_bar,
+      # The same rebuild must not reset what the bar shows: a fresh bar said
+      # 0/0 over highlighted matches, and drew Match Case / Regex off while
+      # the search kept running with them.
+      current_match: state.search_current_match,
+      total_matches: state.search_total_matches,
+      case_sensitive: Keyword.fetch!(state.search_opts, :case_sensitive),
+      regex: Keyword.fetch!(state.search_opts, :regex),
       theme: Quillex.GUI.Palette.search_bar_theme(palette(state))
     }
 
@@ -451,6 +537,19 @@ defmodule Quillex.RootScene.Renderizer do
       id: :search_bar,
       translate: frame.pin.point
     )
+  end
+
+  # Two rebuilds in one breath (a zoom key held down) can leave the outgoing
+  # bar in scene.children while it is already stopping: a call to it exits.
+  # Losing the carets then (caret at the end, as before) beats taking the
+  # root scene down over them. Same guard as get_first_visible_line/1.
+  defp fetch_search_bar_carets(scene) do
+    case Scenic.Scene.fetch_child(scene, :search_bar) do
+      {:ok, [%{carets: carets}]} -> carets
+      {:ok, _none_or_several} -> %{}
+    end
+  catch
+    :exit, _stopping -> %{}
   end
 
   # Update search bar (add/remove) without full rebuild
@@ -465,13 +564,22 @@ defmodule Quillex.RootScene.Renderizer do
   defp maybe_update_search_bar(graph, scene, state, %Widgex.Frame{} = frame) do
     case Scenic.Graph.get(graph, :search_bar) do
       [] ->
-        # Need to add search bar - but this changes z-order!
-        # For now, add it (will be below topbar since topbar exists)
+        # Added last, so painted over everything added before it: the
+        # caller re-adds the icon menu after it (QA B-124).
         maybe_create_search_bar(graph, state, frame)
 
       _existing ->
         Scenic.Scene.put_child(scene, :search_bar, {:update_frame, frame})
-        graph
+
+        # The bar draws itself at its own origin; where it sits is this
+        # node's translate. A window resize moves the frame without
+        # re-creating the bar, which stayed at its old place: off a narrowed
+        # window (QA B-152).
+        Scenic.Graph.modify(
+          graph,
+          :search_bar,
+          &Scenic.Primitive.put_transform(&1, :translate, frame.pin.point)
+        )
     end
   end
 
@@ -689,8 +797,11 @@ defmodule Quillex.RootScene.Renderizer do
        do: graph
 
   defp maybe_create_file_nav_resize_handle(graph, state, %Widgex.Frame{} = frame) do
+    # No taller than the drawn bubble (28 while dragged): the pill sits on the
+    # tree's scrollbar column, and an invisible margin above and below it took
+    # presses on the visible thumb, so the drag resized the sidebar (QA B-250).
     hit_width = 32
-    hit_height = 52
+    hit_height = 28
     bubble_size = if state.file_nav_resizing, do: 28, else: 24
     boundary_x = frame.pin.x + frame.size.width
     center_y = frame.pin.y + frame.size.height * 0.9
@@ -719,21 +830,58 @@ defmodule Quillex.RootScene.Renderizer do
           stroke: {1, stroke},
           translate: {(hit_width - bubble_size) / 2, (hit_height - bubble_size) / 2}
         )
-        |> line({{9, 26}, {23, 26}}, id: :file_nav_resize_arrow_shaft, stroke: {2, arrow})
-        |> line({{9, 26}, {13, 22}}, id: :file_nav_resize_arrow_left_up, stroke: {2, arrow})
-        |> line({{9, 26}, {13, 30}}, id: :file_nav_resize_arrow_left_down, stroke: {2, arrow})
-        |> line({{23, 26}, {19, 22}}, id: :file_nav_resize_arrow_right_up, stroke: {2, arrow})
-        |> line({{23, 26}, {19, 30}}, id: :file_nav_resize_arrow_right_down, stroke: {2, arrow})
+        |> line({{9, 14}, {23, 14}}, id: :file_nav_resize_arrow_shaft, stroke: {2, arrow})
+        |> line({{9, 14}, {13, 10}}, id: :file_nav_resize_arrow_left_up, stroke: {2, arrow})
+        |> line({{9, 14}, {13, 18}}, id: :file_nav_resize_arrow_left_down, stroke: {2, arrow})
+        |> line({{23, 14}, {19, 10}}, id: :file_nav_resize_arrow_right_up, stroke: {2, arrow})
+        |> line({{23, 14}, {19, 18}}, id: :file_nav_resize_arrow_right_down, stroke: {2, arrow})
       end,
       id: :file_nav_resize_handle_group,
       translate: {boundary_x - hit_width / 2, center_y - hit_height / 2}
     )
   end
 
+  # Re-added at the END of the graph, so never while a modal is up: it would
+  # land above the modal's backdrop and take drags under it (QA B-127).
   defp maybe_update_file_nav_resize_handle(graph, state, frame) do
-    graph
-    |> Scenic.Graph.delete(:file_nav_resize_handle_group)
-    |> maybe_create_file_nav_resize_handle(state, frame)
+    if modal_open?(state) do
+      graph
+    else
+      graph
+      |> Scenic.Graph.delete(:file_nav_resize_handle_group)
+      |> maybe_create_file_nav_resize_handle(state, frame)
+    end
+  end
+
+  # A modal leaves the pill where it is in the graph (above), so one lit by
+  # a pointer resting on it when a modal opened from the keyboard stayed lit
+  # under the backdrop (QA B-252). The root scene recolours it idle in place
+  # as the modal opens; the state keeps the hover, so the pill lights again
+  # when the modal closes. A no-op when the pill is not drawn.
+  @doc false
+  def idle_file_nav_resize_handle(graph, state) do
+    {fill, stroke, arrow} = Quillex.GUI.Palette.handle_colors(palette(state), :idle)
+
+    graph =
+      Scenic.Graph.modify(graph, :file_nav_resize_bubble, fn primitive ->
+        primitive
+        |> Scenic.Primitive.put_style(:fill, fill)
+        |> Scenic.Primitive.put_style(:stroke, {1, stroke})
+      end)
+
+    Enum.reduce(
+      [
+        :file_nav_resize_arrow_shaft,
+        :file_nav_resize_arrow_left_up,
+        :file_nav_resize_arrow_left_down,
+        :file_nav_resize_arrow_right_up,
+        :file_nav_resize_arrow_right_down
+      ],
+      graph,
+      fn id, graph ->
+        Scenic.Graph.modify(graph, id, &Scenic.Primitive.put_style(&1, :stroke, {2, arrow}))
+      end
+    )
   end
 
   # Create status bar (transient notification strip at bottom of content area)
@@ -750,7 +898,8 @@ defmodule Quillex.RootScene.Renderizer do
       fn g ->
         g
         |> rect({w, h}, fill: bg_color)
-        |> text(msg,
+        # The strip is one line: a newline in a file name is drawn as ␊ (QA B-342)
+        |> text(ScenicWidgets.DisplayText.visible(msg),
           translate: {scaled(8, state), h - scaled(6, state)},
           fill: palette(state).status_fg,
           font_size: scaled(14, state)
@@ -811,29 +960,9 @@ defmodule Quillex.RootScene.Renderizer do
       )
 
     graph
-    |> render_tab_strip_hit(tab_bar_frame)
     |> render_tab_bar(scene, old_state, state, tab_bar_frame)
     |> render_cursor_pos_label(scene, old_state, state, cursor_label_frame)
     |> render_icon_menu(scene, old_state, state, icon_menu_frame)
-  end
-
-  # RootScene's right-click detection for the tab context menu needs the
-  # click delivered to the ROOT scene. Requested :cursor_button never reaches
-  # it — the ViewPort drops requested positional input when the requester's
-  # scene transform cannot be resolved, and the root scene's ("_main_") is
-  # not in scene_transforms — so the strip gets a hit-tested primitive
-  # instead: an invisible rect owned by the root graph, the same pattern as
-  # :file_nav_resize_handle. TabBar still receives its own clicks via
-  # request_input; hit-tested and requested delivery are independent.
-  defp render_tab_strip_hit(graph, frame) do
-    graph
-    |> Scenic.Graph.delete(:tab_strip_hit)
-    |> rect({frame.size.width, frame.size.height},
-      id: :tab_strip_hit,
-      fill: {:color, {0, 0, 0, 0}},
-      input: :cursor_button,
-      translate: frame.pin.point
-    )
   end
 
   defp render_cursor_pos_label(graph, scene, old_state, state, frame) do
@@ -987,7 +1116,13 @@ defmodule Quillex.RootScene.Renderizer do
     # its italics) with no other trace in the buffer list.
     preview_changed = old_state.preview_buf_uuid != new_state.preview_buf_uuid
 
-    buffers_changed or selection_changed or dirty_changed or external_changed or preview_changed
+    # Save As of a clean buffer (an empty untitled one) changes nothing above,
+    # only the name its tab shows.
+    names_changed =
+      Enum.map(old_state.buffers, & &1.name) != Enum.map(new_state.buffers, & &1.name)
+
+    buffers_changed or selection_changed or dirty_changed or external_changed or preview_changed or
+      names_changed
   end
 
   # Helper to create tab bar
@@ -1360,6 +1495,19 @@ defmodule Quillex.RootScene.Renderizer do
     buffer_pane_geometry_changed?(old_state, new_state) or status_bar_changed or
       old_state.chrome_zoom != new_state.chrome_zoom
   end
+
+  # A dialog or picker the root scene draws over everything, with a backdrop.
+  defp modal_open?(state) do
+    state.show_goto_line or state.show_file_finder or state.show_unsaved_prompt or
+      state.show_file_picker or state.show_nav_delete_prompt or
+      state.show_save_settings_prompt or state.show_save_replace_prompt or
+      state.show_project_replace_prompt or Map.get(state, :show_about, false) or
+      Map.get(state, :show_shortcuts, false)
+  end
+
+  # The first render has no old state, and no bar.
+  defp search_bar_open?(nil), do: false
+  defp search_bar_open?(%{show_search_bar: open?}), do: open?
 
   defp buffer_pane_geometry_changed?(nil, _new_state), do: true
 

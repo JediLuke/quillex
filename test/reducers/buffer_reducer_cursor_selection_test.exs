@@ -180,6 +180,33 @@ defmodule Quillex.Buffer.Process.ReducerCursorSelectionTest do
 
       assert result.selection == %{start: {2, 10}, end: {2, 1}}
     end
+
+    # Ctrl+Shift+Home/End. The root used to send the document's end as
+    # coordinates it read a moment earlier; text still on its way to the
+    # buffer was then left out of the selection (QA B-059).
+    test "select_to :doc_end reaches the end of the last line" do
+      buf = %BufState{
+        data: ["first", "second", "last line"],
+        cursor: Cursor.new(2, 3),
+        selection: nil
+      }
+
+      result = Quillex.Buffer.Process.Reducer.process(buf, {:select_to, :doc_end})
+
+      assert result.selection == %{start: {2, 3}, end: {3, 10}}
+    end
+
+    test "select_to :doc_start reaches back to line one, column one" do
+      buf = %BufState{
+        data: ["first", "second", "last line"],
+        cursor: Cursor.new(2, 3),
+        selection: nil
+      }
+
+      result = Quillex.Buffer.Process.Reducer.process(buf, {:select_to, :doc_start})
+
+      assert result.selection == %{start: {2, 3}, end: {1, 1}}
+    end
   end
 
   describe "word deletion" do
@@ -222,6 +249,25 @@ defmodule Quillex.Buffer.Process.ReducerCursorSelectionTest do
       assert result.cursor.col == 7
     end
 
+    test "Ctrl+Backspace at column 1 and Ctrl+Delete at a line's end join the lines (B-175)" do
+      two = %BufState{data: ["foo", "bar"], cursor: Cursor.new(2, 1), selection: nil}
+
+      back = Quillex.Buffer.Process.Reducer.process(two, {:delete, :prev_word})
+      assert back.data == ["foobar"]
+      assert {back.cursor.line, back.cursor.col} == {1, 4}
+
+      ahead =
+        Quillex.Buffer.Process.Reducer.process(
+          %{two | cursor: Cursor.new(1, 4)},
+          {:delete, :next_word}
+        )
+
+      assert ahead.data == ["foobar"]
+      assert {ahead.cursor.line, ahead.cursor.col} == {1, 4}
+
+      assert Quillex.Buffer.Process.Reducer.process(back, :undo).data == ["foo", "bar"]
+    end
+
     test "and undo brings the word back" do
       before = line("hello brave world", 12)
 
@@ -231,6 +277,66 @@ defmodule Quillex.Buffer.Process.ReducerCursorSelectionTest do
         |> Quillex.Buffer.Process.Reducer.process(:undo)
 
       assert result.data == ["hello brave world"]
+    end
+  end
+
+  describe "Enter and word deletion over a selection replace it" do
+    # Enter, Ctrl+Backspace and Ctrl+Delete ignored the selection: the text
+    # stayed, the selection stayed (pointing at shifted text), and the next
+    # key replaced that stale range on another line (QA B-061).
+    defp selected(text, from, to),
+      do: %BufState{
+        data: [text],
+        cursor: Cursor.new(1, to),
+        selection: %{start: {1, from}, end: {1, to}}
+      }
+
+    test "Enter replaces the selection with a line break" do
+      result = selected("foo bar baz", 9, 12) |> Reducer.process({:newline, :at_cursor})
+
+      assert {result.data, result.selection} == {["foo bar ", ""], nil}
+      assert {result.cursor.line, result.cursor.col} == {2, 1}
+    end
+
+    test "Enter with auto-indent off does the same" do
+      result = selected("foo bar baz", 5, 8) |> Reducer.process({:newline, :no_indent})
+
+      assert {result.data, result.selection} == {["foo ", " baz"], nil}
+      assert {result.cursor.line, result.cursor.col} == {2, 1}
+    end
+
+    test "Enter over a selection keeps the line's indent" do
+      result = selected("    foo bar", 9, 12) |> Reducer.process({:newline, :at_cursor})
+
+      assert result.data == ["    foo ", "    "]
+      assert {result.cursor.line, result.cursor.col} == {2, 5}
+    end
+
+    test "the next key after Enter lands at the caret" do
+      result =
+        selected("foo bar baz", 5, 8)
+        |> Reducer.process({:newline, :at_cursor})
+        |> Reducer.process({:insert, "x", :at_cursor})
+
+      assert result.data == ["foo ", "x baz"]
+    end
+
+    test "one undo brings the selected text back" do
+      result =
+        selected("foo bar baz", 5, 8)
+        |> Reducer.process({:newline, :at_cursor})
+        |> Reducer.process(:undo)
+
+      assert result.data == ["foo bar baz"]
+    end
+
+    for word <- [:prev_word, :next_word] do
+      test "Ctrl+#{if word == :prev_word, do: "Backspace", else: "Delete"} deletes just the selection" do
+        result = selected("foo bar baz", 5, 8) |> Reducer.process({:delete, unquote(word)})
+
+        assert {result.data, result.selection} == {["foo  baz"], nil}
+        assert {result.cursor.line, result.cursor.col} == {1, 5}
+      end
     end
   end
 

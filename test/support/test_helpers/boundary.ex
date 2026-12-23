@@ -36,6 +36,7 @@ defmodule Quillex.TestHelpers do
       # read what the editor shows. It was written into the helpers and never
       # listed here, so every spex that imported it compiled with a boundary
       # warning: 185 of them, the bulk of the noise in a test build.
-      Integration
+      Integration,
+      RealKeys
     ]
 end

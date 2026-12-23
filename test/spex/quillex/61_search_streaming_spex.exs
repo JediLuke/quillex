@@ -57,7 +57,7 @@ defmodule Quillex.SearchStreamingSpex do
     |> Enum.map(& &1.data)
     |> Enum.find(
       &(&1 =~
-          ~r/^(\d+ in \d+ files?  \(\d+ms\)|no matches|searching…|typing…|Type to search|Search [~\/…])/)
+          ~r/^(\d+ of \d+$|no matches$|searching…|typing…|Type to search|Search [~\/…])/)
     )
   end
 
@@ -86,7 +86,7 @@ defmodule Quillex.SearchStreamingSpex do
   end
 
   defp in_flight?(status), do: status in ["typing…", "searching…"]
-  defp done?(status), do: is_binary(status) and status =~ ~r/^(\d+ in \d+ files?|no matches)/
+  defp done?(status), do: is_binary(status) and status =~ ~r/^(\d+ of \d+|no matches)$/
 
   # An empty pane now names the project it is about to search, rather than
   # describing what searching is. It still says the old thing when there is no
@@ -185,31 +185,11 @@ defmodule Quillex.SearchStreamingSpex do
         :ok = open_empty_pane(context.root)
 
         # This whole spex is about the gap between the first result and the
-        # last, so a fixture without one proves nothing. Measured here, before
-        # anything is asserted about it.
-        {us, {:ok, matches}} =
-          :timer.tc(fn ->
-            Quillex.Search.Backend.Elixir.search(context.root, "needle",
-              excludes: [],
-              exclude_globs: [],
-              unignore_globs: [],
-              max_results: 5_000
-            )
-          end)
-
-        ms = us / 1000
-
-        assert ms > 100,
-               """
-               the backend answers this fixture in #{Float.round(ms, 1)}ms —
-               too fast for a partial result to exist, let alone be seen.
-               """
-
-        assert length(matches) == @files,
-               "expected one match per file, got #{length(matches)}"
-
-        IO.puts("\n  [streaming] the walk takes #{Float.round(ms, 1)} ms for #{@files} files")
-
+        # last, so a fixture without one proves nothing. Whether this one has
+        # it is read off the screen, by the first `then_` below: the pane must
+        # be seen "searching…" for a good while, or nothing after it means
+        # anything. And every file has one match, which the last `then_`
+        # holds the finished pane's count to.
         {:ok, context}
       end
 
@@ -276,12 +256,11 @@ defmodule Quillex.SearchStreamingSpex do
       then_ "and the finished pane agrees with its own status line", context do
         assert wait_until(fn -> done?(status_text()) end), "the search never finished"
 
-        [_, n, files] = Regex.run(~r/^(\d+) in (\d+) files?/, status_text())
+        # "i of N": the status counts matches, not files, since August.
+        [_, n] = Regex.run(~r/^\d+ of (\d+)$/, status_text())
 
         assert String.to_integer(n) == @files,
                "every file has one match, so the count should be #{@files}: #{status_text()}"
-
-        assert String.to_integer(files) == @files
 
         {:ok, context}
       end

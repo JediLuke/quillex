@@ -14,10 +14,13 @@ config :quillex,
   test_window_size: {2000, 1200},
   default_buffer_mode: :edit
 
-# Use different port for scenic_mcp in Quillex test environment
-# Using 9987 to avoid conflicts with running apps (Quillex=9997, Flamelex=9999)
+# scenic_mcp port for the test environment. 9987 is the default, so spex can
+# run beside a dev instance (Quillex=9997, Flamelex=9999). SCENIC_MCP_TEST_PORT
+# overrides it so several checkouts (fast-worktree worktrees) can run spex at
+# the same time. A separate variable from SCENIC_MCP_PORT, since one checkout
+# commonly has a dev app running while its spex suite runs.
 config :scenic_mcp,
-  port: 9987,
+  port: String.to_integer(System.get_env("SCENIC_MCP_TEST_PORT") || "9987"),
   app_name: "Quillex"
 
 # The spex reporter is quiet unless `mix spex --verbose` asks for the

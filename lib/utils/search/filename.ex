@@ -84,8 +84,8 @@ defmodule Quillex.Search.Filename do
       %{
         path: path,
         label: label,
-        label_down: String.downcase(label),
-        base_down: String.downcase(base),
+        label_down: fold(label),
+        base_down: fold(base),
         base_offset: String.length(label) - String.length(base)
       }
     end)
@@ -102,7 +102,7 @@ defmodule Quillex.Search.Filename do
   contain the same letters.
   """
   def match(index, query) when is_list(index) and is_binary(query) do
-    q = query |> String.trim() |> String.downcase()
+    q = query |> String.trim() |> fold()
 
     if q == "" do
       []
@@ -139,6 +139,12 @@ defmodule Quillex.Search.Filename do
 
   defp grapheme_offset(string, byte_idx), do: String.length(binary_part(string, 0, byte_idx))
 
+  # Case- and form-insensitive: a name stored decomposed (`e` + U+0301, as
+  # macOS writes names) is drawn exactly like the composed `é` a keyboard
+  # types, so both sides are composed (QA B-346). A grapheme stays one
+  # grapheme either way, so the offsets into `label` still hold.
+  defp fold(text), do: text |> String.downcase() |> String.normalize(:nfc)
+
   @doc """
   The project pane's matching: the query with the text search's own
   semantics (`Quillex.Buffer.Core.Search.compile/2` — literal by default,
@@ -153,7 +159,7 @@ defmodule Quillex.Search.Filename do
   def search_matches(_paths, _root, "", _opts), do: []
 
   def search_matches(paths, root, query, opts) when is_list(paths) and is_binary(query) do
-    case Search.compile(query, opts) do
+    case Search.compile(String.normalize(query, :nfc), opts) do
       {:ok, regex} ->
         Enum.flat_map(paths, &filename_match(&1, root, regex))
 
@@ -164,7 +170,9 @@ defmodule Quillex.Search.Filename do
 
   defp filename_match(path, root, regex) do
     label = Path.relative_to(path, root)
-    base = Path.basename(label)
+    # Composed on both sides, as Ctrl+P's `fold/1` (QA B-347): the offsets
+    # are graphemes, which composing leaves where they were.
+    base = label |> Path.basename() |> String.normalize(:nfc)
 
     case Regex.run(regex, base, return: :index) do
       [{byte_idx, byte_len} | _] when byte_len > 0 ->
@@ -185,25 +193,23 @@ defmodule Quillex.Search.Filename do
   end
 
   defp walk_files(dir, root, excludes, globs, unignore) do
+    # Each entry carries the {device, inode} of the directories above it, as
+    # the text search's walker does: a link back to one of them (`up -> ..`)
+    # was walked until Linux's 40-link limit, so Ctrl+P listed every file ~40
+    # times and held the root scene while it walked (QA B-168, B-101's twin).
     Stream.resource(
-      fn -> [dir] end,
+      fn -> [{dir, MapSet.new()}] end,
       fn
         [] ->
           {:halt, []}
 
-        [path | rest] ->
+        [{path, ancestors} | rest] ->
           cond do
             Backend.excluded?(path, root, excludes, globs, unignore) and path != root ->
               {[], rest}
 
             File.dir?(path) ->
-              children =
-                case File.ls(path) do
-                  {:ok, entries} -> entries |> Enum.sort() |> Enum.map(&Path.join(path, &1))
-                  {:error, _} -> []
-                end
-
-              {[], children ++ rest}
+              {[], children(path, ancestors) ++ rest}
 
             regular_file?(path) ->
               {[path], rest}
@@ -214,6 +220,32 @@ defmodule Quillex.Search.Filename do
       end,
       fn _ -> :ok end
     )
+  end
+
+  # File.stat, not File.stat!: a folder deleted since `File.dir?` saw it (a
+  # build or a test run churning `tmp/`) raised in the root scene, which walks
+  # the project for Ctrl+P (QA B-331). Gone, it has nothing to list.
+  defp children(path, ancestors) do
+    case File.stat(path) do
+      {:ok, %File.Stat{major_device: device, inode: inode}} ->
+        list_unless_ancestor(path, {device, inode}, ancestors)
+
+      {:error, _reason} ->
+        []
+    end
+  end
+
+  defp list_unless_ancestor(path, {device, inode}, ancestors) do
+    if MapSet.member?(ancestors, {device, inode}) do
+      []
+    else
+      ancestors = MapSet.put(ancestors, {device, inode})
+
+      case File.ls(path) do
+        {:ok, entries} -> entries |> Enum.sort() |> Enum.map(&{Path.join(path, &1), ancestors})
+        {:error, _} -> []
+      end
+    end
   end
 
   defp regular_file?(path),

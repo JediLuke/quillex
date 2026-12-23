@@ -16,7 +16,6 @@ defmodule Quillex.DiscoverabilitySpex do
 
   alias ScenicMcp.Probes
   alias Quillex.TestHelpers.AppReset
-  alias Quillex.Commands
 
   # {shortcut, where the key is handled}. The right-hand column is the audit
   # trail: it is the answer to "does this binding really exist?".
@@ -61,6 +60,20 @@ defmodule Quillex.DiscoverabilitySpex do
     {"Escape", "RootScene / SearchBar / dialogs"}
   ]
 
+  # The headings Help → Keyboard Shortcuts groups those bindings under, in the
+  # order it prints them.
+  @sections ["File", "Editing", "Finding", "Moving around", "Selecting", "Folding", "Interface"]
+
+  # {menu, the commands that have a row in it}. Written out for the same reason
+  # as the bindings: each row was checked against the menu a person opens.
+  @menu_rows [
+    file: ~w(new open save save_as close),
+    edit: ~w(undo redo cut copy paste select_all delete_line find find_replace find_in_project
+         replace_in_project find_next search_filename goto_line),
+    view: ~w(toggle_fold unfold_all),
+    help: ~w(shortcuts)
+  ]
+
   defp root_state, do: :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
 
   defp child_state(id) do
@@ -69,11 +82,31 @@ defmodule Quillex.DiscoverabilitySpex do
     :sys.get_state(pid, 30_000).assigns.state
   end
 
-  defp menu_row_ids do
+  defp menu_row_ids(menu_id) do
     child_state(:icon_menu).menus
-    |> Enum.flat_map(fn menu ->
-      Enum.map(menu.items, &ScenicWidgets.IconMenu.State.get_item_id/1)
-    end)
+    |> Enum.find(&(&1.id == menu_id))
+    |> Map.fetch!(:items)
+    |> Enum.map(&ScenicWidgets.IconMenu.State.get_item_id/1)
+  end
+
+  # Help → Keyboard Shortcuts as it is drawn: the lines of the dialog's own
+  # script, the one that opens with its title and closes with its button. nil
+  # until the dialog is on screen.
+  defp reference_lines do
+    {:ok, %{script_table: table}} = ScenicMcp.Tools.viewport_state()
+
+    found =
+      for {_name, ops, _owner} <- :ets.tab2list(table),
+          is_list(ops),
+          ["Keyboard Shortcuts" | drawn] <- [for({:draw_text, text} <- ops, do: text)],
+          do: Enum.drop(drawn, -1)
+
+    List.first(found)
+  end
+
+  # "  Ctrl+S          Save" → "Ctrl+S". A heading comes back as itself.
+  defp shortcut_column(line) do
+    line |> String.trim_leading() |> String.split(~r/\s{2,}/) |> hd()
   end
 
   defp wait_until(predicate, timeout \\ 3_000) do
@@ -100,20 +133,29 @@ defmodule Quillex.DiscoverabilitySpex do
   spex "Every shortcut the editor implements is written down somewhere",
     description: "A binding in no menu and no reference is discoverable only by guessing",
     tags: [:phase_47, :discoverability] do
-    scenario "auditing the bindings against the registry" do
-      then_ "each one is registered", context do
-        # The registry spells shortcuts canonically ("Mod+N"); this list
-        # spells them the way this keyboard does. Render before comparing, or
-        # every Mod-prefixed binding reads as missing and the audit asserts
-        # nothing at all — which is what it had quietly been doing.
-        registered =
-          Commands.all()
-          |> Enum.map(&Quillex.Shortcuts.render(&1.shortcut))
-          |> MapSet.new()
+    scenario "auditing the bindings against Help → Keyboard Shortcuts" do
+      when_ "the shortcut reference is opened and read", context do
+        Probes.click_element("icon_menu_help")
+        Process.sleep(250)
+        Probes.click_element("icon_menu_help_shortcuts")
+        assert wait_until(fn -> reference_lines() != nil end), "the reference never appeared"
+        lines = reference_lines()
+
+        # Closed before anything is asserted, so a failure here cannot leave
+        # the dialog over the editor for the spex that follow.
+        Probes.send_keys("escape", [])
+        Process.sleep(300)
+        {:ok, Map.put(context, :reference, lines)}
+      end
+
+      then_ "each binding has a line of its own in it", context do
+        # Whole shortcuts, not substrings: "Tab" is inside "Shift+Tab", and a
+        # substring match would find one binding standing in for another.
+        listed = MapSet.new(context.reference, &shortcut_column/1)
 
         missing =
           @bindings
-          |> Enum.reject(fn {shortcut, _where} -> MapSet.member?(registered, shortcut) end)
+          |> Enum.reject(fn {shortcut, _where} -> MapSet.member?(listed, shortcut) end)
 
         assert missing == [],
                "these bindings exist but are in no menu and no reference: #{inspect(missing)}"
@@ -121,38 +163,24 @@ defmodule Quillex.DiscoverabilitySpex do
         {:ok, context}
       end
 
-      then_ "and each one reaches the Keyboard Shortcuts reference", context do
-        lines = Commands.shortcut_lines()
-
-        for {shortcut, _where} <- @bindings do
-          assert Enum.any?(lines, &String.contains?(&1, shortcut)),
-                 "#{shortcut} never reaches Help → Keyboard Shortcuts"
-        end
-
-        {:ok, context}
-      end
-
       then_ "the reference is grouped, so it can be read rather than scanned", context do
-        lines = Commands.shortcut_lines()
+        lines = context.reference
 
-        for section <- Commands.sections() do
+        for section <- @sections do
           assert section in lines, "the reference has no #{inspect(section)} section"
         end
 
         # Headings are flush left, entries indented under them.
-        for line <- lines, line not in Commands.sections() do
+        for line <- lines, line not in @sections do
           assert String.starts_with?(line, "  "), "#{inspect(line)} is not under a heading"
         end
 
         {:ok, context}
       end
 
-      then_ "no registered command is missing from the menu it claims", context do
-        rows = menu_row_ids()
-
-        for command <- Commands.all(), command.menu != nil do
-          assert Atom.to_string(command.id) in rows,
-                 "#{command.id} says it lives in the #{command.menu} menu but has no row there"
+      then_ "every command with a menu row has it in that menu", context do
+        for {menu, rows} <- @menu_rows, row <- rows do
+          assert row in menu_row_ids(menu), "#{row} should have a row in the #{menu} menu"
         end
 
         {:ok, context}

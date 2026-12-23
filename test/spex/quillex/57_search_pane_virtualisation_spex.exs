@@ -24,10 +24,9 @@ defmodule Quillex.SearchPaneVirtualisationSpex do
   alias ScenicMcp.Probes
   alias ScenicWidgets.SearchPane.{Renderizer, State}
   alias Quillex.TestHelpers.AppReset
-  alias Quillex.RadixCache.ProjectSearchStore
 
-  # 30 files with 20 matches apiece: 600 matches, 630 rows, and a viewport
-  # that holds a few dozen. Small enough to search in under a second, large
+  # 30 files with 20 matching lines apiece, two needles to a line: 1,200
+  # matches, 1,231 rows, and a viewport that holds a few dozen. Small enough to search in under a second, large
   # enough that drawing all of it is unmistakable in the primitive count.
   @files 30
   @matches_per_file 20
@@ -67,10 +66,14 @@ defmodule Quillex.SearchPaneVirtualisationSpex do
 
   defp pane_primitive_count, do: map_size(pane_scene().assigns.graph.primitives)
 
-  defp results,
-    do: :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state.project_search
-
-  defp search_done?, do: match?(%{status: {:done, _, _, _}}, results())
+  # The status line as drawn: "1 of 1200", "typing…" while the debounce runs,
+  # "searching…", or the empty pane naming its project.
+  defp status_line do
+    Enum.find(
+      ScenicMcp.Query.rendered_text_list(),
+      &(&1 =~ ~r/^(\d+ of \d+|no matches|searching…|typing…|Type to search|Search [~\/…])/)
+    )
+  end
 
   defp wait_until(predicate, timeout \\ 8_000) do
     deadline = System.monotonic_time(:millisecond) + timeout
@@ -113,29 +116,37 @@ defmodule Quillex.SearchPaneVirtualisationSpex do
     Process.sleep(250)
   end
 
-  defp open_pane_with(root, query) do
+  # Ctrl+Shift+F and typing, the way a person searches. The pane takes its
+  # project from the file navigator, just pointed at the fixture, and opens
+  # holding its last query selected, so what is typed replaces it.
+  defp open_pane_with(root, "needle" = query) do
     AppReset.reset!()
     close_fixture_buffers(root)
     Quillex.RadixCache.ViewStore.set_file_nav_path(root)
     Process.sleep(200)
     Quillex.RadixCache.ViewStore.set_search_results_view(:tree)
-    ProjectSearchStore.set_option(:case_sensitive, false)
-    ProjectSearchStore.set_option(:regex, false)
-    ProjectSearchStore.set_root(root)
-    ProjectSearchStore.set_query("")
-    Quillex.RadixCache.ViewStore.open_project_search()
-    Process.sleep(400)
-    ProjectSearchStore.set_query(query)
 
-    Scenic.Scene.put_child(
-      :sys.get_state(Process.whereis(Quillex.RootScene)),
-      :project_search_pane,
-      {:set_query, query}
-    )
+    Probes.click(800, 300)
+    Process.sleep(100)
+    Probes.send_keys("f", [:ctrl, :shift])
+    true = wait_until(fn -> "SEARCH" in ScenicMcp.Query.rendered_text_list() end)
 
-    :ok = ProjectSearchStore.await_idle()
-    true = wait_until(fn -> search_done?() end)
-    true = wait_until(fn -> length(pane_state().model.files) == length(results().files) end)
+    # The fields take keys directly, while the pane is still being told which
+    # one to focus — a focus that lands after the first keystrokes selects
+    # them, and the next one replaces them. So it gets a moment to open.
+    Process.sleep(500)
+    Probes.send_text(query)
+
+    # Typing restarts the search at the first character, and the pane says
+    # "typing…" until the last one has been searched for: seeing that first
+    # keeps the previous scenario's count from passing for this one. (Missing
+    # it only means the search had already run.) Two needles a line, twenty
+    # lines a file, thirty files.
+    _ = wait_until(fn -> status_line() in ["typing…", "searching…"] end, 1_000)
+
+    assert wait_until(fn -> status_line() == "1 of #{@files * @matches_per_file * 2}" end),
+           "the search should settle on every needle, but the status reads #{inspect(status_line())}"
+
     :ok
   end
 

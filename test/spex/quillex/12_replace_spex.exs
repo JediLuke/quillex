@@ -17,6 +17,47 @@ defmodule Quillex.ReplaceSpex do
   alias ScenicMcp.Query
   alias ScenicMcp.Probes
 
+  # Asserts read the BUFFER, not the screen (QA B-299): `Query.text_visible?`
+  # is a substring test over all drawn text, and the bar's own fields draw the
+  # query and the replacement, so "bird" was visible whether All replaced or not.
+  defp active_lines do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+    snapshot.lines
+  end
+
+  defp wait_for_lines(expected, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    lines = active_lines()
+
+    cond do
+      lines == expected -> lines
+      System.monotonic_time(:millisecond) >= deadline -> lines
+      true -> wait_again(fn -> wait_for_lines(expected, deadline) end)
+    end
+  end
+
+  defp wait_for_buffer_letter(letter, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    cond do
+      active_lines() |> Enum.join("\n") |> String.contains?(letter) -> true
+      System.monotonic_time(:millisecond) >= deadline -> false
+      true -> wait_again(fn -> wait_for_buffer_letter(letter, deadline) end)
+    end
+  end
+
+  # The bar's "Aa" Match Case toggle is drawn by nothing else while the
+  # project pane is closed (setup_all closes it).
+  defp wait_for_bar(drawn?, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    cond do
+      Query.text_visible?("Aa") == drawn? -> drawn?
+      System.monotonic_time(:millisecond) >= deadline -> not drawn?
+      true -> wait_again(fn -> wait_for_bar(drawn?, deadline) end)
+    end
+  end
+
+  defp wait_again(retry) do
+    Process.sleep(50)
+    retry.()
+  end
+
   setup_all do
     # Start Quillex application
     case Application.ensure_all_started(:quillex) do
@@ -74,26 +115,13 @@ defmodule Quillex.ReplaceSpex do
         Probes.send_text("bird")
         Process.sleep(100)
         # Click the "All" button via semantic ID (registered in ETS on replace_mode init)
-        # Fall back to pressing Enter once per occurrence (3 cats in "cat dog cat fish cat")
-        try do
-          Probes.click_element("replace_all_btn_bg")
-          Process.sleep(500)
-        rescue
-          _ ->
-            # Fallback: press Enter once per "cat" occurrence to replace each in turn
-            Probes.send_keys("enter", [])
-            Process.sleep(300)
-            Probes.send_keys("enter", [])
-            Process.sleep(300)
-            Probes.send_keys("enter", [])
-            Process.sleep(300)
-        end
-
+        Probes.click_element("replace_all_btn_bg")
+        Process.sleep(500)
         {:ok, context}
       end
 
-      then_ "the word 'bird' should be visible in the editor" do
-        assert Query.text_visible?("bird"), "'bird' should be visible after Replace All"
+      then_ "every 'cat' in the buffer is now 'bird'" do
+        assert wait_for_lines(["bird dog bird fish bird"]) == ["bird dog bird fish bird"]
         :ok
       end
     end
@@ -108,12 +136,16 @@ defmodule Quillex.ReplaceSpex do
 
     scenario "Escape closes the replace bar and returns focus to editor" do
       given_ "the replace bar is open", context do
-        Process.sleep(300)
-        # Ensure replace bar is open
+        {:ok, buf} = Quillex.Buffer.new(%{name: "escape.txt", data: ["abc"]})
+        :ok = Quillex.Buffer.activate(buf)
+        Process.sleep(500)
+        # The block before leaves its bar open: Esc it, then click the editor.
+        Probes.send_keys("escape", [])
+        assert wait_for_bar(false) == false
         Probes.click(400, 200)
-        Process.sleep(100)
+        Process.sleep(200)
         Probes.send_keys("h", [:ctrl])
-        Process.sleep(300)
+        assert wait_for_bar(true), "Ctrl+H drew no bar (\"Aa\")"
         {:ok, context}
       end
 
@@ -124,12 +156,13 @@ defmodule Quillex.ReplaceSpex do
       end
 
       then_ "the replace bar should close and typing goes to the editor" do
-        # After closing, any typed character should go to the editor
+        assert wait_for_bar(false) == false, "the replace bar is still drawn (\"Aa\")"
+        # With the bar still open the letter would go into its query, which is
+        # drawn text too (B-287): count it in the BUFFER.
         Probes.send_text("Z")
-        Process.sleep(100)
 
-        assert Query.text_visible?("Z"),
-               "'Z' should be visible in main editor after closing replace bar"
+        assert wait_for_buffer_letter("Z"),
+               "'Z' did not reach the buffer: the bar may still hold the keyboard"
 
         :ok
       end
@@ -184,9 +217,9 @@ defmodule Quillex.ReplaceSpex do
       end
 
       then_ "Ctrl+Z should undo the replace and restore original text" do
-        # First verify replacement occurred (goodbye or original hello visible)
-        path = Probes.take_screenshot("12_replace_undo_after_replace")
-        IO.puts("Screenshot saved to: #{path}")
+        # First verify the replacement happened: an Enter that replaced
+        # nothing would leave "hello world" for the undo check to find.
+        assert wait_for_lines(["goodbye world"]) == ["goodbye world"]
 
         # Close the search bar before undoing
         Probes.send_keys("escape", [])
@@ -196,8 +229,7 @@ defmodule Quillex.ReplaceSpex do
         Probes.send_keys("z", [:ctrl])
         Process.sleep(500)
 
-        # After undo, original text should be visible
-        assert Query.text_visible?("hello world") or Query.text_visible?("hello"),
+        assert wait_for_lines(["hello world"]) == ["hello world"],
                "'hello world' should be restored after undo"
 
         :ok

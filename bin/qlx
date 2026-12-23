@@ -144,12 +144,18 @@ if [ -n "${MIX_ENV:-}" ] && [ "$MIX_ENV" != prod ]; then
   export MIX_ENV
   require_mix
 
-  # In dev and test the MCP server binds a fixed port (see config/dev.exs), so
-  # a second BEAM dies on :eaddrinuse — and detached, it
+  # In dev and test the MCP server binds one port (see config/dev.exs and
+  # config/test.exs — 9997 / 9987 unless SCENIC_MCP_PORT / SCENIC_MCP_TEST_PORT
+  # override it), so a second BEAM dies on :eaddrinuse — and detached, it
   # would die somewhere you never look. Ask the port directly: bash's /dev/tcp
   # needs no ss, no lsof, and doesn't guess from process names.
-  if (exec 3<> /dev/tcp/127.0.0.1/9997) 2> /dev/null; then
-    echo "qlx: Quillex is already running (port 9997 is taken)." >&2
+  if [ "$MIX_ENV" = test ]; then
+    mcp_port="${SCENIC_MCP_TEST_PORT:-9987}"
+  else
+    mcp_port="${SCENIC_MCP_PORT:-9997}"
+  fi
+  if (exec 3<> "/dev/tcp/127.0.0.1/$mcp_port") 2> /dev/null; then
+    echo "qlx: Quillex is already running (port $mcp_port is taken)." >&2
     echo "     Close that window first — a second instance can't start in $MIX_ENV." >&2
     exit 1
   fi

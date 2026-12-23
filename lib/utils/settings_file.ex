@@ -137,7 +137,7 @@ defmodule Quillex.SettingsFile do
         {:ok, :theme} -> theme_pair(value)
         {:ok, :search_results_view} -> results_view_pair(value)
         {:ok, :primary_modifier} -> modifier_pair(value)
-        {:ok, atom} -> [{atom, value}]
+        {:ok, atom} -> if valid?(atom, value), do: [{atom, value}], else: []
         :error -> []
       end
     end)
@@ -145,6 +145,23 @@ defmodule Quillex.SettingsFile do
   end
 
   defp decode(_not_a_map), do: %{}
+
+  # What the View menu can set each value to. A hand-edited value outside that
+  # is dropped like an unknown key: loaded as is, `"yes"` for Word Wrap
+  # crashed the store at the first toggle, and `"four"` tab stops crashed the
+  # View menu every time it opened (QA B-328).
+  @ranges %{
+    tab_width: 2..12,
+    text_size: 12..72,
+    fold_level: 1..5,
+    chrome_zoom: 50..400,
+    file_nav_width: 160..800
+  }
+
+  defp valid?(key, value) when is_map_key(@ranges, key),
+    do: is_integer(value) and value in Map.fetch!(@ranges, key)
+
+  defp valid?(_key, value), do: is_boolean(value)
 
   defp theme_pair(name) when is_binary(name) do
     case Enum.find(Quillex.GUI.Palette.themes(), fn {id, _label} -> Atom.to_string(id) == name end) do

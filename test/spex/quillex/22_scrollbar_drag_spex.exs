@@ -108,6 +108,126 @@ defmodule Quillex.ScrollbarDragSpex do
     end
   end
 
+  # In a 100,000-line file each drawn scroll step took ~0.3 s, and every
+  # queued pointer move of a thumb drag was drawn in turn: a half-second
+  # drag arrived four seconds later (QA B-120).
+  spex "A thumb drag in a 100,000-line file keeps up with the pointer",
+    tags: [:phase_22, :scroll, :mouse, :scale] do
+    scenario "The view settles soon after the thumb is let go" do
+      given_ "a 100,000-line file is open", context do
+        path = Path.join(System.tmp_dir!(), "quillex_b120_big.txt")
+
+        File.write!(
+          path,
+          Enum.map(1..100_000, &"line #{&1}: the quick brown fox jumps over the lazy dog\n")
+        )
+
+        :ok = Quillex.TestHelpers.FileOpener.open_file(path)
+        Process.sleep(3000)
+
+        frame = SemanticHelpers.get_buffer_frame()
+        assert frame != nil, "buffer pane semantic frame not available"
+        {_x, 0} = SemanticHelpers.get_scroll_offset()
+        {:ok, Map.put(context, :frame, frame)}
+      end
+
+      when_ "the thumb is dragged from the top to mid-track in 12 quick moves", context do
+        frame = context.frame
+        x = frame.x + frame.width - 10
+        grab_y = frame.y + 12
+        drop_y = frame.y + trunc(frame.height * 0.5)
+
+        Probes.mouse_down(x, grab_y)
+        Process.sleep(50)
+
+        for step <- 1..12 do
+          Probes.send_mouse_move(x, grab_y + div((drop_y - grab_y) * step, 12))
+          Process.sleep(30)
+        end
+
+        Probes.mouse_up(x, drop_y)
+        {:ok, context}
+      end
+
+      then_ "1.5 s after the release the view is where it stays", context do
+        Process.sleep(1500)
+        {_x, soon} = SemanticHelpers.get_scroll_offset()
+        Process.sleep(4000)
+        {_x, settled} = SemanticHelpers.get_scroll_offset()
+
+        assert settled > 0, "the thumb drag did not scroll at all"
+
+        assert soon == settled,
+               "the view was still catching up 1.5 s after the release (offset #{soon}, later #{settled})"
+
+        {:ok, context}
+      end
+    end
+  end
+
+  # B-120's twin in the text: every queued pointer move of a drag-select was
+  # mapped and drawn in turn, ~90 ms each in a 100,000-line file, so a
+  # one-second drag kept growing the selection for ~5 s after the release
+  # (QA B-351).
+  spex "A drag-select in a 100,000-line file keeps up with the pointer",
+    tags: [:phase_22, :selection, :mouse, :scale] do
+    scenario "The selection settles soon after the button is let go" do
+      given_ "a 100,000-line file is open", context do
+        path = Path.join(System.tmp_dir!(), "quillex_b351_big.txt")
+
+        File.write!(
+          path,
+          Enum.map(1..100_000, &"line #{&1}: the quick brown fox jumps over the lazy dog\n")
+        )
+
+        :ok = Quillex.TestHelpers.FileOpener.open_file(path)
+        Process.sleep(3000)
+
+        frame = SemanticHelpers.get_buffer_frame()
+        assert frame != nil, "buffer pane semantic frame not available"
+        {:ok, Map.put(context, :frame, frame)}
+      end
+
+      when_ "the text is drag-selected from line 1 down 40 rows in 60 quick moves", context do
+        frame = context.frame
+        x0 = frame.x + 300
+        y0 = frame.y + 12
+        y1 = frame.y + 12 + 40 * 24
+
+        Probes.mouse_down(x0, y0)
+        Process.sleep(50)
+
+        for step <- 1..60 do
+          Probes.send_mouse_move(x0 + div(300 * step, 60), y0 + div((y1 - y0) * step, 60))
+          Process.sleep(16)
+        end
+
+        Probes.mouse_up(x0 + 300, y1)
+        {:ok, context}
+      end
+
+      then_ "1.5 s after the release the selection is where it stays", context do
+        Process.sleep(1500)
+        soon = selection()
+        Process.sleep(4000)
+        settled = selection()
+
+        assert %{start: {1, _}, end: {end_line, _}} = settled
+        assert end_line > 30, "the drag selected too little: #{inspect(settled)}"
+
+        assert soon == settled,
+               "the selection was still catching up 1.5 s after the release (#{inspect(soon)}, later #{inspect(settled)})"
+
+        {:ok, context}
+      end
+    end
+  end
+
+  defp selection do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+    snapshot.selection
+  end
+
   spex "Shift+Scroll scrolls horizontally",
     description: "With a long unwrapped line, holding Shift converts wheel scroll to horizontal",
     tags: [:phase_22, :scroll, :horizontal] do

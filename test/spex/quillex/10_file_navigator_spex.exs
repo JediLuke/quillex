@@ -59,12 +59,30 @@ defmodule Quillex.FileNavigatorSpex do
     end
   end
 
-  # Check file nav visibility via rendered content.
-  # When the file nav sidebar is open it renders the project's file tree,
-  # which includes "mix.exs" — a string that won't appear in normal test
-  # buffer content (typing "Hello World", "Line1", etc.).
-  defp file_nav_visible? do
-    Query.text_visible?("mix.exs")
+  # Whether the navigator is open, from where the editor pane is drawn: the
+  # sidebar pushes it right. A drawn "mix.exs" could not tell, because a
+  # `mix.exs` TAB left open by an earlier spex draws the same name (QA B-366).
+  # (The project search pane would push it too; this file never opens it.)
+  defp pane_left, do: SemanticHelpers.get_buffer_frame().x
+
+  defp file_nav_visible?, do: pane_left() > 0
+
+  # Polls up to 2 s for the navigator to be `open?`; returns the pane's left
+  # edge it last saw, so a failing assert shows it.
+  defp wait_for_nav(open?, deadline \\ System.monotonic_time(:millisecond) + 2_000) do
+    left = pane_left()
+
+    cond do
+      left > 0 == open? ->
+        left
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        left
+
+      true ->
+        Process.sleep(50)
+        wait_for_nav(open?, deadline)
+    end
   end
 
   # Broader visibility check via rendered text (used by file_nav_shows_files?)
@@ -94,7 +112,7 @@ defmodule Quillex.FileNavigatorSpex do
     Process.sleep(400)
     # If the buffer was dirty, a dialog appeared — discard changes and close.
     if Query.text_visible?("Unsaved Changes") do
-      Probes.send_keys("d", [])
+      Probes.click_element("unsaved_prompt_btn_discard")
       Process.sleep(400)
     end
   end
@@ -112,6 +130,8 @@ defmodule Quillex.FileNavigatorSpex do
     if file_nav_visible?() do
       toggle_file_nav()
     end
+
+    assert wait_for_nav(false) == 0, "the navigator would not close"
   end
 
   # Ensure file nav is visible
@@ -119,6 +139,8 @@ defmodule Quillex.FileNavigatorSpex do
     unless file_nav_visible?() do
       toggle_file_nav()
     end
+
+    assert wait_for_nav(true) > 0, "the navigator would not open"
   end
 
   spex "File Navigator - Toggle Visibility",
@@ -267,8 +289,9 @@ defmodule Quillex.FileNavigatorSpex do
         {:ok, context}
       end
 
-      then_ "buffer content should still be visible" do
-        Process.sleep(300)
+      then_ "the buffer pane moves right of the navigator, its content still visible" do
+        left = wait_for_nav(true)
+        assert left > 0, "the buffer pane did not move: the navigator never opened (left #{left})"
 
         assert Query.text_visible?("Hello from buffer"),
                "Buffer content should remain visible when file nav is shown"
@@ -281,8 +304,11 @@ defmodule Quillex.FileNavigatorSpex do
         {:ok, context}
       end
 
-      then_ "buffer content should still be visible" do
-        Process.sleep(300)
+      then_ "the buffer pane is back at the left edge, its content still visible" do
+        left = wait_for_nav(false)
+
+        assert left == 0,
+               "the buffer pane did not move back: the navigator never closed (left #{left})"
 
         assert Query.text_visible?("Hello from buffer"),
                "Buffer content should remain visible when file nav is hidden"

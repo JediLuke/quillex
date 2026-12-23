@@ -59,25 +59,22 @@ defmodule Quillex.Search.Backend.Elixir do
   end
 
   defp text_files(dir, root, excludes, globs, unignore) do
+    # Each entry carries the {device, inode} of the directories above it: a
+    # link back to one of them (`up -> ..`) was walked until Linux's 40-link
+    # limit, and one file came back as 40 results (QA B-101).
     Stream.resource(
-      fn -> [dir] end,
+      fn -> [{dir, MapSet.new()}] end,
       fn
         [] ->
           {:halt, []}
 
-        [path | rest] ->
+        [{path, ancestors} | rest] ->
           cond do
             Backend.excluded?(path, root, excludes, globs, unignore) and path != root ->
               {[], rest}
 
             File.dir?(path) ->
-              children =
-                case File.ls(path) do
-                  {:ok, entries} -> entries |> Enum.sort() |> Enum.map(&Path.join(path, &1))
-                  {:error, _} -> []
-                end
-
-              {[], children ++ rest}
+              {[], children(path, ancestors) ++ rest}
 
             text_file?(path) ->
               {[path], rest}
@@ -88,6 +85,33 @@ defmodule Quillex.Search.Backend.Elixir do
       end,
       fn _ -> :ok end
     )
+  end
+
+  # File.stat, not File.stat!: a folder deleted since `File.dir?` saw it (a
+  # build or a test run churning `tmp/`) raised in the search task, and the
+  # pane showed an error instead of the results (QA B-331). Gone, it has
+  # nothing to list.
+  defp children(path, ancestors) do
+    case File.stat(path) do
+      {:ok, %File.Stat{major_device: device, inode: inode}} ->
+        list_unless_ancestor(path, {device, inode}, ancestors)
+
+      {:error, _reason} ->
+        []
+    end
+  end
+
+  defp list_unless_ancestor(path, {device, inode}, ancestors) do
+    if MapSet.member?(ancestors, {device, inode}) do
+      []
+    else
+      ancestors = MapSet.put(ancestors, {device, inode})
+
+      case File.ls(path) do
+        {:ok, entries} -> entries |> Enum.sort() |> Enum.map(&{Path.join(path, &1), ancestors})
+        {:error, _} -> []
+      end
+    end
   end
 
   defp text_file?(path) do
@@ -118,8 +142,12 @@ defmodule Quillex.Search.Backend.Elixir do
     end
   end
 
+  # Lines as the editor holds them: a CRLF's "\r" is no part of the text, so
+  # `$` matches before it and `.*` does not take it (QA B-206).
   defp matches_in_lines(path, regex, content) do
-    lines = String.split(content, "\n")
+    {lines, _ending} = Quillex.Files.TextFile.split(content)
+    # Looked up per match: Enum.at/2 walked the list each time (QA B-248).
+    by_number = List.to_tuple(lines)
 
     lines
     |> Search.matches_with(regex)
@@ -128,7 +156,7 @@ defmodule Quillex.Search.Backend.Elixir do
         path: path,
         line: line,
         col: col,
-        text: Enum.at(lines, line - 1) |> String.trim_trailing("\r"),
+        text: elem(by_number, line - 1),
         matched: matched
       }
     end)

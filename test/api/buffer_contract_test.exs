@@ -68,7 +68,7 @@ defmodule Quillex.BufferContractTest do
     assert {:ok, dirty} = Buffer.dispatch(ref, {:insert, "local ", :at_cursor})
     assert dirty.ref.dirty?
 
-    assert {:error, :dirty} = Buffer.reload_if_clean(ref, ["external"])
+    assert {:error, :dirty} = Buffer.reload_if_clean(ref, ["external"], :lf)
     assert {:ok, %Snapshot{lines: ["local alpha", "beta"]}} = Buffer.fetch(ref)
   end
 

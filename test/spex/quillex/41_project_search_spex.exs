@@ -17,7 +17,17 @@ defmodule Quillex.ProjectSearchSpex do
   alias ScenicMcp.Probes
   alias ScenicMcp.Tools
   alias Quillex.TestHelpers.AppReset
-  alias Quillex.RadixCache.ProjectSearchStore
+
+  # Flaky red (QA B-289, 1 in 4 runs alone): say what the app reported and
+  # what is on disk, so the next red tells us which step went wrong.
+  defp replace_all_diagnosis(context) do
+    files =
+      for f <- Path.wildcard(Path.join(context.root, "**/*"), match_dot: true),
+          File.regular?(f),
+          do: {Path.relative_to(f, context.root), File.read!(f)}
+
+    "status #{inspect(root_state().status_message)}, files #{inspect(files)}"
+  end
 
   defp root_state, do: :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
   defp root_scene, do: :sys.get_state(Process.whereis(Quillex.RootScene))
@@ -145,6 +155,42 @@ defmodule Quillex.ProjectSearchSpex do
     {path, match}
   end
 
+  # View → Save Settings as Default, confirmed: what a person does to keep a
+  # setting. It writes into a throwaway config dir, because whoever runs this
+  # has a settings file of their own, and returns what landed on disk. The
+  # path is the one Quillex documents: XDG_CONFIG_HOME wins wherever it is
+  # set, and the file is quillex/settings.json inside it.
+  defp save_settings_as_default do
+    dir = Path.join(System.tmp_dir!(), "qlx_spex_settings_#{System.unique_integer([:positive])}")
+    file = Path.join([dir, "quillex", "settings.json"])
+    previous = System.get_env("XDG_CONFIG_HOME")
+
+    on_exit(fn ->
+      if previous,
+        do: System.put_env("XDG_CONFIG_HOME", previous),
+        else: System.delete_env("XDG_CONFIG_HOME")
+
+      File.rm_rf(dir)
+    end)
+
+    System.put_env("XDG_CONFIG_HOME", dir)
+
+    Probes.click_element("icon_menu_view")
+    Process.sleep(500)
+    Probes.click_element("icon_menu_view_save_default_settings")
+
+    assert wait_until(fn ->
+             ScenicMcp.Query.text_visible?("Save these settings as the default?")
+           end),
+           "Save Settings as Default should explain itself before writing"
+
+    # "d" is the key this dialog gives its "Save as Default" button.
+    Probes.send_keys("d", [])
+    assert wait_until(fn -> File.exists?(file) end), "confirming should have written #{file}"
+
+    file |> File.read!() |> Jason.decode!()
+  end
+
   defp wait_until(predicate, timeout \\ 4_000) do
     deadline = System.monotonic_time(:millisecond) + timeout
     do_wait(predicate, deadline)
@@ -164,38 +210,108 @@ defmodule Quillex.ProjectSearchSpex do
   # scenario that inherits the previous one's buffers and query fails for
   # reasons that have nothing to do with what it is testing, and the suite runs
   # in a different order every time.
-  defp open_pane_with(root, query) do
+  #
+  # Ctrl+Shift+F and typing, the way a person searches. The pane takes its
+  # project from the file navigator, just pointed at the fixture, and opens
+  # holding its last query selected, so what is typed replaces it.
+  defp open_pane_with(root, "needle" = query) do
     write_fixture(root)
     AppReset.reset!()
     close_fixture_buffers(root)
     Quillex.RadixCache.ViewStore.set_file_nav_path(root)
     Process.sleep(200)
-    ProjectSearchStore.set_option(:case_sensitive, false)
-    ProjectSearchStore.set_option(:regex, false)
-    ProjectSearchStore.set_root(root)
-    ProjectSearchStore.set_query("")
-    Quillex.RadixCache.ViewStore.open_project_search()
-    Process.sleep(400)
-    ProjectSearchStore.set_query(query)
 
-    # And tell the PANE, which is where a person would have typed it. Setting
-    # only the store leaves the pane's field empty, and an empty field reports
-    # itself the moment anything makes it redraw — wiping the query this
-    # helper just set.
-    Scenic.Scene.put_child(
-      :sys.get_state(Process.whereis(Quillex.RootScene)),
-      :project_search_pane,
-      {:set_query, query}
-    )
+    press_find_in_project()
+    Probes.send_text(query)
 
-    :ok = ProjectSearchStore.await_idle()
-    true = wait_until(fn -> search_done?() end)
+    # The status is drawn from the same model as the rows and their buttons,
+    # which are what the scenarios click: once it reads "1 of 8", they exist.
+    :ok = settle_on_needles()
+  end
 
-    # And wait for the PANE, not just the store: the rows and their buttons are
-    # what the scenarios click, and they exist only once the model has landed.
-    true = wait_until(fn -> pane_files() == store_files() end)
+  # The fields take keys directly, while the pane is still being told what to
+  # seed them with and which one to focus — a focus that lands after the first
+  # keystrokes selects them, and the next one replaces them. So the pane gets
+  # a moment to finish opening, as a person's hand would give it.
+  defp press_find_in_project do
+    Probes.click(800, 300)
+    Process.sleep(100)
+    Probes.send_keys("f", [:ctrl, :shift])
+    true = wait_until(&pane_drawn?/0)
+    Process.sleep(500)
     :ok
   end
+
+  # Backspace takes out the selected query, and an empty pane names the
+  # project it is about to search instead of counting results.
+  defp empty_the_query do
+    Probes.send_keys("backspace", [])
+    true = wait_until(fn -> status_line() =~ ~r/^Search [~\/…]/ end)
+    :ok
+  end
+
+  # The fixture's eight needles, once the whole query has been searched for.
+  # Typing restarts the search at the first character, and the pane says
+  # "typing…" until the last one has been searched for: seeing that first keeps
+  # a "1 of 8" left over from the previous search from passing for this one.
+  # (Missing it only means the search had already run.)
+  #
+  # Match Case outlives the pane, so a scenario that failed with Aa lit leaves
+  # the next search here one NEEDLE short: a person would see "of 7" and switch
+  # it off, and so does this.
+  defp settle_on_needles do
+    _ = wait_until(fn -> status_line() in ["typing…", "searching…"] end, 1_000)
+    true = wait_until(fn -> status_line() in ["1 of 8", "1 of 7"] end, 8_000)
+
+    if status_line() == "1 of 7" do
+      Probes.click_element("search_pane_toggle_case_sensitive")
+    end
+
+    true = wait_until(fn -> status_line() == "1 of 8" end, 8_000)
+    :ok
+  end
+
+  # ── What the pane shows ───────────────────────────────────────────────────
+
+  defp pane_drawn?, do: "SEARCH" in ScenicMcp.Query.rendered_text_list()
+
+  # The status line as drawn: "1 of 8", "typing…" while the debounce runs,
+  # "searching…", or the empty pane naming its project ("Search /tmp/…").
+  defp status_line do
+    Enum.find(
+      ScenicMcp.Query.rendered_text_list(),
+      &(&1 =~ ~r/^(\d+ of \d+|no matches|searching…|typing…|Type to search|Search [~\/…])/)
+    )
+  end
+
+  # Everything the pane draws, published under a printable id with a label:
+  # the surface a click by name goes through, read the same way.
+  defp published do
+    {:ok, %{elements: elements}} = Tools.find_clickable_elements(%{})
+    Map.new(elements, &{&1["raw_id"], &1["label"]})
+  end
+
+  # SEARCH SETTINGS open, and the scope tree in it: the project's own row with
+  # what is under it, each labelled "[x] name" or "[ ] name".
+  defp open_scope_tree(root) do
+    Probes.click_element("search_pane_domain")
+    true = wait_until(fn -> Map.has_key?(published(), "search_pane_scope") end)
+
+    unless Map.has_key?(published(), "search_pane_scope_#{root}") do
+      Probes.click_element("search_pane_scope")
+    end
+
+    true = wait_until(fn -> Map.has_key?(published(), "search_pane_scope_#{root}") end)
+    :ok
+  end
+
+  defp close_settings do
+    Probes.click_element("search_pane_domain")
+    true = wait_until(fn -> not Map.has_key?(published(), "search_pane_scope") end)
+    :ok
+  end
+
+  defp scope_label(path), do: Map.get(published(), "search_pane_scope_#{path}")
 
   defp pane_files, do: Enum.map(pane_state().model.files, & &1.path)
   defp store_files, do: Enum.map(results().files, fn {path, _matches} -> path end)
@@ -294,15 +410,22 @@ defmodule Quillex.ProjectSearchSpex do
         write_fixture(context.root)
         AppReset.reset!()
         close_fixture_buffers(context.root)
+        Quillex.RadixCache.ViewStore.set_file_nav_path(context.root)
+        Process.sleep(200)
+
+        # The pane opens holding the last thing searched for, and falls back
+        # to the word under the cursor only when there was none. Forget it the
+        # way a person would: open the pane, delete its query, close it.
+        press_find_in_project()
+        empty_the_query()
+        Probes.click_element("search_pane_close")
+        true = wait_until(fn -> not pane_drawn?() end)
+
         # Give the cursor a word to sit on, so the pane really does open
         # seeded and the assertion below has something to prove.
         {:ok, seed_buf} = Quillex.Buffer.new(%{name: "seed.txt", data: ["haystack"]})
         :ok = Quillex.Buffer.activate(seed_buf)
         Process.sleep(300)
-        Quillex.RadixCache.ViewStore.set_file_nav_path(context.root)
-        ProjectSearchStore.set_option(:case_sensitive, false)
-        ProjectSearchStore.set_query("")
-        Process.sleep(400)
 
         Probes.click(800, 300)
         Process.sleep(100)
@@ -316,11 +439,7 @@ defmodule Quillex.ProjectSearchSpex do
                "the pane owns its own query — the floating find popup must stay out of it"
 
         Probes.send_text("needle")
-
-        # Typing schedules one debounced search per character. await_idle
-        # returns once none is in flight, which is the only moment the results
-        # are known to belong to the whole query rather than a prefix of it.
-        :ok = ProjectSearchStore.await_idle()
+        :ok = settle_on_needles()
         assert wait_until(fn -> search_done?() end), "the project search should finish"
         assert wait_until(fn -> pane_files() == store_files() end)
         {:ok, context}
@@ -348,14 +467,18 @@ defmodule Quillex.ProjectSearchSpex do
         {:ok, context}
       end
 
-      then_ "each match row knows where the match sits inside its excerpt", context do
-        model = Quillex.GUI.SearchPaneModel.build(results())
-        rows = Enum.flat_map(model.files, & &1.matches)
-        assert length(rows) == 8
+      then_ "each match row is drawn with its match in it", context do
+        # A row publishes "line  excerpt". Where the highlight falls inside
+        # the excerpt is arithmetic, pinned exactly by
+        # test/gui/search_pane_model_test.exs; on screen, each of the eight
+        # rows has to be showing a needle.
+        rows =
+          for {"search_pane_match_" <> _, label} <- published(), do: label
 
-        for row <- rows do
-          assert String.slice(row.text, row.match_start, row.match_len) =~ ~r/needle/i,
-                 "row #{inspect(row)} does not mark its own match"
+        assert length(rows) == 8, "expected eight match rows, the pane drew #{inspect(rows)}"
+
+        for label <- rows do
+          assert label =~ ~r/needle/i, "row #{inspect(label)} does not show its match"
         end
 
         {:ok, context}
@@ -619,12 +742,25 @@ defmodule Quillex.ProjectSearchSpex do
                "a project-wide replace should ask for full-window confirmation"
 
         assert Scenic.Graph.get(root_scene().assigns.graph, :project_replace_prompt) != []
+        # The root flips the prompt on before its button is registered: a click
+        # sent at once found no button (or was lost), red 2 in 10 alone (QA B-289).
+        assert wait_until(fn ->
+                 match?(
+                   {:ok, _},
+                   Quillex.TestHelpers.SemanticProbe.screen_centre(
+                     "project_replace_prompt_btn_discard"
+                   )
+                 )
+               end),
+               "the Replace All prompt never drew its confirm button"
+
         Probes.click_element("project_replace_prompt_btn_discard")
 
         assert wait_until(fn ->
                  (root_state().status_message || "") =~ "Replaced 6 matches in 2 files"
                end),
-               "the six matches outside beta.txt should go in one step"
+               "the six matches outside beta.txt should go in one step; " <>
+                 replace_all_diagnosis(context)
 
         assert File.read!(Path.join(context.root, "README.md")) == "# fixture\nno pins? yes pin"
 
@@ -818,7 +954,7 @@ defmodule Quillex.ProjectSearchSpex do
         # every time the pane opens.
         assert Quillex.RadixCache.ViewStore.get_state().search_results_view == :list
 
-        assert :search_results_view in Quillex.SettingsFile.persisted_keys(),
+        assert save_settings_as_default()["search_results_view"] == "list",
                "the view is one of the settings that can be saved"
 
         {:ok, context}
@@ -849,7 +985,10 @@ defmodule Quillex.ProjectSearchSpex do
         # Narrowing a search is pointing at things, not writing a pattern for
         # them: the scope tree is the whole mechanism, and a directory takes
         # its subtree with it.
-        ProjectSearchStore.toggle_scope(Path.join(context.root, "lib"))
+        lib = Path.join(context.root, "lib")
+        :ok = open_scope_tree(context.root)
+        Probes.click_element("search_pane_scope_#{lib}")
+        assert wait_until(fn -> scope_label(lib) == "[ ] lib" end), "lib/ should show unticked"
 
         assert wait_until(fn ->
                  search_done?() and
@@ -861,7 +1000,9 @@ defmodule Quillex.ProjectSearchSpex do
       end
 
       then_ "ticking it again brings them back", context do
-        ProjectSearchStore.toggle_scope(Path.join(context.root, "lib"))
+        lib = Path.join(context.root, "lib")
+        Probes.click_element("search_pane_scope_#{lib}")
+        assert wait_until(fn -> scope_label(lib) == "[x] lib" end), "lib/ should show ticked"
 
         assert wait_until(fn ->
                  search_done?() and
@@ -872,10 +1013,12 @@ defmodule Quillex.ProjectSearchSpex do
       end
 
       then_ "a single file can be unticked too, and only that file goes", context do
-        [{victim, _} | _] = results().files
+        # README.md sits at the top of the tree, beside lib/, so it is there
+        # to click without expanding anything.
+        victim = Path.join(context.root, "README.md")
         others = results().files |> Enum.map(&elem(&1, 0)) |> Enum.reject(&(&1 == victim))
 
-        ProjectSearchStore.toggle_scope(victim)
+        Probes.click_element("search_pane_scope_#{victim}")
 
         assert wait_until(fn ->
                  search_done?() and
@@ -890,9 +1033,13 @@ defmodule Quillex.ProjectSearchSpex do
                  "excluding one file must not take #{Path.basename(path)} with it"
         end
 
-        ProjectSearchStore.toggle_scope(victim)
-        assert wait_until(fn -> search_done?() end)
+        # Ticked again, all eight needles are back: README.md held two.
+        Probes.click_element("search_pane_scope_#{victim}")
+        assert wait_until(fn -> status_line() == "1 of 8" end, 8_000)
 
+        # And the settings put away again, as they were before this scenario
+        # opened them.
+        :ok = close_settings()
         {:ok, context}
       end
 
@@ -931,7 +1078,6 @@ defmodule Quillex.ProjectSearchSpex do
         assert wait_until(fn -> not root_state().show_project_search end),
                "the close button should hide the pane"
 
-        ProjectSearchStore.sync()
         {:ok, context}
       end
     end

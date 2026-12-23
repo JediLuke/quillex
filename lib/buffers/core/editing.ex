@@ -170,11 +170,24 @@ defmodule Quillex.Buffer.Core.Navigation do
       :down ->
         move_to_line(buf, cursor, min(length(buf.data), cursor.line + count))
 
+      # Left at column 1 and Right at the end of a line cross the line break,
+      # as in every editor; so Shift+Left/Right can select across it (QA B-068).
+      :left when cursor.col == 1 and cursor.line > 1 ->
+        above = Cursor.move(cursor, {cursor.line - 1, end_col(buf, cursor.line - 1)})
+        if count > 1, do: move_cursor_with_bounds(buf, above, :left, count - 1), else: above
+
       :left ->
         Cursor.move(cursor, {cursor.line, max(1, cursor.col - count)})
 
       :right ->
-        Cursor.move(cursor, {cursor.line, min(end_col(buf, cursor.line), cursor.col + count)})
+        last_col = end_col(buf, cursor.line)
+
+        if cursor.col >= last_col and cursor.line < length(buf.data) do
+          below = Cursor.move(cursor, {cursor.line + 1, 1})
+          if count > 1, do: move_cursor_with_bounds(buf, below, :right, count - 1), else: below
+        else
+          Cursor.move(cursor, {cursor.line, min(last_col, cursor.col + count)})
+        end
     end
   end
 
@@ -214,8 +227,10 @@ defmodule Quillex.Buffer.Core.Document do
   Insert multi-line text at the specified position.
   Returns the buffer with text inserted and the final cursor position.
   """
+  # Every `\r\n` and `\n` ends a line, as on load (Quillex.Files.TextFile):
+  # pasted CRLF text never leaves its `\r`s in the lines.
   def insert_multi_line_text(%{data: []} = buf, {1, 1}, text) do
-    lines = String.split(text, "\n")
+    lines = String.split(text, ["\r\n", "\n"])
     updated_buf = %{buf | data: lines, dirty?: true}
     final_line = length(lines)
     final_col = String.length(List.last(lines)) + 1
@@ -223,7 +238,7 @@ defmodule Quillex.Buffer.Core.Document do
   end
 
   def insert_multi_line_text(%{data: [""]} = buf, {1, 1}, text) do
-    lines = String.split(text, "\n")
+    lines = String.split(text, ["\r\n", "\n"])
     updated_buf = %{buf | data: lines, dirty?: true}
     final_line = length(lines)
     final_col = String.length(List.last(lines)) + 1
@@ -231,13 +246,20 @@ defmodule Quillex.Buffer.Core.Document do
   end
 
   def insert_multi_line_text(buf, {line, col}, text) do
-    lines = String.split(text, "\n")
+    lines = String.split(text, ["\r\n", "\n"])
 
     case lines do
       # Single line - use regular insert_text
       [single_line] ->
         updated_buf = insert_text(buf, {line, col}, single_line)
-        final_col = col + String.length(single_line)
+
+        # Counted on the joined text: a codepoint that joins the grapheme
+        # before it (a skin tone, a flag's second half, a ZWJ, a combining
+        # accent) adds no column. GLFW types an emoji picker's sequence one
+        # codepoint at a time, so `col + length` put the caret one grapheme
+        # past where the text ended (QA B-177).
+        {left_text, _right} = String.split_at(Enum.at(buf.data, line - 1), col - 1)
+        final_col = String.length(left_text <> single_line) + 1
         {updated_buf, {line, final_col}}
 
       # Multiple lines
@@ -562,18 +584,11 @@ defmodule Quillex.Buffer.Core.Selection do
     # Combine the remaining text
     combined_line = left_text <> right_text
 
-    # Remove lines between start and end, and replace start line with combined text
-    updated_data =
-      buf.data
-      |> Enum.with_index()
-      |> Enum.reduce([], fn {line, idx}, acc ->
-        cond do
-          idx + 1 < start_line or idx + 1 > end_line -> acc ++ [line]
-          idx + 1 == start_line -> acc ++ [combined_line]
-          # Skip lines between start and end
-          true -> acc
-        end
-      end)
+    # Replace lines start..end with the combined line. One split, not an
+    # append per line: that was quadratic in the document (QA B-109).
+    {before_lines, from_start} = Enum.split(buf.data, start_line - 1)
+    after_lines = Enum.drop(from_start, end_line - start_line + 1)
+    updated_data = before_lines ++ [combined_line | after_lines]
 
     %{buf | data: updated_data, dirty?: true}
   end
