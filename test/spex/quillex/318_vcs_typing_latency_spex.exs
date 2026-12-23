@@ -22,7 +22,9 @@ defmodule Quillex.VcsTypingLatencySpex do
 
     changed =
       Enum.map_join(1..5_000, "\n", fn n ->
-        if rem(n, 62) == 0, do: "changed #{n}\nand one more", else: line.(n)
+        if rem(n, 62) == 0,
+          do: String.replace(line.(n), "brown", "red") <> "\nand one more",
+          else: line.(n)
       end)
 
     ScratchRepo.write(scratch, "big.txt", changed)
@@ -65,8 +67,14 @@ defmodule Quillex.VcsTypingLatencySpex do
     %{median: at.(0.5), p95: at.(0.95), max: at.(1.0)}
   end
 
-  defp type(count) do
-    for(_ <- 1..count, do: key_ms()) |> summary()
+  # Each run on a line of its own: a key costs more the longer its line is, and
+  # on one line whatever is measured last is the slowest.
+  defp type(ref, line) do
+    {:ok, _} = Quillex.Buffer.dispatch(ref, {:set_cursor, {line, 1}})
+    assert wait_until(fn -> working().cursor == {line, 1} end)
+    settle()
+    for _ <- 1..5, do: key_ms()
+    for _ <- 1..@keys, do: key_ms()
   end
 
   spex "What a comparison costs the typing" do
@@ -76,19 +84,25 @@ defmodule Quillex.VcsTypingLatencySpex do
           Quillex.Buffer.open(%{filepath: ScratchRepo.path(context.scratch, "big.txt")})
 
         assert wait_until(fn -> root_state().active_buf.uuid == ref.uuid end)
-        {:ok, _} = Quillex.Buffer.dispatch(ref, {:set_cursor, {2_500, 1}})
-        assert wait_until(fn -> working().cursor == {2_500, 1} end)
-        settle()
-        _warm = type(10)
-        alone = type(@keys)
+        type(ref, 2_490)
 
+        # In turn, for a machine that gets slower or faster meanwhile.
+        {alone, beside} =
+          for line <- [2_500, 2_510, 2_520] do
+            alone = type(ref, line)
+            enter!()
+            VcsStore.set_base("HEAD")
+            await_split!("big.txt")
+            assert map_size(working().decorations.ranges) > 70
+            beside = type(ref, line + 5)
+            leave!()
+            {alone, beside}
+          end
+          |> Enum.unzip()
+
+        {alone, beside} = {summary(List.flatten(alone)), summary(List.flatten(beside))}
         enter!()
-        VcsStore.set_base("HEAD")
         await_split!("big.txt")
-        _warm = type(10)
-        settle()
-        beside = type(@keys)
-        settle()
         marks = summary(for _ <- 1..15, do: marks_ms(ref))
 
         IO.puts("LATENCY key alone, ms: #{inspect(alone)}")

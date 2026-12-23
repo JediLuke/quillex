@@ -73,10 +73,16 @@ defmodule Quillex.VcsModeEnterLeaveSpex do
         {:ok, context}
       end
 
-      then_ "the sidebar opens with the changed files, and the editor has not moved", context do
+      then_ "the sidebar opens with the changed files, and the editor has hardly moved",
+            context do
         assert row_ids() == fixture_paths()
         assert root_state().side_mode == :changes
-        assert editor() == context.before
+        # Its two sides open by themselves, under headers that leave the pane a
+        # little lower: it may scroll by that much, to keep the caret in view.
+        await_split!("lib/calc.ex")
+        header = Quillex.RootScene.Renderizer.editor_layout(root_state()).base_header.size.height
+        assert Map.delete(editor(), :scroll) == Map.delete(context.before, :scroll)
+        assert_in_delta editor().scroll, context.before.scroll, header
         {:ok, context}
       end
 
