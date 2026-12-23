@@ -495,3 +495,91 @@ commits ahead (the count has a unit test, the notice a scratch repository).
 
 **Known limits gone:** the first, second and fourth of part 2, and in part 1 the
 one about word wrap.
+
+### 2026-12-23: Phase 1c
+
+Three of the six things planned for it. Base highlighting was done in 1b.
+
+**What works, and the spex that shows it**
+
+| Spex | What |
+|---|---|
+| 330 | Collapse unchanged lines: more than eight are one row on both sides, but for three beside each change. A click on either side shows them, and so does a caret that is sent there. Scrolling, next and previous change, typing and undo go on as without it. Off until chosen; saved with the settings (305) |
+| 331 | Revert This Change, `Ctrl+Alt+R`: changed, added and removed lines, at the top and at the end too. One undo step; the file on disk, git's index and its refs are not touched. Where it cannot be done it says why |
+| 332 | The overview strip, by kind, in the rows both sides draw. A click goes to the nearest change. It follows the typing without a message to the root scene |
+| 304, 316 | Who never enters the mode sees none of it, also with collapsing saved as the default; who leaves it keeps none of it |
+
+![Collapsed](images/collapsed_alchemical_dark.png)
+![Collapsed, High Contrast](images/collapsed_high_contrast.png)
+![Overview strip](images/overview_alchemical_dark.png)
+![Overview strip, High Contrast](images/overview_high_contrast.png)
+![The menu](images/menu_alchemical_dark.png)
+![The menu, High Contrast](images/menu_high_contrast.png)
+
+Looking at them led to four repairs: a colour of its own for the collapsed row,
+which was hardly there in Alchemical Light and like the blank rows in High
+Contrast; two sides equally wide with the strip beside them; the strip's marks
+beside their lines in a file shorter than the window; and "…" for "▸" after Base
+and Target in the menu, whose font has no such character and drew a box.
+
+**What it costs a key.** Spex 318 by itself, three times, 5,000 lines and 80
+changes, the strip on screen:
+
+| | median | p95 |
+|---|---|---|
+| A key, no comparison | 12.2 to 12.8 ms | 16.8 to 17.5 |
+| A key, with one on show | 15.9 to 16.7 ms | 19.5 to 20.2 |
+| A key, unchanged lines collapsed | 9.8 to 9.9 ms | 11.9 to 12.3 |
+| Enter to the blank row in the base | 81 to 84 ms | 85 to 96 |
+| The same, collapsed | 80 to 83 ms | 90 to 99 |
+
+With a comparison it is what it was in 1b, so the strip costs nothing that can be
+measured. Collapsed is faster than no comparison at all; that there are fewer rows
+to lay out is the likely reason, and was not looked into.
+
+**Decisions**
+
+| Decision | Why |
+|---|---|
+| `Mod+Alt+R`, not `Alt+R` | DESIGN.md named no key. Option and a letter types a character on a Mac. The same holds for `Alt+S`, `Alt+U` and `Alt+K`, planned for phase 2 |
+| Collapsing is off by default | A file opened from the list looks as it did |
+| What was opened stays open | A run that shut behind the caret made the text jump. Another file, another base, or the option set again closes it |
+| Revert is refused for a file the base does not have | It would empty the file. Discarding is phase 2 |
+| Revert is refused from the base's side | What acts at the caret means the side the caret is in |
+| No button in the gutter | DESIGN.md has none for this phase |
+
+**Missing**
+
+- Narrow-window stacking and the draggable divider. Neither is cheap: one needs a
+  layout with a single pane and a button in the header, the other a second drag
+  handle and both panes laid out anew as it moves. Below 1,100 px there are still
+  two narrow panes.
+- All of 1b's "Missing".
+
+**Known limits**
+
+- Right after a key, for some 80 ms, Revert says to try again: it waits for the
+  comparison of the text as it is.
+- Where lines were removed on both sides of a single remaining line, Revert there
+  takes the first of the two changes; again takes the other.
+- The strip gives a change one colour. Lines changed and lines added in the same
+  change are amber together.
+- In a short file the strip's marks are 4 px above their lines, the pane's margin.
+
+**How it was tested first.** Spex 330, 331 and 332 were run and seen to fail before
+their code in Quillex was there, 330 on its set-up and the others on their first
+use of what was missing, so most of their steps were never seen red. 330, 331 and
+332 then had assertions of their own to mend. The unit tests for collapsing were
+written with the module and first run after it, as were those for Revert, the
+overview and `DiffStore`. The checks added to 304 and 316 passed at once. The strip's own
+tests failed first; 332 found a crash they had missed, when the pointer passes over
+it, and a test for that was then seen to fail on the old code.
+
+**Not tested:** macOS; a real mouse and a person's typing; the two Solarized themes
+by eye; collapsing with blank lines ignored on screen (it has a property test);
+the whole suite.
+
+**Regressions.** All 25 vcs spex files three times in a row; they and 01, 04, 10, 13,
+31, 32, 33, 37, 41, 45, 47, 53, 67, 69, 82, 88, 89, 145 and 246 in one go, 82
+scenarios, all green. `mix test` has its three known failures, the widget library
+its six.
