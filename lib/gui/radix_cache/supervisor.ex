@@ -35,7 +35,10 @@ defmodule Quillex.RadixCache.Supervisor do
       {Task.Supervisor, name: Quillex.Search.TaskSupervisor},
       {Quillex.RadixCache.ProjectSearchStore, []},
       # Follows the pane; must start after PaneStore has registered its source.
-      {Quillex.RadixCache.HighlightStore, []}
+      {Quillex.RadixCache.HighlightStore, []},
+      # Every git command, and the store tasks that wait for them. Nothing is
+      # started under it until Version Control is entered.
+      {Task.Supervisor, name: Quillex.VCS.TaskSupervisor}
     ]
 
     Supervisor.init(children, strategy: :one_for_one)
