@@ -615,10 +615,13 @@ each verified in a repository with hostile config and hooks):
   index was refreshed once. Phase 1 does not use `status` for the file list;
   phase 2 runs `update-index -q --refresh` through the writer on entry.
 - **Clean and smudge filters** cannot be switched off by a flag and run on
-  diff of working files. Phase 1 never asks git to read a working file (Quillex
-  supplies the working copy itself, and `cat-file blob` applies no filter), so
-  phase 1 runs no repository-chosen program. Phase 2 needs a per-repository
-  trust decision before its first write; that is recorded in `PLAN.md`.
+  diff of working files. The side-by-side view never asks git to read a working
+  file (Quillex supplies the working copy itself, and `cat-file blob` applies
+  no filter). Listing the changed files against the working copy does: a
+  `clean` filter set in the repository's own `.git/config` runs then
+  (**Measured** in a scratch repository). A clone does not bring such a config
+  with it; a copied or unpacked repository can. So the trust question is open
+  from phase 1, not phase 2; it is recorded in `PLAN.md` and `SUMMARY.md`.
 
 **What is respected and what is overridden.** Respected: the user's identity,
 hooks (they are the user's policy, and they only run on writes the user asked

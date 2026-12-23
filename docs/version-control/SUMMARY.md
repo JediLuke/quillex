@@ -43,8 +43,11 @@ commit. 3: review ticks and blame. 4: bisect. 5: the wider client.
    (about 8 s, with network). Still recommended, because your files never
    move. Agree?
 3. **Trust.** From phase 2, git will run a repository's filters and hooks.
-   Proposed: ask once per repository before the first write. Phase 1 runs no
-   repository-chosen program.
+   Proposed: ask once per repository before the first write. Phase 1 already
+   runs one kind of repository-chosen program: a `clean` filter from the
+   repository's own `.git/config` runs when the changed files are listed.
+   A clone never carries one; a copied or unpacked folder can. Ask on
+   entering the mode instead, or accept this?
 4. **Staging with unsaved edits is refused** ("save first"), so what is staged
    is always what is on disk and on screen. Acceptable, or should staging save
    for you?
