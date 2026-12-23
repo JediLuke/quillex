@@ -1,0 +1,790 @@
+# Version Control in Quillex: the architecture
+
+*Written 2026-12-23 on the branch `version-control`. Read `DESIGN.md` first for
+what the user sees. This document says how it is built. Numbers marked
+**Measured** come from `DIFFING.md` and the reports under `prototypes/`.*
+
+## 1. The shape
+
+```
+                                THE STORE LINE
+        FRONTEND                          ║   BACKEND
+                                          ║
+ ┌──────────────────┐  put_child          ║   ┌───────────────────────────────┐
+ │    RootScene     │◀── :radix_vcs ──────╫───│ VcsStore            :radix_vcs│
+ │ menu, layout,    │                     ║   │ mode, repo, comparison,       │
+ │ focus, shortcuts │── action casts ─────╫──▶│ options, changed files        │
+ └──┬───────┬───────┘                     ║   └───────┬───────────────────────┘
+    │       │                             ║           │ tasks (never blocks)
+    │       │                             ║           ▼
+    │       │                             ║   ┌───────────────────────────────┐
+    │       │                             ║   │ Quillex.VCS (behaviour)       │
+    │       │                             ║   │   └ Quillex.VCS.Git           │
+    │       │                             ║   │       └ Git.Exec  ← the ONLY  │
+    │       │                             ║   │         code that runs git    │
+    │       │                             ║   └───────────────────────────────┘
+    ▼       ▼                             ║
+ ┌───────┐ ┌──────────────┬─────────────┐ ║   ┌───────────────────────────────┐
+ │Changes│ │ TextField    │ TextField   │ ║   │ DiffStore          :radix_diff│
+ │ pane  │ │ :base_pane   │ :buffer_pane│ ║   │ the file on show: base text,  │
+ │       │ │ (read-only)  │ (the editor)│ ║   │ hunks, alignment              │
+ └───────┘ └──┬────────▲──┴──┬───────▲──┘ ║   │ publishes ALSO:               │
+              │        │     │       │    ║   │  :radix_decor_base            │
+              │        │     │       └────╫───│  :radix_decor_main            │
+              │        └─────┼────────────╫───│                               │
+              │              │            ║   │ follows :radix_pane_main      │
+              │ actions      │ actions    ║   │ (as ProjectSearchStore does)  │
+              ▼              ▼            ║   └───────┬───────────────────────┘
+        PaneStore(:base)  PaneStore(:main)║           │ Quillex.Diff.* (pure):
+        :radix_pane_base  :radix_pane_main║           │ engine → hunks → alignment
+              │              │            ║           │ → intraline
+              ▼              ▼            ║           ▼
+        Buffer.Process    Buffer.Process  ║   git diff --no-index (the engine)
+        (read-only,       (the real       ║
+         no tab)           buffer)        ║
+```
+
+Seven pieces, each with one job:
+
+| Piece | Kind | Knows about git? |
+|---|---|---|
+| `Quillex.VCS` | behaviour + data structs | no (it is the vocabulary) |
+| `Quillex.VCS.Git`, `Quillex.VCS.Git.Exec` | implementation | **yes, and nothing else does** |
+| `Quillex.Diff.Engine`, `.Hunk`, `.Alignment`, `.Intraline` | pure modules | no |
+| `Quillex.RadixCache.VcsStore` | store | no (speaks `Quillex.VCS`) |
+| `Quillex.RadixCache.DiffStore` | store | no |
+| `PaneStore` instance for `:base` | store (existing module, generalised) | no |
+| TextField row decorations, ChangesPane rows | widgets in `scenic-widget-contrib` | no; not even about diffs |
+
+## 2. The answers to section 10's questions
+
+**Is a diff one pane with decorations, two TextFields, or a new widget?** Two
+TextFields, each with *row decorations*. The right one is the existing
+`:buffer_pane`, untouched in identity: same process, same `PaneStore`, same
+buffer. So focus, find, folding, undo and every shortcut on the working side
+are exactly what they are today, because it is the same widget. A single pane
+with decorations cannot show a deleted block beside its replacement without
+inventing an inline layout (that is the later inline view). A new diff widget
+would have to reimplement the editor. Prototype: `prototypes/WIDGET_SPIKE.md`.
+
+**Is a base version a buffer?** It is a `Buffer.Process` with `read_only?:
+true`, started under the buffer supervisor but **never registered with
+`BufferManager`**. So it has no tab, no place in the buffer list, no path, and
+cannot be saved; it does get the cursor, selection, search and copy that every
+buffer has, and the buffer process already refuses mutating actions for
+read-only buffers. `DiffStore` owns its lifetime: one base document per file on
+show, stopped when the file changes or the mode ends.
+
+**What happens to open files, sidebar state and scroll on entering and
+leaving?** Nothing is closed or reset. `side_mode` is saved on entry and
+restored on exit. The main pane is resized, not recreated, where the widget
+allows (`{:update_frame, …}`); when the pane's geometry change forces
+recreation the existing restore path (`_restore_cursor`,
+`_restore_first_visible_line`) is used, as it is for a sidebar resize today.
+
+**How does it refresh?** No timer runs outside the mode. Inside it, `VcsStore`
+refreshes the change list on: entering; a `dirty? → false` transition of any
+buffer (a save); `ExternalFileSync` or `NavigatorTreeSync` reporting a disk
+change (they already poll; `VcsStore` subscribes to their result rather than
+polling again); a fingerprint change of the repository (`HEAD`, the index file
+and `refs` directory mtimes, read with `File.stat` every 2 s: three stats, no
+process); and `F5`. An idle repository therefore costs three `stat` calls every
+two seconds while the mode is on and nothing while it is off. A refresh is one
+`git diff --name-status --numstat` pair plus `git ls-files --others`,
+**Measured** at 30 ms for 531 files.
+
+**How are writes serialised?** All index-writing commands (phase 2) go through
+`VcsStore`'s single process, one at a time, each in a monitored task; a second
+request queues behind the first. Reads never take the lock
+(`GIT_OPTIONAL_LOCKS=0`). When an agent holds `index.lock`, git exits at once
+with a recognisable message (`prototypes/GIT_MECHANICS.md`); the store retries
+three times over 600 ms and then publishes the failure. It never deletes a lock
+file.
+
+**Which widget changes belong in `scenic-widget-contrib`, and in what order?**
+Section 7.
+
+## 3. Designing for several systems
+
+### 3.1 What the interface is made of
+
+The danger named in the brief is "git with the names changed". The defence is
+to build the interface from what git, Jujutsu and Mercurial genuinely share
+(`PRIOR_ART.md`, part 2, "What is truly common") and to put everything else
+behind capabilities.
+
+Vocabulary used everywhere above `Quillex.VCS.Git`:
+
+| Term | Means | git | jj | hg |
+|---|---|---|---|---|
+| **revision** | an immutable snapshot with an id | commit | commit (also addressed by change id) | changeset |
+| **revspec** | a string the system resolves to a revision | `main`, `HEAD~2`, sha | revset, change id, `trunk()` | revset |
+| **ref** | a named pointer listed for the picker | branch, remote branch, tag | bookmark, tag | bookmark, branch, tag |
+| **working copy** | the files on disk (plus Quillex's unsaved buffers) | working tree | `@` | working directory |
+| **change** | one contiguous difference (a hunk) | | | |
+
+`:working_copy` is a distinguished target, not a revision. **The backend never
+supplies the working copy's content: Quillex does** (the buffer if open, else
+the file on disk). That one rule removes git's unsaved-buffer problem and
+Jujutsu's "reads snapshot the working copy" problem together: jj commands can
+all run with `--ignore-working-copy --at-op=@`, which makes them pure reads,
+because they are only ever asked about committed revisions.
+
+### 3.2 The behaviour
+
+```elixir
+defmodule Quillex.VCS do
+  @type repo :: %Quillex.VCS.Repo{system: atom, root: Path.t(), impl: module, meta: map}
+  @type revspec :: String.t()
+  @type side :: {:rev, revspec} | :working_copy | :index        # :index only with :staging
+
+  # ── required: the common core ──────────────────────────────────────────
+  @callback detect(Path.t()) :: {:ok, repo} | :none | {:error, Quillex.VCS.Error.t()}
+  @callback capabilities(repo) :: MapSet.t(atom)
+  @callback status(repo) :: {:ok, Quillex.VCS.Status.t()} | error     # where am I; anything in progress
+  @callback refs(repo) :: {:ok, [Quillex.VCS.Ref.t()]} | error        # for the pickers, newest first
+  @callback default_base(repo) :: {:ok, revspec} | :none | error      # NEVER guesses HEAD
+  @callback resolve(repo, revspec) :: {:ok, Quillex.VCS.Revision.t()} | error
+  @callback fork_point(repo, revspec, revspec) :: {:ok, Quillex.VCS.Revision.t()} | :none | error
+  @callback changes(repo, from :: side, to :: side, opts) :: {:ok, [Quillex.VCS.Change.t()]} | error
+  @callback read_file(repo, side, Path.t()) :: {:ok, binary} | {:error, :absent} | error
+  @callback fingerprint(repo) :: term           # cheap; changes when the repository does
+
+  # ── optional: each guarded by a capability atom ────────────────────────
+  @callback blame(repo, side, Path.t(), opts) :: ...          # :blame
+  @callback apply_patch(repo, destination, patch, opts) :: ...# :staging / :partial_commit
+  @callback discard(repo, Path.t() | patch) :: ...            # :discard
+  @callback commit(repo, message, opts) :: ...                # :commit
+  @callback bisect_*(...)                                     # :bisect
+  @optional_callbacks blame: 4, apply_patch: 4, discard: 2, commit: 3
+end
+```
+
+Data, all plain structs with no git words in them:
+
+```elixir
+%Quillex.VCS.Change{
+  path: "lib/vcs/diff.ex",            # relative to repo root, raw bytes (not assumed UTF-8)
+  old_path: "lib/vcs/differ.ex" | nil,
+  status: :modified | :added | :deleted | :renamed | :copied
+          | :type_changed | :unmerged | :untracked,
+  similarity: 0..100 | nil,
+  added: non_neg_integer | nil,       # nil for binary
+  removed: non_neg_integer | nil,
+  binary?: boolean,
+  old_mode: integer | nil, new_mode: integer | nil,
+  old_id: String.t() | nil, new_id: String.t() | nil   # content ids, for "changed since reviewed"
+}
+
+%Quillex.VCS.Ref{name: "main", kind: :branch | :remote | :tag | :bookmark | :head,
+                 revision: id, committed_at: DateTime.t(), subject: String.t(),
+                 current?: boolean}
+%Quillex.VCS.Revision{id: full_id, short: "a4465ae", subject:, author:, committed_at:}
+%Quillex.VCS.Status{head: Revision.t() | nil, branch: String.t() | nil,
+                    in_progress: nil | :merge | :rebase | :bisect | :cherry_pick | :revert,
+                    shallow?: boolean}
+%Quillex.VCS.Error{kind: :not_installed | :too_old | :bad_revision | :no_common_ancestor
+                         | :locked | :stale_patch | :failed | :timeout,
+                   message: String.t(),      # the system's own words, first line
+                   detail: String.t()}       # full stderr
+```
+
+`Quillex.VCS.detect/1` (the dispatcher) asks each registered implementation in
+a fixed order. For a folder holding both `.jj` and `.git`, a Jujutsu
+implementation would come first, because running git *writes* in a colocated
+repository desynchronises jj; until a jj implementation exists, git is used
+read-only there and the write capabilities are withheld (`capabilities/1` is
+per repository, not per system).
+
+### 3.3 The paper test against Jujutsu
+
+| Quillex operation | git | jj (0.48+, from its documentation; not run) | Does the interface hold? |
+|---|---|---|---|
+| `detect` | `git rev-parse --show-toplevel` | `jj root --ignore-working-copy` | yes |
+| `refs` | `git for-each-ref` | `jj bookmark list -T …` | yes; `kind: :bookmark` |
+| `default_base` | `origin/HEAD`, `main`, `master`, upstream | `trunk()` | yes; jj is better here |
+| `fork_point` | `git merge-base` | `fork_point(a \| b)` revset | yes |
+| `changes(rev, rev)` | `git diff --name-status -z A B` | `jj diff --from A --to B --summary` | yes |
+| `changes(rev, :working_copy)` | `git diff --name-status -z A` + untracked | `jj diff --from A --to @`, but stale unless jj snapshots | **strained**: see below |
+| `read_file` | `git cat-file blob A:path` | `jj file show -r A path` | yes |
+| stage a change | `git apply --cached` | no index | capability `:staging` absent; "move change to parent/new change" under `:partial_commit` |
+| discard | `git apply --reverse`, recoverable only by our own copy | `jj restore`, recoverable by `jj undo` | yes; recovery differs, the UI promise ("can be recovered") holds in both |
+| bisect | `git bisect` session | `jj bisect run` only | `:bisect` absent, `:bisect_run` present |
+| blame unsaved text | `--contents` | none | `:blame_unsaved` absent: blame is shown for saved content with edited lines marked "not committed" by our own diff |
+
+The strained row is the instructive one. `changes(rev, :working_copy)` needs
+the *list* of files that differ from the working copy, and in jj that list is
+only current if jj snapshots, which is a write. Two honest options: let jj
+snapshot (it is what every jj command a user types does, and jj users expect
+it), or compute the list as of the last snapshot and overlay Quillex's own
+knowledge of dirty and externally-changed files. The interface allows either:
+`changes/4` returns what the system knows and `VcsStore` already merges in open
+buffers that differ from the base. The decision belongs to whoever builds the
+jj backend, with a real binary; the interface does not need to change for it.
+
+**Sanity check against Mercurial:** no index (same as jj: `:staging` absent),
+phases give `:immutable_revisions`, `hg bisect` is a full manual session
+(`:bisect` present), `hg status --rev A --rev B` and `hg cat -r` cover the core.
+Nothing in the required callbacks is git-shaped enough to fail.
+
+**Which layers need no knowledge of the system at all:** `Quillex.Diff.*`
+(they take two binaries and options), the stores, both widgets, the menu (built
+from capabilities), and the whole layout. Only `Quillex.VCS.Git*` names a git
+command. A test (`test/vcs/containment_test.exs`) greps `lib/` to hold this:
+the string `"git"` as an executable name appears in exactly one module.
+
+## 4. The diff pipeline (system-free)
+
+```
+ base text (binary) ─┐
+                     ├─▶ Diff.Engine.diff(a, b, opts) ─▶ [%Hunk{}] ─▶ Diff.Alignment.build(hunks, a_lines, b_lines)
+ target text ────────┘                                                  │
+                                                                        ├─▶ left decorations, right decorations
+                                              Diff.Intraline.ranges ────┘   (the widget's vocabulary)
+```
+
+### 4.1 The engine
+
+```elixir
+@callback diff(old :: binary, new :: binary, %Diff.Options{}) :: {:ok, [Hunk.t()]} | {:error, term}
+
+%Diff.Options{algorithm: :histogram | :myers | :patience | :minimal,
+              whitespace: :all | :eol | :amount | :ignore,
+              ignore_blank_lines: boolean}
+%Diff.Hunk{old_start: pos_integer, old_count: non_neg_integer,
+           new_start: pos_integer, new_count: non_neg_integer}
+```
+
+**The one implementation is `git diff --no-index`** over two files in a private
+temporary directory (`0700`, under `System.tmp_dir!/quillex-<os_pid>/`,
+removed on exit), with `-U0` so the output is only hunk headers and changed
+lines, and only the `@@` headers are parsed. Every algorithm and whitespace
+option comes free, and identically to what `git diff` in a terminal shows.
+
+- The base side is written once per file on show. The target side is rewritten
+  on each recomputation (**Measured** in `DIFFING.md` 7.7).
+- The exact command and its measured cost are in section 8.
+- Why not pure Elixir: `List.myers_difference` took 519 ms on one real file
+  and 3,340 ms on a worst case (**Measured**, brief section 6); it has one
+  algorithm and no whitespace options.
+- Why not a NIF: Quillex is deliberately NIF-free.
+- If `git` is absent, the mode is unavailable and says so. There is no slower
+  fallback engine: one path, per the house rule.
+- The engine is a behaviour so that a jj-only machine could use another
+  implementation later; nothing above it would change.
+
+### 4.2 Hunks to alignment
+
+Pure, and the same data serves side by side now and inline later.
+
+```elixir
+%Diff.Alignment{
+  hunks: [%Hunk{}],
+  left:  %Diff.Decorations{fill: %{line => n}, line_bg: %{line => kind}, marks: %{line => "−"},
+                           ranges: %{line => [{from, to, kind}]}},
+  right: %Diff.Decorations{...},
+  change_starts: [{left_line, right_line}]        # for next / previous change
+}
+```
+
+For a hunk replacing `m` old lines with `n` new lines:
+
+- the first `min(m, n)` lines on each side are `:changed` (mark `~`);
+- extra old lines (`m > n`) are `:removed` (mark `−`) and the right side gets
+  `m − n` filler rows after its last changed line;
+- extra new lines (`n > m`) are `:added` (mark `+`) and the left side gets
+  `n − m` filler rows;
+- a pure insertion (`m = 0`) puts `n` fillers on the left before the line that
+  follows the insertion point; a pure deletion mirrors it.
+
+`fill: %{line => n}` means "n blank rows *before* this source line"; the key
+`line_count + 1` means after the last line. By construction both sides have the
+same number of display rows, which is the invariant scroll linking relies on
+and the property test asserts.
+
+Inline layout later reads the same `hunks`: it interleaves old and new lines
+in one column and needs no fillers.
+
+### 4.3 Inside a changed line
+
+`Diff.Intraline.ranges(old_line, new_line)` returns the 0-based grapheme spans
+that differ on each side. The pairing of lines within an uneven hunk and the
+tokenising are specified in `DIFFING.md` 7.3. It runs only for lines in the
+visible hunks' `:changed` pairs, is pure Elixir (`String.myers_difference` on
+short token lists: microseconds per line), and is skipped for lines longer
+than 500 characters or hunks longer than 200 lines.
+
+### 4.4 Live recomputation
+
+`DiffStore` subscribes to `:radix_pane_main` (the precedent is
+`ProjectSearchStore`). On each snapshot whose `data` differs from the last one
+diffed:
+
+1. bump a generation counter and (re)start a 60 ms debounce timer;
+2. when it fires, start a task under `Quillex.VCS.TaskSupervisor`: write the
+   target file, run the engine, build the alignment;
+3. when the task replies, drop the result if the generation has moved on;
+   otherwise publish the two decoration sources.
+
+The typing path (`TextField → PaneStore → Buffer.Process → PaneStore →
+TextField`) is not touched: `DiffStore` is one more subscriber, and
+`RootScene` is not involved. Decorations carry the `line_count` they were
+computed for; the widget shifts stale decorations rather than drawing them on
+the wrong lines (section 7.1).
+
+## 5. The stores
+
+### 5.1 `VcsStore` — `:radix_vcs`
+
+```elixir
+%{
+  active?: boolean,                       # is the mode on
+  repo: %VCS.Repo{} | nil,
+  availability: :unknown | :ok | {:unavailable, %VCS.Error{}} | :no_repository,
+  capabilities: MapSet.t(),
+  status: %VCS.Status{} | nil,
+  comparison: %{
+    base: revspec | nil,                  # what the user chose, as typed/picked
+    target: :working_copy | :index | revspec,
+    mode: :since_branching | :direct,
+    left: %VCS.Revision{} | nil,          # the revision actually on the left (fork point or base)
+    right: %VCS.Revision{} | nil,         # nil when the target is the working copy
+    note: nil | {:no_common_ancestor | :shallow | :base_gone | :far_behind, map}
+  },
+  options: %{algorithm:, whitespace:, ignore_blank_lines:, intraline:, renames:, include_untracked:},
+  view: %{layout: :list | :tree, filter: "", sort: :path, expanded: MapSet.t()},
+  changes: [%VCS.Change{}],               # the full list; filtering is the pane model's job
+  totals: %{files:, added:, removed:},
+  load: :idle | :loading | {:error, %VCS.Error{}},
+  selected: path | nil,
+  touched: MapSet.t()                     # paths whose content changed since last shown
+}
+```
+
+Actions are casts (`enter/0`, `leave/0`, `set_base/1`, `set_target/1`,
+`set_mode/1`, `set_option/2`, `set_view/2`, `select/1`, `refresh/0`). Every
+mutation funnels through one `publish/1`. Loading follows
+`ProjectSearchStore`: a task per refresh, a reference to recognise the current
+one, stale replies dropped, the previous list kept and `load: :loading`
+published so the pane can fade it.
+
+Options live here rather than in `ViewStore` because the comparison must be
+reproducible from one snapshot; the six persisted ones are mirrored to
+`ViewStore` settings so "Save Settings as Default" writes them.
+
+### 5.2 `DiffStore` — `:radix_diff`, `:radix_decor_main`, `:radix_decor_base`
+
+```elixir
+%{
+  path: path | nil,
+  state: :none | :loading | :ready | {:unshowable, :binary | :too_large | :submodule | ...}
+         | {:error, %VCS.Error{}},
+  left:  %{label: "a4465ae · main", revision:, path:, buffer_uuid:},
+  right: %{label: "Working copy", editable?: true, buffer_uuid:},
+  hunks: [%Hunk{}],
+  change_count: n,
+  generation: n
+}
+```
+
+It follows `:radix_vcs` (which file is selected, which comparison, which
+options) and `:radix_pane_main` (the live text). It owns the base document's
+`Buffer.Process` and tells `PaneStore(:base)` which buffer to show.
+
+The decoration sources publish `nil` when no diff is on show; a TextField
+with a `nil` decoration draws exactly as it does today.
+
+### 5.3 `PaneStore`, generalised
+
+Today: one process, `@pane :main`, follows `:radix_buffers`. Change: the pane
+id and the *follow policy* become start arguments.
+
+```elixir
+{PaneStore, pane: :main, follow: :active_buffer}        # as today; registered name unchanged
+{PaneStore, pane: :base, follow: :explicit, name: PaneStore.Base}
+PaneStore.show(PaneStore.Base, uuid | nil)
+```
+
+This is the "splits are one more PaneStore" promise of `docs/ARCHITECTURE.md`,
+cashed. `HighlightStore` gets the same treatment in phase 1c so the base side
+is syntax-highlighted.
+
+### 5.4 Sources
+
+Added to `Quillex.RadixCache.Sources`, the only place they are minted:
+`vcs/0 → :radix_vcs`, `diff/0 → :radix_diff`, `decorations/1 →
+:"radix_decor_<pane>"`. `pane(:base)` already works.
+
+### 5.5 Process tree
+
+```
+Quillex.RadixCache.Supervisor
+ ├ ViewStore, PaneStore(:main), Search.TaskSupervisor, ProjectSearchStore, HighlightStore   (as today)
+ ├ {Task.Supervisor, name: Quillex.VCS.TaskSupervisor}
+ ├ PaneStore(:base)
+ ├ VcsStore
+ └ DiffStore            # after VcsStore and both PaneStores: it subscribes to their sources
+```
+
+All three new stores start idle and do nothing until `VcsStore.enter/0`.
+
+## 6. RootScene's part
+
+RootScene stays a thin shell. It gains:
+
+- a subscription to `:radix_vcs` and `:radix_diff`, copied into
+  `RootScene.State` like the other snapshots;
+- `side_mode` (in `ViewStore`) replacing `show_project_search` as the decider
+  in `side_pane_id/1`, in both the scene and the renderizer;
+- layout: when `vcs.active?` and `diff.state == :ready`, the buffer frame is
+  split in two and a second TextField (`:base_pane`) is created to the left of
+  `:buffer_pane`. Z-order rules from `AGENTS.md` apply: adding `:base_pane` is
+  a layout change and goes through the full-rebuild path;
+- scroll linking: each TextField reports its scroll as an event; RootScene
+  forwards it to the other pane with `put_child`. This is one message per
+  scroll tick and no re-render. (Typing still does not touch RootScene; a
+  keystroke that scrolls sends one forwarded message.)
+- commands registered in `Quillex.Commands` with `menu: :vcs`; the
+  mode-only shortcuts are dispatched only when `vcs.active?`.
+
+## 7. Widget changes, in order
+
+All on the branch `version-control` of `scenic-widget-contrib`, cut from
+`96a34b5`. None of them mentions git or diffs.
+
+### 7.1 TextField: row decorations
+
+```elixir
+# new init params
+decoration_source: atom | nil          # a Scenic.PubSub source, like highlight_source
+# what it publishes
+%{
+  line_count: pos_integer,             # the document the decorations were computed for
+  fill:    %{source_line => n},        # blank rows before that line; line_count + 1 = after the last
+  line_bg: %{source_line => :added | :removed | :changed},
+  ranges:  %{source_line => [{from, to_exclusive, kind}]},
+  marks:   %{source_line => String.t()}      # one gutter character
+} | nil
+# new colours (host supplies; the widget has neutral defaults)
+colors: %{..., decor_added:, decor_removed:, decor_changed:, decor_added_strong:,
+          decor_removed_strong:, decor_filler:, decor_mark:}
+```
+
+- The display projection gains a third kind of row. Today a mapping entry is
+  `{source_line, first?}`; fold summaries are already rows with no source text
+  of their own. Filler rows become `{source_line, :filler}` entries placed
+  before `source_line`'s first row. Every function that walks the mapping is
+  listed in `prototypes/WIDGET_SPIKE.md`.
+- Vertical cursor movement skips filler rows; a click on one resolves to the
+  nearest real row; selection and search rectangles are computed from source
+  positions as now and so never cover fillers.
+- **Staleness.** If the document's line count differs from the decoration's
+  `line_count`, the widget shifts the decorations below the cursor's line by
+  the difference (an edit happens at the cursor) until fresh ones arrive. If
+  the difference is more than 200 lines (a paste, a reload) it drops them.
+- Backgrounds are rectangles drawn under the text for the rows in the render
+  window only, like search matches.
+
+**Amendments from the spike** (`prototypes/WIDGET_SPIKE.md`; spike branch
+`spike/row-decorations`, commit `792b4c1`, which the production work builds on):
+
+- `kind` is an open atom resolved through a host-supplied `decoration_styles`
+  map, as `highlight_styles` is. The widget hard-codes no `:added` or
+  `:removed`; Quillex supplies those names and their colours.
+- `line_count` is required. A payload whose `line_count` does not match the
+  text on show is refused; the decorations already held are shifted through
+  each edit by the rule folds follow. **Measured:** 0.07–0.11 ms for both.
+- `fill` counts display rows. It equals source lines only with wrap off, which
+  is one more reason wrap is off while comparing.
+- Marks get their own gutter column, present only while decorations are.
+- The mapping names all four row kinds: `:first | :wrap | :fold_summary |
+  :filler`. Fourteen functions walk it; the spike report lists them.
+- Filler rows are drawn as one flat rectangle, not hatching. Hatching cost
+  about 50 primitives per row and was nearly all of the measured overhead
+  (**Measured**, 5,000 lines, 80 hunks: a typed character 10.4 ms without
+  decorations, 10.5 ms with flat fillers, 10.7 ms hatched; Enter above every
+  hunk 17 ms flat against 36 ms hatched; a wheel event 1.0 ms flat against
+  2.3 ms hatched).
+- Scroll linking: 400 alternating wheel events produced exactly 400 forwarded
+  messages and no echo; the follower finished a median 0.9 ms after the driven
+  field (no GPU time included: this ran without a driver).
+
+### 7.2 TextField: linked scrolling and read-only
+
+- `scroll_link: true` makes the field emit `{:scrolled, id, %{offset_x:,
+  offset_y:}}` to its parent when its scroll changes for a reason other than
+  a `{:scroll_to, …}` put; `handle_put({:scroll_to, offsets})` sets the scroll
+  without emitting. That asymmetry is what prevents a feedback loop.
+- The base pane is a normal editable-mode field over a read-only buffer: it
+  takes focus, moves a cursor, selects and copies, and its mutating actions
+  are refused by the store. `editable: false` is not used, because it refuses
+  focus and the keyboard entirely. A `read_only: true` flag is added so the
+  field does not *offer* mutating actions (no IME capture, no paste), and
+  reports `{:read_only_edit_attempt, id}` so the host can explain.
+
+### 7.3 ChangesPane rows
+
+Decision and measurements: `prototypes/CHANGES_SIDEBAR.md`. The row data the
+host supplies is generic:
+
+```elixir
+%{id:, label:, sublabel:, depth:, kind: :leaf | :branch, expanded?:,
+  badge: %{text: "M", tone: :changed},         # status letter
+  trailing: [%{text: "+12", tone: :added}, %{text: "−3", tone: :removed}],
+  marker: nil | :dot,                           # changed since last shown
+  actions: [%{id: :stage, glyph: "+", tooltip: "Stage"}]}   # phase 2, shown on hover
+```
+
+`Quillex.GUI.ChangesPaneModel.build/1` turns the `VcsStore` snapshot into rows
+(filter, sort, tree building, compacting single-child folders), as
+`SearchPaneModel` does for search. It is pure and unit-tested.
+
+### 7.4 IconMenu
+
+A `:vcs` clause in `render_icon`, and the strip width passed by the host
+instead of assumed (`@icon_menu_width` in Quillex becomes `35 px × menu
+count`).
+
+### 7.5 Order
+
+1. TextField decorations (projection, renderer, staleness) with unit tests.
+2. Scroll link and `read_only`.
+3. Changes rows.
+4. IconMenu icon.
+
+## 8. Running git
+
+### 8.1 The rules, all enforced in `Git.Exec`
+
+```elixir
+Git.Exec.run(repo_root, args, kind: :read | :write, stdin: nil | iodata, timeout: ms)
+  :: {:ok, stdout :: binary} | {:error, %VCS.Error{}}
+```
+
+- **Argument lists only.** No shell, ever. The executable is resolved once
+  with `System.find_executable("git")`.
+- **Refs before `--`, paths after.** Every command that takes both uses
+  `--end-of-options` before the first revision and `--` before the first path;
+  revspecs from the user are first passed through `git rev-parse --verify
+  --end-of-options <spec>^{commit}` and only the resulting full id is used
+  afterwards. A revspec can therefore never be read as an option.
+- **Paths are literal.** `--literal-pathspecs` on every command.
+- **NUL-separated output** (`-z`) wherever paths are printed; never
+  line-split path output.
+- **Environment for every command:** `LC_ALL=C`, `GIT_TERMINAL_PROMPT=0`,
+  `GIT_PAGER=cat`, `GIT_CONFIG_NOSYSTEM` left alone (the user's system config
+  is theirs), `GIT_OPTIONAL_LOCKS=0` for `kind: :read`.
+- **Config overrides for every command:** `-c color.ui=false -c
+  core.quotePath=false -c core.fsmonitor=false`, plus for diffs
+  `--no-ext-diff --no-textconv --no-color`.
+- **stderr** is captured separately and only its first line is ever shown as a
+  message; parsing never depends on stderr text except for the three
+  signatures listed in `prototypes/GIT_MECHANICS.md` (lock held, patch does not
+  apply, bad revision), each matched under `LC_ALL=C`.
+- **Timeouts and cancelling.** Every call has a timeout (2 s for reads the UI
+  waits on, 30 s for blame and log). The task owns the OS process and kills it
+  on timeout or when the result is no longer wanted.
+- **Minimum git: 2.31** (`--end-of-options` everywhere it is used here,
+  `GIT_LITERAL_PATHSPECS`, `status --porcelain=v2`, `diff --no-index` reading
+  both files). The version is read once (`git version`) when the mode is first
+  entered and the mode refuses to start below it. This machine has 2.43.
+
+**Amendments from the mechanics prototype** (`prototypes/GIT_MECHANICS.md`,
+each verified in a repository with hostile config and hooks):
+
+- **The runner** is a port inside a task, started as the constant script
+  `sh -c 'exec "$@" 2>"$0"' <errfile> git <args…>`. The script text never
+  varies and all data travels as arguments, so this is not "building a shell
+  command"; it exists only because a port cannot keep stderr separate, and a
+  successful `git diff` can print a CRLF warning there. **Measured:** 0.5 ms
+  extra per call (`rev-parse` 1.55 ms, `diff -U0` of one file 3.45 ms).
+- **Cancelling** is `kill -TERM -- -<os_pid>` (the port's child leads its own
+  process group); `Port.close` alone stops nothing.
+- **Input is always a file,** never stdin: a port cannot send end-of-file, so
+  `git commit -F -` and `git apply` on stdin hang. Patches and commit messages
+  are written to the private temporary directory.
+- **Every call:** `--no-pager --literal-pathspecs -c core.quotePath=false -c
+  color.ui=false -c core.fsmonitor=false -c core.safecrlf=false`, with
+  `LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat GIT_EDITOR=false`.
+- **Reads** add `GIT_OPTIONAL_LOCKS=0` and `-c core.hooksPath=/dev/null`; diff,
+  log and blame add `--no-ext-diff --no-textconv --full-index --src-prefix=a/
+  --dst-prefix=b/` and an explicit `-U`.
+- `-c diff.external=` makes diff fail (exit 128): use `--no-ext-diff`.
+  `GIT_CONFIG_NOSYSTEM` is not used (it would drop the system LFS filter).
+- With optional locks off, `status` took 17.7 ms instead of 2.9 ms until the
+  index was refreshed once. Phase 1 does not use `status` for the file list;
+  phase 2 runs `update-index -q --refresh` through the writer on entry.
+- **Clean and smudge filters** cannot be switched off by a flag and run on
+  diff of working files. Phase 1 never asks git to read a working file (Quillex
+  supplies the working copy itself, and `cat-file blob` applies no filter), so
+  phase 1 runs no repository-chosen program. Phase 2 needs a per-repository
+  trust decision before its first write; that is recorded in `PLAN.md`.
+
+**What is respected and what is overridden.** Respected: the user's identity,
+hooks (they are the user's policy, and they only run on writes the user asked
+for), `.gitattributes`, `core.autocrlf`, ignore files. Overridden for reading:
+external diff and textconv (they run programs chosen by the repository),
+fsmonitor (the same), colour, pager, path quoting, and `diff.algorithm` and
+the whitespace settings, because the menu states the method in force and the
+menu must be telling the truth. The first time the mode is entered in a
+repository, the menu's Method is initialised *from* the user's
+`diff.algorithm` if it is set and nothing is saved in Quillex's settings.
+
+### 8.2 The commands
+
+Each is shown as its argument list after `git -c … `; sample output is real,
+from this repository.
+
+**Is this a repository, and where is its root**
+
+```
+rev-parse --show-toplevel --git-dir --is-shallow-repository
+→ /home/luke/workbench/flx/quillex\n.git\nfalse\n
+```
+
+**Where am I**
+
+```
+status --porcelain=v2 --branch --untracked-files=no -z
+→ # branch.oid a4465ae…\0# branch.head clean-base\0…
+```
+
+plus `File.exists?` on `MERGE_HEAD`, `rebase-merge`, `rebase-apply`,
+`BISECT_LOG`, `CHERRY_PICK_HEAD`, `REVERT_HEAD` under the git dir.
+
+**Refs for the picker, newest first**
+
+```
+for-each-ref --sort=-committerdate
+  --format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(contents:subject)%00%(HEAD)
+  refs/heads refs/remotes refs/tags
+```
+
+**The default base**
+
+```
+symbolic-ref --quiet refs/remotes/origin/HEAD     → refs/remotes/origin/main   (exit 1 if unset)
+```
+
+then, in order, `refs/heads/main`, `refs/heads/master`, the current branch's
+upstream (`rev-parse --abbrev-ref --symbolic-full-name @{upstream}`). The first
+that exists and is not the current branch itself. None: `:none`, and the UI
+asks.
+
+**Resolve what the user typed**
+
+```
+rev-parse --verify --quiet --end-of-options <spec>^{commit}      → full id, or exit 1
+log -1 --format=%H%x00%h%x00%an%x00%ct%x00%s --end-of-options <id>
+```
+
+**Where the branch started**
+
+```
+merge-base --end-of-options <base-id> <target-id or HEAD>        → id; exit 1 and no output = no common ancestor
+```
+
+**The changed files** (revision → working copy; for revision → revision add
+the second id; for the index add `--cached`)
+
+```
+diff --name-status -z -M --no-ext-diff --no-textconv --end-of-options <left-id> --
+→ M\0lib/gui/palette.ex\0R087\0lib/a.ex\0lib/b.ex\0D\0lib/utils/old.ex\0
+
+diff --numstat -z -M --no-ext-diff --no-textconv --end-of-options <left-id> --
+→ 12\t3\tlib/gui/palette.ex\0 10\t4\t\0lib/a.ex\0lib/b.ex\0 -\t-\tassets/logo.png\0
+
+ls-files --others --exclude-standard -z --                       # untracked, when included
+```
+
+Both diff commands run concurrently and are joined by path. **Measured:** 30 ms
+for 531 files with any algorithm.
+
+**A file at a revision**
+
+```
+cat-file blob <left-id>:<path>          # path taken from the change list; exit 128 = absent there
+```
+
+`cat-file` rather than `show` so that textconv and CRLF conversion are never
+applied: the bytes are the committed bytes.
+
+**The diff of two texts** (the engine)
+
+```
+diff --no-index --no-ext-diff --no-textconv --no-color -U0 --diff-algorithm=patience
+     [--ignore-space-at-eol | -b | -w] [--ignore-blank-lines] --ignore-cr-at-eol
+     -- <tmp>/base <tmp>/target
+→ exit 1 with:  @@ -119 +119,3 @@ …   @@ -121 +122,0 @@ …      (exit 0 = identical)
+```
+
+Only `@@ -a[,b] +c[,d] @@` lines are parsed. Exit 0 means identical. Exit 1
+means *either* "different" or "could not read a file"; they are told apart by
+stderr being empty, so a non-empty stderr is always an error. Anything else is
+an error.
+
+The command runs with the temporary directory as its working directory, never
+inside the user's repository: run inside a repository with `autocrlf=true`,
+`--no-index` applies that repository's line-ending conversion to the loose
+files (**Measured**, `DIFFING.md` 7.8). Every option is passed explicitly,
+because the user's own config changes a bare `git diff` (on this machine
+`diff.algorithm = patience` is set globally).
+
+The default method is **patience**, on the evidence in `DIFFING.md` 7.1: on
+this repository's largest file it stays within two lines of the minimal diff
+where Myers and histogram report 800 and 440 extra lines.
+
+Later phases' commands (partial patches, discard recovery, commit, blame,
+bisect) are specified with their exact forms and failure signatures in
+`prototypes/GIT_MECHANICS.md` and are summarised in `PLAN.md` under the phase
+that uses them.
+
+## 9. Performance budgets
+
+| Operation | Budget | Evidence |
+|---|---|---|
+| Keystroke in a 5,000-line file with a diff on show: added work on the typing path | 0 ms (no new work on the path) | by construction, section 4.4 |
+| Keystroke → decorations redrawn | ≤ 100 ms (60 ms debounce + compute + draw) | `DIFFING.md` 7.7, `WIDGET_SPIKE.md` |
+| Change an option with a diff on show | ≤ 50 ms for the file; ≤ 150 ms for the list | brief section 6: 30 ms for 531 files |
+| Enter the mode in a 500-file comparison | ≤ 300 ms to the list on screen | `CHANGES_SIDEBAR.md` |
+| Select a file | ≤ 100 ms to both panes drawn | cat-file + diff + render |
+| Scroll with linked panes | no added frame cost beyond a second pane's own scroll | `WIDGET_SPIKE.md` |
+| Idle, mode on | 3 `stat` calls per 2 s | section 2 |
+| Idle, mode off | nothing | section 2 |
+
+A budget that is missed in practice is a bug to be recorded in `PLAN.md`, not
+a number to be quietly changed.
+
+## 10. Safety of writes (phase 2 onward)
+
+| Action | What could be lost | Recovery built in |
+|---|---|---|
+| Stage / unstage a change | nothing (moves content between index and working copy) | the inverse action |
+| Discard a change or file | uncommitted work | a copy is stored before every discard (mechanism in `GIT_MECHANICS.md`); Version Control ▸ Recover Discarded… |
+| Commit | nothing | Amend, or the reflog |
+| Amend | the previous commit object (still in the reflog) | shown in the confirmation: "the previous commit stays recoverable as a4465ae" |
+| Bisect in a separate copy | nothing; the user's files do not move | remove the copy |
+| Bisect in this folder | nothing if clean; refused when not clean | `bisect reset` |
+| Branch delete, reset, rebase, force-push (phase 5+) | commits | each gets its own design before it is built; none is in phases 1–4 |
+
+Quillex never passes `--force`, never deletes a lock file, never runs `gc` or
+`prune`, and never writes git config.
+
+## 11. Rejected alternatives
+
+| Alternative | Why not |
+|---|---|
+| One pane with inline decorations as the first layout | Luke decided side by side first. Also cannot show a replaced block beside its replacement |
+| A dedicated diff widget | Reimplements the editor; the working side must *be* the editor |
+| Base content as a tabbed, read-only buffer | Clutters the tabs and appears in buffer lists; requirement stated in brief section 10 |
+| Base content held as plain lines in `DiffStore`, with its own cursor logic | Duplicates the buffer reducer for cursor, selection, search and copy |
+| Decorations inside the pane snapshot | Would put `DiffStore` on the typing path (every keystroke republished through it). A separate source, like highlights, keeps the hot path as it is |
+| `List.myers_difference` | 519 ms to 3,340 ms; one algorithm; no whitespace options |
+| A pure-Elixir histogram diff | Weeks of work to match git's output, and it would still differ from `git diff` in a terminal in edge cases. Git is already required |
+| `git diff <rev> -- path` per file instead of `--no-index` on two texts | Cannot see unsaved buffer text; needs a different path for every pair of sides. Two texts in, hunks out, is one path for all pairs |
+| Feeding text to git on stdin | Erlang ports cannot half-close stdin; see `DIFFING.md` 7.7 for what was measured |
+| A NIF (libgit2) or a long-lived helper process | Quillex is NIF-free on purpose; process spawn costs are already inside budget |
+| Polling `git status` on a timer | Spawns a process when idle. Three `stat` calls detect the same changes |
+| Extending File ▸ Verify File into the feature | Verify answers one question in a status line; "Compare with Saved" (same engine) supersedes it in a later phase |
+| Booleans `show_changes` beside `show_project_search` | A third boolean makes eight combinations, five of them meaningless. `side_mode` is one value |
+| A fallback to HEAD when no base can be found | Breaks the no-fallback rule and causes trap 1 |
