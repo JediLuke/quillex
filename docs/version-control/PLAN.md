@@ -307,3 +307,99 @@ High Contrast and black on black in Typewriter, View > Theme included.
 **Not tested:** macOS; a repository of tens of thousands of files, for the walk
 once a second; the list in Alchemical Light, Solarized and Typewriter by eye
 (contrast is checked by a unit test).
+
+### 2026-12-23: Phase 1a GUI, part 2
+
+Slices 8 to 12: the two sides, linked scrolling, one keyboard between them, the
+live diff, the base picker, and moving between changes. With part 1 that is
+phase 1a, less what is listed below.
+
+![Alchemical Dark](images/split_alchemical_dark.png)
+![High Contrast](images/split_high_contrast.png)
+![Typewriter](images/split_typewriter.png)
+
+**What works, and the spex that shows it**
+
+| Spex | What |
+|---|---|
+| 310 | Two equal panes under headers that say what they are; the editor stays the same process and keeps its caret and top line through entering, switching files and back; wrap off and its menu row disabled; new, deleted and binary files; menus above both panes |
+| 311 | Either side scrolls the other, both ways; matching lines are on the same row |
+| 312 | Click and `F6`; caret, selection and copy in the base; typing there is refused in words; find, undo and save act on the working copy; a dialog gates both sides |
+| 313 | Typing, undo and edits redraw both sides; "No differences"; the root scene gets no message for a key, save the one that says the document has unsaved changes |
+| 314 | The picker by menu, header and by itself; its filter; a typed revision; Since branching against Directly; two histories that share nothing |
+| 315 | The four movements by key and menu, on into other files, through a deleted one, and at the ends |
+| 316 | Leaving puts back wrap, folds, caret, top line and layout, and ends the base's process; five times over |
+| 317 | The pictures above, looked at. The marks are there without the colours |
+| 318 | The latencies below |
+| 319 | The window, the chrome's zoom, a status message and the theme change round a comparison and round the open picker |
+
+**Measured**, 5,000 lines with 80 changes, three runs, from the action being
+sent to the pane having built its picture (the clock's own reads of the pane
+are in it, on both rows):
+
+| | median | p95 | worst |
+|---|---|---|---|
+| A key, no comparison | 12.1 to 12.4 ms | 14.5 to 15.0 | 17.3 |
+| A key, with one on show | 14.2 to 14.4 ms | 16.7 to 17.8 | 19.7 |
+| Enter to the blank row in the base | 79 to 82 ms | 96 to 100 | 109 |
+
+So a key costs about 2 ms more, where ARCHITECTURE section 9 says 0. Nothing was
+added to its path; which part of the pane's drawing it is was not looked into. The marks
+are inside their 100 ms, except for the slowest few.
+
+**Decisions, and where they differ from the plan**
+
+| Decision | Why |
+|---|---|
+| The base pane, headers and covers are in a group that is always there, directly above the editor pane | Adding to it cannot land above a menu or a dialog, so the split needs no full rebuild, and the editor keeps its process |
+| The picker is a `RowPane` in a dialog, not `ListSelectorDialog` | That widget can neither filter, nor group, nor take a typed revision |
+| `Sources.diff_shown/0` is new | The scene needs to know which file is shown, not each new diff of it |
+| A file that cannot be opened keeps its row selected and says why in the editor area | The file shown before would be taken for it |
+| `VcsStore.deselect/1` is new | Letting go of one file could undo the choice of another made just before |
+| Outside a comparison too, a sidebar that opens or closes keeps the top line of a wrapped or folded document | It moved by as many lines as the folds hid |
+
+**Missing, against DESIGN sections 5 and 7**
+
+- **The base side has no syntax highlighting.** `HighlightStore` follows the main
+  pane only, so in themes that highlight, lines that are equal look different.
+- Below 1,100 px nothing stacks or collapses: two narrow panes.
+- "Show anyway" for a large file. In the mode it is covered by a sentence, and so
+  cannot be edited there.
+- Headers for a mode change and an unmerged file; the count of commits in a
+  submodule; a symbolic link's target as text; the mark for a missing last
+  newline (the header says it).
+- The divider between the panes cannot be dragged. Searching in the base.
+- In the picker: Staged, and recent commits. The base is not remembered per
+  branch, and "main has moved N commits" is not said.
+- Phase 1b and 1c as planned: the target picker (`:vcs_pick_target` is a stub),
+  marks within a line, the overview strip, hatched filler.
+
+**Known limits**
+
+- A mistyped revision is accepted, and then reported as a base that "no longer
+  exists", with the picker open again.
+- With a deleted or binary file on show, the tab bar and `Ln, Col` are still
+  those of the document underneath.
+- A large untracked binary may be reported by the reason the editor could not
+  open it, not as binary.
+- With wrap on, leaving goes back to the start of the top line, not the row in it.
+- `ScenicMcp.Probes.click_element/1` cannot click a name with a dot in it
+  (it parses it as Elixir); the spex helper goes round it.
+
+**How it was tested first.** Spex 310 to 314 were run and seen to fail before
+their code was written. The code for moving between changes and for leaving came
+with the split, before spex 315 and 316: 315 was then run with moving switched
+off, and failed; 316 failed at first for a real fault, the top line. 317 and 318
+look and measure, and 319 was written last, for ground nobody had walked: it
+found nothing to mend.
+
+**Regressions.** Spex 310 to 318 three times in a row and 319 three times; 300
+to 305 once; and 62 older files once, all green: 01, 04, 10, 13, 17, 18, 19, 21
+to 23, 31 to 37, 40, 41, 44 to 49, 51 to 53, 55, 67, 69, 77, 88, 96, 97, 103,
+104, 111, 118, 119, 123, 126, 141, 158 to 161, 163, 172, 188, 191, 230, 232, 264
+and 270. The rest of the suite was not run. `mix test` has its three known
+failures (`project_search_test.exs`, an old ripgrep).
+
+**Not tested:** macOS; a real mouse and a person's typing; the split in
+Alchemical Light and the two Solarized themes by eye; how a narrow window looks;
+submodules, links and large files on screen (their sentences have unit tests).
