@@ -270,6 +270,13 @@ defmodule Quillex.RadixCache.VcsStore do
   @doc "Throw away what is not staged. Whoever calls this has asked the user."
   def discard(what), do: write({:discard, what})
 
+  @doc """
+  Is all of it saved, so that it can be staged or discarded? Looked at again when
+  it is; this is for not asking the user about what would then be refused.
+  """
+  def check_saved(what, kind) when kind in [:stage, :discard],
+    do: check_saved(get_state().repo, what, kind)
+
   @doc "Put back what the last discard threw away, if nothing was done there since."
   def undo_discard, do: write({:undo_discard, :last})
 
@@ -640,7 +647,7 @@ defmodule Quillex.RadixCache.VcsStore do
   # Runs in the task. What is on disk and in the index is about to be changed
   # from what is on disk, and unsaved text is not there.
   defp perform(repo, {kind, what}, _given) when kind in [:stage, :discard] do
-    with :ok <- saved(repo, what, kind),
+    with :ok <- check_saved(repo, what, kind),
          {:ok, done} <- answer(apply(repo.impl, kind, [repo, what])) do
       if kind == :discard, do: follow_files(repo, done)
       {:ok, done}
@@ -662,7 +669,7 @@ defmodule Quillex.RadixCache.VcsStore do
   defp answer(:ok), do: {:ok, nil}
   defp answer(found_or_failed), do: found_or_failed
 
-  defp saved(repo, what, kind) do
+  defp check_saved(repo, what, kind) do
     case Enum.find(paths(what), &open_in(repo, &1, fn ref -> ref.dirty? end)) do
       nil ->
         :ok

@@ -223,6 +223,45 @@ defmodule Quillex.Commands do
       menu: :vcs,
       description: "Put the base's text back for the change the caret is in. Undo takes it back."
     },
+    # Alt with a letter types a character on a Mac, and Mod with one is taken; so
+    # these are beside Revert, with both. Not D for Discard: on a Mac that hides
+    # the Dock.
+    %{
+      id: :vcs_stage,
+      label: "Stage Change",
+      shortcut: "Mod+Alt+S",
+      menu: :vcs,
+      description: "Stage the change the caret is in, or the selected lines, for the next commit."
+    },
+    %{
+      id: :vcs_unstage,
+      label: "Unstage Change",
+      shortcut: "Mod+Alt+U",
+      menu: :vcs,
+      description:
+        "Take the change the caret is in, or the selected lines, out of what is staged."
+    },
+    %{
+      id: :vcs_discard,
+      label: "Discard Change…",
+      shortcut: "Mod+Alt+K",
+      menu: :vcs,
+      description: "Put back what was there before the change the caret is in. It asks first."
+    },
+    %{
+      id: :vcs_undo_discard,
+      label: "Undo Discard",
+      shortcut: nil,
+      menu: :vcs,
+      description: "Put back what the last discard took away."
+    },
+    %{
+      id: :vcs_commit,
+      label: "Commit…",
+      shortcut: "Mod+Alt+C",
+      menu: :vcs,
+      description: "Go to the message for the next commit, in the comparison with HEAD."
+    },
     %{
       id: :vcs_other_side,
       label: "Other Side",

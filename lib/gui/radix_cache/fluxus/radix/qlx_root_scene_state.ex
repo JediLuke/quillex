@@ -70,7 +70,15 @@ defmodule Quillex.RootScene.State do
             # See Quillex.GUI.Comparison. `diff` is what that is made from:
             # DiffStore's snapshot, less what changes with each keystroke.
             compare: :off,
-            diff: %{path: nil, state: :none, left: nil, right: nil, sizes: nil},
+            diff: %{
+              path: nil,
+              area: nil,
+              target: nil,
+              state: :none,
+              left: nil,
+              right: nil,
+              sizes: nil
+            },
             # A file on its way to being shown, and where to go in it:
             # %{path:, at: :first | :last} (its first change, or its last).
             landing: nil,
@@ -82,6 +90,9 @@ defmodule Quillex.RootScene.State do
             # for by itself: once is enough.
             vcs_picker: nil,
             base_asked: nil,
+            # The question that is up about writing to the repository, and who had
+            # the keyboard: %{about: :trust | {:discard, what}, back_to:} or nil.
+            vcs_prompt: nil,
             # Project search: layout flag mirrors ViewStore; the snapshot
             # (query, scope, results) mirrors ProjectSearchStore.
             show_project_search: false,

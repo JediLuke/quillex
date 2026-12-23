@@ -390,10 +390,14 @@ defmodule Quillex.RootScene.Renderizer do
       folding: alone?,
       scroll_link: not alone?,
       # Another revision's text is not to be changed.
-      read_only: state.compare == :both and state.vcs.comparison.target != :working_copy,
+      read_only: state.compare == :both and not working_copy?(state),
       host_keys: if(state.vcs.active?, do: @comparison_keys, else: [])
     })
   end
+
+  @doc "Is it the working copy that is compared, or will be: not a revision, nor the index?"
+  def working_copy?(%{vcs: vcs, diff: diff}),
+    do: vcs.comparison.target == :working_copy and diff.target in [nil, :working_copy]
 
   # F3 is Find Next, and what is found is always in the working copy.
   @base_pane_keys [{:key_f3, []}, {:key_f3, [:shift]} | @comparison_keys]
@@ -1743,8 +1747,12 @@ defmodule Quillex.RootScene.Renderizer do
             %Divider{id: "vcs_change_divider"},
             %Item{
               command_item(:vcs_revert_change)
-              | enabled?: state.compare == :both and vcs.comparison.target == :working_copy
+              | enabled?: state.compare == :both and working_copy?(state)
             },
+            %Divider{id: "vcs_staging_divider"}
+          ] ++
+          staging_rows(vcs) ++
+          [
             %Divider{id: "vcs_refresh_divider"},
             %Item{command_item(:vcs_refresh) | enabled?: vcs.active?}
           ]
@@ -1757,6 +1765,23 @@ defmodule Quillex.RootScene.Renderizer do
   end
 
   defp no_repository(_vcs, _state), do: []
+
+  # Offered where there can be something to do; what a caret is on is looked at
+  # when the command is given.
+  defp staging_rows(vcs) do
+    any? = fn area -> vcs.staging != nil and Enum.any?(vcs.changes, &(&1.area == area)) end
+
+    [
+      %Item{command_item(:vcs_stage) | enabled?: any?.(:unstaged)},
+      %Item{command_item(:vcs_unstage) | enabled?: any?.(:staged)},
+      %Item{command_item(:vcs_discard) | enabled?: any?.(:unstaged)},
+      %Item{command_item(:vcs_undo_discard) | enabled?: vcs.active? and vcs.undo != nil},
+      %Item{
+        command_item(:vcs_commit)
+        | enabled?: vcs.active? and MapSet.member?(vcs.capabilities, :staging)
+      }
+    ]
+  end
 
   # What is compared with what, once there is something.
   defp side_rows(%{active?: true, comparison: %{base: base, target: target}})
@@ -2104,7 +2129,8 @@ defmodule Quillex.RootScene.Renderizer do
       state.show_file_picker or state.show_nav_delete_prompt or
       state.show_save_settings_prompt or state.show_save_replace_prompt or
       state.show_project_replace_prompt or Map.get(state, :show_about, false) or
-      Map.get(state, :show_shortcuts, false) or state.vcs_picker != nil
+      Map.get(state, :show_shortcuts, false) or state.vcs_picker != nil or
+      state.vcs_prompt != nil
   end
 
   # The first render has no old state, and no bar.

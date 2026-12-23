@@ -121,11 +121,63 @@ defmodule Quillex.TestHelpers.VersionControl do
 
   # Not `Probes.click_element/1`: it reads a name with a dot in it, such as
   # "row_pane_row_notes.txt", as Elixir code. What it does then is this.
-  def click_row(path) do
+  #
+  # Where a file is listed as staged or not, `area` says which row; the one that
+  # is not staged if nobody says.
+  def click_row(path, area \\ nil), do: click_name("row_pane_row_#{row_name(path, area)}")
+
+  @doc "The button of a row: `:stage`, `:unstage` or `:discard`."
+  def click_action(action, path, area),
+    do: click_name("row_pane_action_#{action}_#{row_name(path, area)}")
+
+  defp row_name(path, nil),
+    do: if(VcsStore.get_state().staging, do: "unstaged_#{path}", else: path)
+
+  defp row_name(path, area), do: "#{area}_#{path}"
+
+  def click_name(name) do
     {:ok, viewport} = Scenic.ViewPort.info(:main_viewport)
-    id = String.to_existing_atom("row_pane_row_#{path}")
+    id = String.to_existing_atom(name)
     {:ok, _point} = Scenic.ViewPort.Semantic.click_element(viewport, id)
     :ok
+  end
+
+  # ── Staging and committing ──
+
+  @doc """
+  Compare with the last commit, in a repository that is known to be a scratch
+  one and may be written to without being asked.
+  """
+  def start_staging! do
+    Quillex.VCS.Trust.trust(scratch_root!())
+    VcsStore.set_base("HEAD")
+    true = wait_until(fn -> VcsStore.get_state().staging != nil end)
+    settle()
+  end
+
+  @doc "The root of the repository in use. Raises unless it is a scratch one."
+  def scratch_root! do
+    %{repo: %{root: root}} = VcsStore.get_state()
+    :ok = Quillex.VCS.Git.Exec.assert_writable!(root)
+    root
+  end
+
+  @doc "The paths listed under `:staged`, `:unstaged` and `:untracked`, folders left out."
+  def listed(section) do
+    row_ids()
+    |> Enum.chunk_while(
+      nil,
+      fn
+        {:section, name}, nil -> {:cont, {name, []}}
+        {:section, name}, found -> {:cont, found, {name, []}}
+        {_area, path}, {name, paths} -> {:cont, {name, [path | paths]}}
+      end,
+      &{:cont, &1, nil}
+    )
+    |> Enum.find_value([], fn
+      {^section, paths} -> Enum.reverse(paths)
+      _another -> nil
+    end)
   end
 
   @doc "Every message sent so far has been dealt with, and drawn."

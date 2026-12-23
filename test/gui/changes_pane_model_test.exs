@@ -376,4 +376,83 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
       assert Model.beside([], vcs, :next) == nil
     end
   end
+
+  describe "against the last commit" do
+    defp staging(changes, extra \\ %{}) do
+      vcs(changes, Map.merge(%{staging: %{index: 1}}, extra))
+      |> put_in([:comparison, :base], "HEAD")
+    end
+
+    defp ids(vcs), do: Enum.map(build(vcs).rows, & &1.id)
+
+    setup do
+      {:ok,
+       changes: [
+         change("lib/a.ex", :modified, %{area: :staged}),
+         change("lib/a.ex", :modified, %{area: :unstaged}),
+         change("lib/b/c.ex", :deleted, %{area: :unstaged}),
+         change("new", :untracked, %{area: :unstaged, added: nil, removed: nil})
+       ]}
+    end
+
+    test "there is a section for each kind, and none that is empty", %{changes: changes} do
+      assert ids(staging(changes)) == [
+               {:section, :staged},
+               {:staged, "lib/a.ex"},
+               {:section, :unstaged},
+               {:unstaged, "lib/a.ex"},
+               {:unstaged, "lib/b/c.ex"},
+               {:section, :untracked},
+               {:unstaged, "new"}
+             ]
+
+      assert ids(staging(tl(changes))) |> hd() == {:section, :unstaged}
+      assert "last commit · a4465ae (3 days)" in texts(build(staging(changes)))
+      assert build(staging([])).empty.text =~ "Nothing to commit"
+    end
+
+    test "each row's buttons are what can be done there", %{changes: changes} do
+      buttons =
+        Map.new(build(staging(changes)).rows, &{&1.id, Enum.map(&1.actions, fn a -> a.id end)})
+
+      assert buttons[{:section, :staged}] == [:unstage]
+      assert buttons[{:section, :unstaged}] == [:stage]
+      assert buttons[{:staged, "lib/a.ex"}] == [:unstage]
+      assert buttons[{:unstaged, "new"}] == [:discard, :stage]
+      assert Enum.all?(build(vcs([change("a")])).rows, &(&1.actions == []))
+    end
+
+    test "sections and folders shut apart, and stand for what is in them", %{changes: changes} do
+      vcs = staging(changes)
+      shut = put_in(vcs.view.collapsed, MapSet.new([{:section, :unstaged}]))
+      assert {:section, :unstaged} in ids(shut)
+      refute {:unstaged, "lib/a.ex"} in ids(shut)
+      assert {:unstaged, "lib/a.ex"} in Model.order(shut)
+
+      tree = in_tree(vcs, %{collapsed: MapSet.new([{:staged, "lib/"}])})
+      assert {:unstaged, "lib/a.ex"} in ids(tree)
+      refute {:staged, "lib/a.ex"} in ids(tree)
+
+      paths = fn id -> Enum.map(Model.changes_of(tree, id), &{&1.area, &1.path}) end
+      assert paths.({:unstaged, "lib/"}) == [unstaged: "lib/a.ex", unstaged: "lib/b/c.ex"]
+      assert paths.({:section, :untracked}) == [unstaged: "new"]
+      assert paths.({:staged, "lib/a.ex"}) == [staged: "lib/a.ex"]
+      # Only what a filter leaves on show.
+      filtered = put_in(vcs.view.filter, "c.ex")
+      assert [%{path: "lib/b/c.ex"}] = Model.changes_of(filtered, {:section, :unstaged})
+    end
+
+    test "the next file after one that is staged is the one in its place", %{changes: changes} do
+      vcs = staging(changes, %{selected: "lib/aa.ex", area: :unstaged})
+      assert Model.beside(Model.order(vcs), vcs, :next) == {:unstaged, "lib/b/c.ex"}
+      assert Model.beside(Model.order(vcs), vcs, :previous) == {:unstaged, "lib/a.ex"}
+    end
+
+    test "a discard is offered back, and its name gives way to that", %{changes: changes} do
+      model = build(staging(changes, %{undo: %{label: String.duplicate("long", 20)}}))
+      line = List.last(model.header.lines)
+      assert {"  Undo discard", :undo_discard} = List.last(line.parts)
+      assert String.length(line.text) <= 40
+    end
+  end
 end

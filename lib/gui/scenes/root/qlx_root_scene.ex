@@ -1,7 +1,8 @@
 defmodule Quillex.RootScene do
   use Scenic.Scene
   alias Quillex.RootScene
-  alias Quillex.GUI.{BasePickerModel, ChangesPaneModel, Comparison, QueryEdit}
+  alias Quillex.GUI.{BasePickerModel, ChangesPaneModel, Comparison, QueryEdit, Staging}
+  alias Quillex.VCS.Change
   alias Quillex.RadixCache.{DiffStore, PaneStore, Sources, VcsStore, ViewStore}
   require Logger
 
@@ -54,6 +55,11 @@ defmodule Quillex.RootScene do
 
   # `Comparison.covered?/1`, for a function head.
   defguardp is_covering(compare) when compare not in [:off, :both]
+
+  # Alt and Mod, in either order, and nothing else.
+  defguardp is_staging_chord(mods)
+            when (hd(mods) == :alt and hd(tl(mods)) in [:ctrl, :meta, :super]) or
+                   (hd(tl(mods)) == :alt and hd(mods) in [:ctrl, :meta, :super])
 
   def init(%Scenic.Scene{} = scene, _args, _opts) do
     # if there aren't any buffers, initialize a new (empty) buffer on startup
@@ -542,6 +548,31 @@ defmodule Quillex.RootScene do
       do: {:noreply, unless_overlaid(scene, &revert_change/1)},
       else: {:noreply, scene}
   end
+
+  # Mod+Alt+S, U and K — stage, unstage or discard the change the caret is in, or
+  # the lines that are selected. With the keyboard in the list they are the
+  # list's own, for the row its cursor is on.
+  @staging_keys %{key_s: :stage, key_u: :unstage, key_k: :discard}
+
+  defp route_input(
+         {:key, {key, 1, [_, _] = mods}},
+         _context,
+         %{assigns: %{state: %{vcs: %{active?: true}}}} = scene
+       )
+       when is_map_key(@staging_keys, key) and is_staging_chord(mods) do
+    if scene.assigns.state.keyboard_owner == :side_pane,
+      do: {:noreply, scene},
+      else: {:noreply, unless_overlaid(scene, &staging(&1, Map.fetch!(@staging_keys, key)))}
+  end
+
+  # Mod+Alt+C — to the next commit.
+  defp route_input(
+         {:key, {:key_c, 1, [_, _] = mods}},
+         _context,
+         %{assigns: %{state: %{vcs: %{active?: true}}}} = scene
+       )
+       when is_staging_chord(mods),
+       do: {:noreply, unless_overlaid(scene, &go_to_commit/1)}
 
   # Alt with an arrow or a page key — to another change, or changed file. Held,
   # it goes on through the changes; a file at a time is enough for the files.
@@ -1089,7 +1120,14 @@ defmodule Quillex.RootScene do
 
       _unchanged ->
         scene = if old_state.vcs.changes == [], do: open_working_file(scene), else: scene
-        {:noreply, scene |> select_if_new(old_state) |> put_changes() |> put_picker()}
+
+        {:noreply,
+         scene
+         |> select_if_new(old_state)
+         |> put_changes()
+         |> put_picker()
+         |> tell_outcome(old_state)
+         |> put_trust_prompt()}
     end
   end
 
@@ -1097,7 +1135,21 @@ defmodule Quillex.RootScene do
   # (:radix_diff_shown). Not sent while the user types: the panes and their
   # headers follow that by themselves.
   def handle_info({{Scenic.PubSub, :data}, {:radix_diff_shown, shown, _ts}}, scene) do
-    scene = scene |> assign(state: %{scene.assigns.state | diff: shown}) |> recompare()
+    alias Quillex.RootScene.Renderizer
+    old_state = scene.assigns.state
+    state = %{old_state | diff: shown}
+
+    # The pane is told whether it can be typed in, and the menu what can be done.
+    scene =
+      if Renderizer.working_copy?(state) != Renderizer.working_copy?(old_state) do
+        scene = render_snapshot(scene, state)
+        replace_menus(scene, old_state)
+        scene
+      else
+        assign(scene, state: state)
+      end
+
+    scene = recompare(scene)
 
     # Another document on either side comes at its own place. The working
     # copy's is the one the user knows; the base goes to it.
@@ -1447,7 +1499,7 @@ defmodule Quillex.RootScene do
       state.show_nav_delete_prompt or state.show_save_settings_prompt or
       state.show_save_replace_prompt or state.show_project_replace_prompt or
       Map.get(state, :show_about, false) or Map.get(state, :show_shortcuts, false) or
-      state.vcs_picker != nil
+      state.vcs_picker != nil or state.vcs_prompt != nil
   end
 
   defp do_dispatch_to_active_buffer(scene, action) do
@@ -2242,6 +2294,22 @@ defmodule Quillex.RootScene do
       "vcs_revert_change" ->
         {:noreply, revert_change(scene)}
 
+      "vcs_stage" ->
+        {:noreply, staging(scene, :stage)}
+
+      "vcs_unstage" ->
+        {:noreply, staging(scene, :unstage)}
+
+      "vcs_discard" ->
+        {:noreply, staging(scene, :discard)}
+
+      "vcs_undo_discard" ->
+        VcsStore.undo_discard()
+        {:noreply, scene}
+
+      "vcs_commit" ->
+        {:noreply, go_to_commit(scene)}
+
       "vcs_other_side" ->
         {:noreply, other_side(scene)}
 
@@ -2567,6 +2635,31 @@ defmodule Quillex.RootScene do
 
   def handle_event({:row_pane, :preview, id}, _from, scene),
     do: {:noreply, open_change(scene, id, :side_pane)}
+
+  # A row's own button, or its key.
+  def handle_event({:row_pane, :action, id, action}, _from, scene) do
+    case ChangesPaneModel.changes_of(scene.assigns.state.vcs, id) do
+      # Refreshed away between the click and here.
+      [] -> {:noreply, scene}
+      changes -> {:noreply, act(scene, action, {:files, changes}, nil)}
+    end
+  end
+
+  def handle_event({:row_pane, :header, :undo_discard}, _from, scene) do
+    VcsStore.undo_discard()
+    {:noreply, scene}
+  end
+
+  def handle_event({:confirm_dialog_response, :vcs_trust_prompt, action}, _from, scene) do
+    VcsStore.answer_trust(action == :discard)
+    {:noreply, close_prompt(scene)}
+  end
+
+  def handle_event({:confirm_dialog_response, :vcs_discard_prompt, action}, _from, scene) do
+    %{vcs_prompt: %{about: {:discard, what}}} = scene.assigns.state
+    if action == :discard, do: VcsStore.discard(what)
+    {:noreply, close_prompt(scene)}
+  end
 
   def handle_event({:row_pane, :toggle, folder}, _from, scene) do
     collapsed = VcsStore.get_state().view.collapsed
@@ -5017,7 +5110,7 @@ defmodule Quillex.RootScene do
 
   # The sidebar goes last: see close_changes_once_off/1.
   defp leave_version_control(scene) do
-    scene = close_picker(scene)
+    scene = scene |> close_picker() |> close_prompt()
     close_menu(scene)
 
     state = %{
@@ -5114,7 +5207,7 @@ defmodule Quillex.RootScene do
   defp open_working_file(%{assigns: %{state: %{vcs: vcs}}} = scene) do
     change =
       vcs.selected &&
-        Enum.find(vcs.changes, &(Quillex.VCS.Change.key(&1) == {vcs.area, vcs.selected}))
+        Enum.find(vcs.changes, &(Change.key(&1) == {vcs.area, vcs.selected}))
 
     if vcs.active? and vcs.comparison.target == :working_copy and change != nil,
       do: open_change(scene, ChangesPaneModel.row_id(change), :side_pane),
@@ -5151,7 +5244,7 @@ defmodule Quillex.RootScene do
   # The editor area follows the diff, the open document and the list.
   defp recompare(scene) do
     %{diff: diff, vcs: vcs} = state = scene.assigns.state
-    change = Enum.find(vcs.changes, &(Quillex.VCS.Change.key(&1) == {diff.area, diff.path}))
+    change = Enum.find(vcs.changes, &(Change.key(&1) == {diff.area, diff.path}))
     active_is_change? = diff.state == :waiting and active_change(state) != nil
 
     layout =
@@ -5311,6 +5404,154 @@ defmodule Quillex.RootScene do
         ViewStore.show_status(Comparison.not_reverted(reason, scene.assigns.state.diff), :info)
         scene
     end
+  end
+
+  # ── Staging ──
+
+  # What is staged is what the last commit has not got.
+  defp go_to_commit(scene) do
+    VcsStore.set_target(:working_copy)
+    VcsStore.set_base("HEAD")
+    scene
+  end
+
+  # From a key or the menu: of the file on show, the change the caret is in or
+  # the lines selected, on the side that has the keyboard.
+  defp staging(scene, action) do
+    %{vcs: vcs, diff: diff} = scene.assigns.state
+
+    case Staging.refusal(vcs, diff, action) do
+      nil -> staging(scene, action, diff.state)
+      reason -> say(scene, reason)
+    end
+  end
+
+  defp staging(scene, action, :ready) do
+    %{keyboard_owner: owner, vcs: vcs, diff: diff} = scene.assigns.state
+    {side, pane} = if owner == :base_pane, do: {:left, :base}, else: {:right, :main}
+
+    case DiffStore.part(Staging.pick(side, Scenic.PubSub.get!(PaneStore.source(pane)))) do
+      {:ok, part, lines} ->
+        act(scene, action, {:part, part}, lines)
+
+      # Its text is the same: it is the whole of the file that was changed, by a
+      # mode, say.
+      :no_change ->
+        case {DiffStore.get_state().change_count, listed(vcs, diff)} do
+          {0, %Change{} = change} -> act(scene, action, {:files, [change]}, nil)
+          _another_line -> say(scene, Staging.no_part(:no_change, action))
+        end
+
+      :comparing ->
+        say(scene, Staging.no_part(:comparing, action))
+    end
+  end
+
+  # There are no lines to point at: a binary file, or one that is gone.
+  defp staging(scene, action, _no_text) do
+    %{vcs: vcs, diff: diff} = scene.assigns.state
+
+    case listed(vcs, diff) do
+      nil -> say(scene, Staging.no_part(:no_change, action))
+      change -> act(scene, action, {:files, [change]}, nil)
+    end
+  end
+
+  defp listed(vcs, diff), do: Enum.find(vcs.changes, &(Change.key(&1) == {diff.area, diff.path}))
+
+  defp act(scene, :stage, what, _lines) do
+    VcsStore.stage(what)
+    scene
+  end
+
+  defp act(scene, :unstage, what, _lines) do
+    VcsStore.unstage(what)
+    scene
+  end
+
+  # Refused before anybody is asked about it.
+  defp act(scene, :discard, what, lines) do
+    case VcsStore.check_saved(what, :discard) do
+      :ok -> prompt(scene, {:discard, what}, Staging.question(what, lines))
+      {:error, error} -> say(scene, error.message)
+    end
+  end
+
+  defp say(scene, message) do
+    ViewStore.show_status(message, :info)
+    scene
+  end
+
+  # What came of the last write, whoever is looking at what.
+  defp tell_outcome(%{assigns: %{state: %{vcs: %{outcome: same}}}} = scene, %{
+         vcs: %{outcome: same}
+       }),
+       do: scene
+
+  defp tell_outcome(%{assigns: %{state: %{vcs: %{outcome: outcome}}}} = scene, _old_state)
+       when outcome != nil do
+    ViewStore.show_status(outcome.message, if(outcome.ok?, do: :info, else: :error))
+    scene
+  end
+
+  defp tell_outcome(scene, _old_state), do: scene
+
+  # Something is to be written to a repository for the first time. Under another
+  # dialog the question waits: the store says it again with its next snapshot.
+  defp put_trust_prompt(%{assigns: %{state: %{vcs: %{asking: nil}} = state}} = scene) do
+    if match?(%{about: :trust}, state.vcs_prompt), do: close_prompt(scene), else: scene
+  end
+
+  defp put_trust_prompt(%{assigns: %{state: %{vcs: vcs} = state}} = scene) do
+    if Quillex.RootScene.Renderizer.modal_open?(state),
+      do: scene,
+      else: prompt(scene, :trust, Staging.trust_question(vcs.repo.root))
+  end
+
+  defp prompt(scene, about, {title, message}) do
+    state = scene.assigns.state
+
+    {id, yes} =
+      if about == :trust,
+        do: {:vcs_trust_prompt, "Allow"},
+        else: {:vcs_discard_prompt, "Discard"}
+
+    graph =
+      ScenicWidgets.ConfirmDialog.add_to_graph(
+        scene.assigns.graph,
+        %{
+          frame: state.frame,
+          theme: dialog_theme(state),
+          title: title,
+          message: message,
+          buttons: [{:discard, yes}, {:cancel, "Cancel"}],
+          default: :cancel
+        },
+        id: id
+      )
+
+    # No pane has the keyboard while it is up.
+    prompt = %{about: about, id: id, back_to: state.keyboard_owner}
+    state = %{state | vcs_prompt: prompt, keyboard_owner: :vcs_prompt}
+    scene = scene |> assign(state: state, graph: graph) |> push_graph(graph)
+    blur_editors(scene)
+
+    for id <- [:changes_pane, :search_bar], do: Scenic.Scene.put_child(scene, id, :blur)
+
+    gate_editors(scene, true)
+    clear_hover_under_modal(scene)
+  end
+
+  defp close_prompt(%{assigns: %{state: %{vcs_prompt: nil}}} = scene), do: scene
+
+  defp close_prompt(scene) do
+    %{vcs_prompt: %{id: id, back_to: owner}} = state = scene.assigns.state
+    graph = Scenic.Graph.delete(scene.assigns.graph, id)
+
+    scene
+    |> assign(state: %{state | vcs_prompt: nil}, graph: graph)
+    |> push_graph(graph)
+    |> grant_keyboard(owner)
   end
 
   defp step_file(scene, step, at) do

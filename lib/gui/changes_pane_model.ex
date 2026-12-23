@@ -14,9 +14,15 @@ defmodule Quillex.GUI.ChangesPaneModel do
   one that can be drawn, and `find/2` leads back from any of them to the
   `Quillex.VCS.Change`.
 
+  Against the last commit there are sections, `{:section, name}`, for what is
+  staged, what is not, and what is untracked. The same file can be in two, so the
+  ids of files and folders are then pairs, `{:staged | :unstaged, path}` (and
+  `{:untracked, path}` for a folder), and rows have buttons: `:stage`, `:unstage`
+  and `:discard`. `changes_of/2` is what a row's button is for.
+
   The header's clickable ids are `:target`, `:base` (its name, and every other
-  line about what is compared), `:compare_directly`, `:layout`, `:clear_filter`
-  and `:error_details`.
+  line about what is compared), `:compare_directly`, `:layout`, `:clear_filter`,
+  `:error_details` and `:undo_discard`.
   """
 
   alias ScenicWidgets.DisplayText
@@ -71,10 +77,25 @@ defmodule Quillex.GUI.ChangesPaneModel do
   end
 
   @doc "The id of a change's row."
-  def row_id(%Change{path: path}), do: printable(path)
+  def row_id(%Change{area: nil, path: path}), do: printable(path)
+  def row_id(%Change{area: area, path: path}), do: {area, printable(path)}
 
   @doc "The change a row's id stands for, or nil for a folder's."
   def find(vcs, id), do: Enum.find(vcs.changes, &(row_id(&1) == id))
+
+  @doc "The changes a row stands for: a file's one, or all in a section or a folder."
+  def changes_of(vcs, {:section, section}),
+    do: Enum.filter(shown(vcs), &(section_of(&1) == section))
+
+  def changes_of(vcs, {section, path} = id) do
+    if String.ends_with?(path, "/") and find(vcs, id) == nil,
+      do:
+        Enum.filter(
+          shown(vcs),
+          &(section_of(&1) == section and String.starts_with?(printable(&1.path), path))
+        ),
+      else: List.wrap(find(vcs, id))
+  end
 
   @doc """
   Is there a file in the working copy for an ordinary tab to show? Not for one
@@ -96,16 +117,37 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   @doc """
   The id in `ids` before or after the selected file's, or nil at the end. With
-  none selected, or one that is not listed, it is the first or the last.
+  none selected, or one that is not listed, it is the first or the last; but
+  where it was listed until it was staged or discarded, the one that is there by
+  now, or was before it.
   """
   def beside(ids, vcs, step) do
     case {Enum.find_index(ids, &(&1 == selected_id(vcs))), step} do
-      {nil, :next} -> List.first(ids)
-      {nil, :previous} -> List.last(ids)
-      {0, :previous} -> nil
-      {index, :previous} -> Enum.at(ids, index - 1)
-      {index, :next} -> Enum.at(ids, index + 1)
+      {nil, step} when vcs.area != nil ->
+        beside_gap(ids, {vcs.area, printable(vcs.selected)}, step)
+
+      {nil, :next} ->
+        List.first(ids)
+
+      {nil, :previous} ->
+        List.last(ids)
+
+      {0, :previous} ->
+        nil
+
+      {index, :previous} ->
+        Enum.at(ids, index - 1)
+
+      {index, :next} ->
+        Enum.at(ids, index + 1)
     end
+  end
+
+  defp beside_gap(ids, {area, path}, step) do
+    {before, after_it} =
+      for({^area, _} = id <- ids, do: id) |> Enum.split_with(&(elem(&1, 1) < path))
+
+    if step == :next, do: List.first(after_it), else: List.last(before)
   end
 
   # Until a file is chosen the first one is lit, and only lit.
@@ -115,7 +157,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
   defp selected_id(vcs, _rows), do: selected_id(vcs)
 
   defp selected_id(%{selected: path} = vcs) do
-    case Enum.find(vcs.changes, &(&1.path == path)) do
+    case Enum.find(vcs.changes, &(Change.key(&1) == {vcs.area, path})) do
       nil -> nil
       change -> row_id(change)
     end
@@ -126,7 +168,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
   defp lines(%{availability: :ok, comparison: %{base: base}} = vcs, columns, now)
        when base != nil do
     comparison(vcs.comparison) ++
-      note(vcs.comparison, columns) ++ commit(vcs.comparison, now) ++ totals(vcs)
+      note(vcs.comparison, columns) ++ commit(vcs, now) ++ totals(vcs) ++ undo(vcs, columns)
   end
 
   defp lines(%{availability: :ok, status: %{head: head}, load: load}, columns, _now)
@@ -141,11 +183,33 @@ defmodule Quillex.GUI.ChangesPaneModel do
   end
 
   # The commit really on the left, whichever way it was chosen.
-  defp commit(%{left: nil}, _now), do: []
+  defp commit(%{comparison: %{left: nil}}, _now), do: []
 
-  defp commit(%{mode: mode, left: left}, now) do
-    how = if mode == :since_branching, do: "since branching", else: "directly"
+  defp commit(%{comparison: %{mode: mode, left: left}, staging: staging}, now) do
+    how =
+      cond do
+        staging != nil -> "last commit"
+        mode == :since_branching -> "since branching"
+        true -> "directly"
+      end
+
     [line("#{how} · #{left.short} (#{age(left.committed_at, now)})", :dim, :base)]
+  end
+
+  # The way back from a discard, for as long as there is one. The name gives way
+  # to it.
+  defp undo(%{undo: nil}, _columns), do: []
+
+  defp undo(%{undo: %{label: label}}, columns) do
+    {before, undo} = {"Discarded ", "  Undo discard"}
+    room = max(columns - String.length(before <> undo), 4)
+    label = printable(label)
+
+    label =
+      if String.length(label) <= room, do: label, else: String.slice(label, 0, room - 1) <> "…"
+
+    parts = [{before <> label, nil}, {undo, :undo_discard}]
+    [Map.put(line(Enum.map_join(parts, &elem(&1, 0)), :text), :parts, parts)]
   end
 
   defp note(%{note: nil}, _columns), do: []
@@ -258,13 +322,56 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   # ── The rows ──
 
-  defp rows(%{view: %{layout: :list}} = vcs), do: Enum.map(shown(vcs), &list_row(&1, vcs))
+  defp rows(%{staging: nil} = vcs), do: rows(vcs, shown(vcs), nil)
+
+  defp rows(vcs) do
+    by_section = Enum.group_by(shown(vcs), &section_of/1)
+
+    for {section, title} <- [staged: "Staged", unstaged: "Unstaged", untracked: "Untracked"],
+        changes = by_section[section],
+        row = section_row(section, title, changes, vcs),
+        row <- [row | if(row.expanded?, do: rows(vcs, changes, section), else: [])],
+        do: row
+  end
+
+  defp rows(%{view: %{layout: :list}} = vcs, changes, _section),
+    do: Enum.map(changes, &list_row(&1, vcs))
+
+  defp rows(%{view: %{layout: :tree}} = vcs, changes, section) do
+    changes
+    |> Enum.map(
+      &{&1.path |> Path.dirname() |> Path.split() |> Enum.reject(fn p -> p == "." end), &1}
+    )
+    |> level("", 0, vcs, section)
+  end
 
   # What a filter finds is shown, whatever was shut before it.
-  defp rows(%{view: %{layout: :tree, filter: "", collapsed: collapsed}} = vcs),
-    do: tree_rows(vcs, collapsed)
+  defp open?(%{view: %{filter: "", collapsed: collapsed}}, id),
+    do: not MapSet.member?(collapsed, id)
 
-  defp rows(%{view: %{layout: :tree}} = vcs), do: tree_rows(vcs, MapSet.new())
+  defp open?(_filtered, _id), do: true
+
+  defp section_of(%{status: :untracked}), do: :untracked
+  defp section_of(%{area: area}), do: area
+
+  defp section_row(section, title, changes, vcs) do
+    id = {:section, section}
+    actions = for action <- actions(section), action.id != :discard, do: action
+
+    id
+    |> branch_row(title, 0, open?(vcs, id), length(changes))
+    |> Map.put(:actions, Enum.map(actions, &%{&1 | tooltip: &1.tooltip <> " all"}))
+  end
+
+  # A key is the one that does the same to the change the caret is in, in the
+  # comparison itself: see Quillex.Commands.
+  @stage %{id: :stage, glyph: "+", tooltip: "Stage", key: :key_s}
+  @unstage %{id: :unstage, glyph: "−", tooltip: "Unstage", key: :key_u}
+  @discard %{id: :discard, glyph: "↺", tooltip: "Discard…", key: :key_k}
+
+  defp actions(nil), do: []
+  defp actions(:staged), do: [@unstage]
+  defp actions(section) when section in [:unstaged, :untracked], do: [@discard, @stage]
 
   @statuses [
     :unmerged,
@@ -319,7 +426,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
       marker: if(MapSet.member?(vcs.touched, Change.key(change)), do: :dot),
       struck?: change.status == :deleted,
       check: nil,
-      actions: []
+      actions: actions(change.area)
     }
   end
 
@@ -347,16 +454,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   # Folders before files, and a folder holding nothing but one folder shares
   # its row with it: lib/gui/scenes/root is one row, not four.
-  defp tree_rows(vcs, collapsed) do
-    vcs
-    |> shown()
-    |> Enum.map(
-      &{&1.path |> Path.dirname() |> Path.split() |> Enum.reject(fn p -> p == "." end), &1}
-    )
-    |> level("", 0, vcs, collapsed)
-  end
-
-  defp level(entries, prefix, depth, vcs, collapsed) do
+  defp level(entries, prefix, depth, vcs, section) do
     {files, nested} = Enum.split_with(entries, fn {folders, _change} -> folders == [] end)
 
     folders =
@@ -367,7 +465,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
       |> Enum.sort_by(&elem(&1, 0))
       |> Enum.flat_map(fn {name, inside} ->
         {name, inside} = compact(name, inside)
-        folder(name, inside, prefix, depth, vcs, collapsed)
+        folder(name, inside, prefix, depth, vcs, section)
       end)
 
     folders ++ for {[], change} <- files, do: file_row(change, vcs, depth, nil)
@@ -383,27 +481,33 @@ defmodule Quillex.GUI.ChangesPaneModel do
     end
   end
 
-  defp folder(name, inside, prefix, depth, vcs, collapsed) do
+  defp folder(name, inside, prefix, depth, vcs, section) do
     path = prefix <> name <> "/"
-    id = printable(path)
-    open? = not MapSet.member?(collapsed, id)
+    id = if section, do: {section, printable(path)}, else: printable(path)
+    open? = open?(vcs, id)
+    row = branch_row(id, printable(name), depth, open?, length(inside))
 
-    row = %{
+    [
+      %{row | actions: actions(section)}
+      | if(open?, do: level(inside, path, depth + 1, vcs, section), else: [])
+    ]
+  end
+
+  defp branch_row(id, label, depth, open?, count) do
+    %{
       id: id,
-      label: printable(name),
+      label: label,
       sublabel: nil,
       depth: depth,
       kind: :branch,
       expanded?: open?,
       badge: nil,
-      trailing: [%{text: Integer.to_string(length(inside)), tone: :dim}],
+      trailing: [%{text: Integer.to_string(count), tone: :dim}],
       marker: nil,
       struck?: false,
       check: nil,
       actions: []
     }
-
-    [row | if(open?, do: level(inside, path, depth + 1, vcs, collapsed), else: [])]
   end
 
   # ── Nothing to list ──
@@ -432,6 +536,9 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   # The header has said why there is no list.
   defp empty(%{comparison: %{left: nil}}, _folder), do: nil
+
+  defp empty(%{staging: %{}}, _folder),
+    do: message("Nothing to commit: the working copy is as the last commit left it.")
 
   defp empty(%{comparison: %{target: target, base: base}}, _folder) do
     target = if target == :working_copy, do: "the working copy", else: printable(target)
