@@ -117,6 +117,10 @@ defmodule Quillex.GUI.Palette do
       drop_text: {245, 246, 250},
       ghost_bg: {24, 26, 34},
       ghost_text: {225, 228, 238},
+      diff_added: {120, 200, 130},
+      diff_removed: {240, 130, 130},
+      diff_changed: {230, 190, 100},
+      diff_conflict: {235, 140, 230},
       handle_bg: {55, 60, 72},
       handle_stroke: {105, 115, 135},
       handle_arrow: {180, 188, 205},
@@ -178,6 +182,10 @@ defmodule Quillex.GUI.Palette do
       drop_text: {32, 26, 56},
       ghost_bg: {255, 255, 255},
       ghost_text: {46, 40, 72},
+      diff_added: {30, 110, 55},
+      diff_removed: {170, 40, 50},
+      diff_changed: {135, 82, 0},
+      diff_conflict: {150, 30, 140},
       handle_bg: {222, 217, 240},
       handle_stroke: {180, 172, 214},
       handle_arrow: {80, 72, 110},
@@ -238,6 +246,10 @@ defmodule Quillex.GUI.Palette do
       drop_text: {253, 246, 227},
       ghost_bg: {0, 30, 38},
       ghost_text: {147, 161, 161},
+      diff_added: {150, 171, 20},
+      diff_removed: {244, 122, 118},
+      diff_changed: {210, 164, 32},
+      diff_conflict: {230, 110, 165},
       handle_bg: {7, 54, 66},
       handle_stroke: {88, 110, 117},
       handle_arrow: {147, 161, 161},
@@ -298,6 +310,10 @@ defmodule Quillex.GUI.Palette do
       drop_text: {7, 54, 66},
       ghost_bg: {253, 246, 227},
       ghost_text: {88, 110, 117},
+      diff_added: {84, 98, 0},
+      diff_removed: {190, 34, 32},
+      diff_changed: {125, 94, 0},
+      diff_conflict: {175, 28, 102},
       handle_bg: {238, 232, 213},
       handle_stroke: {147, 161, 161},
       handle_arrow: {88, 110, 117},
@@ -359,6 +375,10 @@ defmodule Quillex.GUI.Palette do
       drop_text: {255, 255, 255},
       ghost_bg: {0, 0, 0},
       ghost_text: {255, 255, 0},
+      diff_added: {0, 255, 120},
+      diff_removed: {255, 120, 120},
+      diff_changed: {255, 220, 0},
+      diff_conflict: {255, 130, 255},
       handle_bg: {0, 0, 0},
       handle_stroke: {255, 255, 255},
       handle_arrow: {255, 255, 255},
@@ -414,6 +434,10 @@ defmodule Quillex.GUI.Palette do
       drop_text: {0, 0, 0},
       ghost_bg: {255, 255, 255},
       ghost_text: {0, 0, 0},
+      diff_added: {0, 95, 30},
+      diff_removed: {150, 0, 0},
+      diff_changed: {110, 75, 0},
+      diff_conflict: {120, 0, 120},
       handle_bg: {245, 245, 245},
       handle_stroke: {0, 0, 0},
       handle_arrow: {0, 0, 0},
@@ -490,6 +514,9 @@ defmodule Quillex.GUI.Palette do
       icon_active_bg: p.chrome_selected_bg,
       dropdown_bg: p.dropdown_bg,
       dropdown_border: p.dropdown_border,
+      # Behind the current choice of an open select. Left out, the border's
+      # colour is used, and High Contrast draws white on white.
+      button_background: p.chrome_hover_bg,
       item_hover_bg: p.accent,
       item_text_color: p.dropdown_fg,
       item_hover_text_color: p.accent_fg
@@ -548,6 +575,40 @@ defmodule Quillex.GUI.Palette do
       button_text: p.pane_fg,
       error_text: p.error_fg,
       scrollbar_color: p.pane_scrollbar
+    }
+  end
+
+  @doc """
+  Colour half of a `ScenicWidgets.RowPane` theme. The tones are the names
+  `Quillex.GUI.ChangesPaneModel` gives its texts; the pane adds its own.
+  """
+  def row_pane_theme(p) do
+    %{
+      background: p.pane_bg,
+      header_background: p.pane_hover_bg,
+      border: p.pane_border,
+      text: p.pane_fg,
+      dim_text: p.pane_dim,
+      heading: p.pane_dim,
+      field_background: p.field_bg,
+      field_border: p.field_border,
+      field_focus_border: p.accent,
+      text_selection: p.pane_active_bg,
+      row_hover: p.pane_hover_bg,
+      row_selected: p.pane_active_bg,
+      row_cursor: p.accent,
+      marker: p.accent,
+      button_background: p.pane_selection_bg,
+      button_active: p.pane_active_bg,
+      button_text: p.pane_fg,
+      scrollbar_color: p.pane_scrollbar,
+      tones: %{
+        added: p.diff_added,
+        removed: p.diff_removed,
+        changed: p.diff_changed,
+        conflict: p.diff_conflict,
+        warning: p.error_fg
+      }
     }
   end
 

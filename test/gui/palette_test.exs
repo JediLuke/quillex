@@ -9,6 +9,7 @@ defmodule Quillex.GUI.PaletteTest do
     :icon_menu_theme,
     :side_nav_theme,
     :search_pane_theme,
+    :row_pane_theme,
     :search_bar_theme,
     :dialog_theme
   ]
@@ -68,5 +69,48 @@ defmodule Quillex.GUI.PaletteTest do
 
   test "every theme has a label" do
     for id <- Palette.ids(), do: assert(is_binary(Palette.label(id)))
+  end
+
+  @diff_tokens [:diff_added, :diff_removed, :diff_changed, :diff_conflict]
+
+  # Typewriter is made from High Contrast, whose tokens it would inherit in
+  # silence: bright letters on white paper. Reading them against the pane they
+  # are drawn on catches that as well as a missing one.
+  test "every theme has its own colours for changes, and they can be read in the sidebar" do
+    for id <- Palette.ids(), token <- @diff_tokens do
+      palette = Palette.get(id)
+      colour = Map.fetch!(palette, token)
+      assert {_r, _g, _b} = colour
+
+      assert contrast(colour, palette.pane_bg) >= 4.5,
+             "#{id} #{token}: #{contrast(colour, palette.pane_bg)} on the pane"
+
+      assert contrast(colour, palette.pane_active_bg) >= 3.0,
+             "#{id} #{token}: #{contrast(colour, palette.pane_active_bg)} on the selected row"
+    end
+  end
+
+  test "the current choice of an open select can be read in every theme" do
+    for id <- Palette.ids() do
+      theme = Palette.icon_menu_theme(Palette.get(id))
+      assert theme.button_background != theme.dropdown_bg
+      assert contrast(theme.item_text_color, theme.button_background) >= 4.0, "#{id}"
+    end
+  end
+
+  # WCAG 2's contrast ratio.
+  defp contrast(a, b) do
+    [dark, light] = Enum.sort([luminance(a), luminance(b)])
+    (light + 0.05) / (dark + 0.05)
+  end
+
+  defp luminance({r, g, b}) do
+    [r, g, b] =
+      for channel <- [r, g, b] do
+        c = channel / 255
+        if c <= 0.03928, do: c / 12.92, else: :math.pow((c + 0.055) / 1.055, 2.4)
+      end
+
+    0.2126 * r + 0.7152 * g + 0.0722 * b
   end
 end
