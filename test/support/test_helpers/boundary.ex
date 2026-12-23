@@ -37,6 +37,8 @@ defmodule Quillex.TestHelpers do
       # listed here, so every spex that imported it compiled with a boundary
       # warning: 185 of them, the bulk of the noise in a test build.
       Integration,
-      RealKeys
+      RealKeys,
+      # Throwaway git repositories; the only place a test may run git that writes.
+      ScratchRepo
     ]
 end
