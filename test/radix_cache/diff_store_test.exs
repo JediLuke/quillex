@@ -1,0 +1,313 @@
+defmodule Quillex.RadixCache.DiffStoreTest do
+  use ExUnit.Case, async: false
+
+  alias Quillex.Buffer.BufferManager
+  alias Quillex.RadixCache.{DiffStore, PaneStore, Sources, VcsStore}
+  alias Quillex.TestHelpers.ScratchRepo
+  alias Quillex.VCS.Git.Exec
+
+  # `work` has left main, and every kind of file is different on disk.
+  setup do
+    scratch = ScratchRepo.create!()
+
+    ScratchRepo.commit_files(
+      scratch,
+      %{
+        "a.txt" => "one\ntwo\nthree\n",
+        "crlf.txt" => "one\r\ntwo\r\n",
+        "gone.txt" => "was here\n",
+        "old.txt" => "1\n2\n3\n4\n5\n",
+        "binary" => <<0, 1>>,
+        "big.txt" => String.duplicate("x\n", 50_001),
+        "same.txt" => "same\n"
+      },
+      "base"
+    )
+
+    ScratchRepo.branch(scratch, "work")
+    ScratchRepo.write(scratch, "a.txt", "one\nTWO\nthree\nfour\n")
+    ScratchRepo.write(scratch, "crlf.txt", "one\r\n2\r\n")
+    ScratchRepo.delete(scratch, "gone.txt")
+    ScratchRepo.rename(scratch, "old.txt", "renamed.txt")
+    ScratchRepo.write(scratch, "renamed.txt", "1\n2\n3\n4\n5\n6\n")
+    ScratchRepo.write(scratch, "binary", <<0, 2>>)
+    ScratchRepo.write(scratch, "big.txt", "small now\n")
+    ScratchRepo.write(scratch, "new.txt", "fresh\n")
+
+    on_exit(fn ->
+      VcsStore.leave()
+      VcsStore.set_option(:whitespace, :all)
+      VcsStore.sync()
+      eventually(fn -> DiffStore.get_state().state == :none end)
+
+      for %{path: path} = ref <- Quillex.Buffer.list(),
+          is_binary(path) and String.starts_with?(path, scratch.path),
+          do: BufferManager.close_buffer(ref)
+
+      ScratchRepo.cleanup(scratch)
+    end)
+
+    VcsStore.enter(scratch.path)
+    VcsStore.await_idle()
+    {:ok, scratch: scratch}
+  end
+
+  defp eventually(check, tries \\ 300) do
+    cond do
+      result = check.() -> result
+      tries == 0 -> flunk("never became true; diff: #{inspect(DiffStore.get_state())}")
+      true -> Process.sleep(10) && eventually(check, tries - 1)
+    end
+  end
+
+  defp open(scratch, path) do
+    full = ScratchRepo.path(scratch, path)
+    {:ok, ref} = BufferManager.open_buffer(%{filepath: full, source: %{filepath: full}})
+    ref
+  end
+
+  # Select a file, with its tab open, and wait for its diff.
+  defp show(scratch, path) do
+    ref = open(scratch, path)
+    VcsStore.select(path)
+    {ref, wait_for(path, :ready)}
+  end
+
+  defp wait_for(path, state) do
+    eventually(fn ->
+      view = DiffStore.get_state()
+      if view.path == path and view.state == state, do: view
+    end)
+  end
+
+  defp edit(ref, actions), do: BufferManager.call_buffer(ref, {:action, actions})
+  defp decorations(pane), do: Scenic.PubSub.get(Sources.decorations(pane))
+  defp base_document, do: Scenic.PubSub.get(PaneStore.source(:base))
+
+  defp unlisted_buffers do
+    listed = MapSet.new(Quillex.Buffer.list(), & &1.uuid)
+
+    for {_, pid, _, _} <- DynamicSupervisor.which_children(Quillex.BufferSupervisor),
+        {:ok, buf} = GenServer.call(pid, :get_state),
+        buf.uuid not in listed,
+        do: buf.uuid
+  end
+
+  test "with nothing selected there is no diff and nothing is followed" do
+    assert %{state: :none, left: nil, right: nil, hunks: []} = DiffStore.get_state()
+    assert decorations(:main) == nil
+    assert decorations(:base) == nil
+    assert :sys.get_state(DiffStore).live == nil
+  end
+
+  test "a changed file is decorated on both sides", %{scratch: scratch} do
+    {ref, view} = show(scratch, "a.txt")
+
+    assert view.right == %{label: "Working copy", editable?: true, buffer_uuid: ref.uuid}
+    assert %{path: "a.txt", absent?: false, buffer_uuid: base_uuid} = view.left
+    assert view.left.label =~ ~r/\A[0-9a-f]+ · main\z/
+    assert view.change_count == 2
+    assert view.change_starts == [{2, 2}, {4, 4}]
+
+    assert decorations(:base) == %{
+             line_count: 4,
+             fill: %{4 => 1},
+             line_bg: %{2 => :changed},
+             marks: %{2 => "~"},
+             ranges: %{}
+           }
+
+    assert decorations(:main) == %{
+             line_count: 5,
+             fill: %{},
+             line_bg: %{2 => :changed, 4 => :added},
+             marks: %{2 => "~", 4 => "+"},
+             ranges: %{}
+           }
+
+    assert %{uuid: ^base_uuid, data: ["one", "two", "three", ""], read_only?: true} =
+             base_document()
+  end
+
+  test "the base document is in no buffer list and refuses edits", %{scratch: scratch} do
+    {_ref, %{left: %{buffer_uuid: uuid}}} = show(scratch, "a.txt")
+
+    refute Enum.any?(Quillex.Buffer.list(), &(&1.uuid == uuid))
+    assert edit(%{uuid: uuid}, [{:insert, "x", :at_cursor}]) == {:error, :read_only}
+    assert {:ok, %{cursor: %{line: 2}}} = edit(%{uuid: uuid}, [{:set_cursor, {2, 1}}])
+  end
+
+  test "typing is compared again, unsaved, and undo takes it back", %{scratch: scratch} do
+    {ref, before} = show(scratch, "a.txt")
+    first = decorations(:main)
+
+    {:ok, _} = edit(ref, [{:set_cursor, {1, 1}}, {:insert, "zero\n", :at_cursor}])
+
+    after_edit =
+      eventually(fn ->
+        view = DiffStore.get_state()
+        if view.change_count == 3, do: view
+      end)
+
+    assert after_edit.state == :ready
+    assert after_edit.generation > before.generation
+    assert decorations(:base).fill == %{1 => 1, 4 => 1}
+    assert decorations(:main).line_count == 6
+    # The base is the same document, not a new one.
+    assert after_edit.left.buffer_uuid == before.left.buffer_uuid
+
+    {:ok, _} = edit(ref, [:undo])
+    eventually(fn -> decorations(:main) == first end)
+  end
+
+  test "a burst of typing is one comparison, of the last text", %{scratch: scratch} do
+    {ref, _view} = show(scratch, "a.txt")
+    :ok = DiffStore.await_idle()
+    calls = Exec.call_count()
+
+    for _ <- 1..20, do: edit(ref, [{:insert, "x\n", :at_cursor}])
+
+    eventually(fn -> decorations(:main).line_count == 25 end)
+    :ok = DiffStore.await_idle()
+    # Twenty edits take well under the debounce; allow for one slow machine.
+    assert Exec.call_count() - calls <= 3
+  end
+
+  test "moving the cursor compares nothing", %{scratch: scratch} do
+    {ref, _view} = show(scratch, "a.txt")
+    :ok = DiffStore.await_idle()
+    calls = Exec.call_count()
+    edit(ref, [{:set_cursor, {3, 1}}])
+    Process.sleep(100)
+    assert Exec.call_count() == calls
+  end
+
+  test "a result for text that has since changed is dropped", %{scratch: scratch} do
+    show(scratch, "a.txt")
+    :ok = DiffStore.await_idle()
+    state = :sys.get_state(DiffStore)
+    task = %Task{ref: make_ref(), pid: self(), owner: self(), mfa: {__MODULE__, :x, 0}}
+    old = state.view.generation - 1
+
+    # Were it taken, matching on it would fail: it is not a result at all.
+    assert {:noreply, after_late} =
+             DiffStore.handle_info({task.ref, {old, :stale}}, %{state | comparing: task})
+
+    assert after_late == state
+    assert {:noreply, ^state} = DiffStore.handle_info({make_ref(), :anything}, state)
+    assert {:noreply, ^state} = DiffStore.handle_info({:compare, make_ref()}, state)
+  end
+
+  test "an option is applied to the diff on show at once", %{scratch: scratch} do
+    ScratchRepo.write(scratch, "same.txt", "same  \n")
+    VcsStore.refresh()
+    {_ref, %{change_count: 1}} = show(scratch, "same.txt")
+
+    VcsStore.set_option(:whitespace, :eol)
+    eventually(fn -> DiffStore.get_state().change_count == 0 end)
+    assert DiffStore.get_state().state == :ready
+    assert decorations(:main).line_bg == %{}
+  end
+
+  test "a new file is all additions against an empty side", %{scratch: scratch} do
+    {_ref, view} = show(scratch, "new.txt")
+    assert view.left.absent?
+    assert decorations(:main).line_bg == %{1 => :added}
+    assert decorations(:base).fill == %{1 => 1}
+    assert base_document().data == [""]
+  end
+
+  test "a renamed file is compared with its old name", %{scratch: scratch} do
+    {_ref, view} = show(scratch, "renamed.txt")
+    assert view.left.path == "old.txt"
+    assert view.change_starts == [{6, 6}]
+  end
+
+  test "line endings are reported and not compared", %{scratch: scratch} do
+    {_ref, view} = show(scratch, "crlf.txt")
+    assert view.left.line_ending == :crlf
+    assert view.change_starts == [{2, 2}]
+  end
+
+  test "a file that does not differ is shown with no changes", %{scratch: scratch} do
+    {_ref, view} = show(scratch, "same.txt")
+    assert view.change_count == 0
+  end
+
+  test "what cannot be shown says why", %{scratch: scratch} do
+    VcsStore.select("binary")
+    assert wait_for("binary", {:unshowable, :binary}).left.buffer_uuid == nil
+
+    VcsStore.select("big.txt")
+    wait_for("big.txt", {:unshowable, :too_large})
+
+    VcsStore.select("gone.txt")
+    view = wait_for("gone.txt", {:unshowable, :absent})
+    assert eventually(fn -> base_document().uuid == view.left.buffer_uuid end)
+    assert base_document().data == ["was here", ""]
+
+    VcsStore.set_target("main")
+    VcsStore.await_idle()
+    open(scratch, "a.txt")
+    VcsStore.select("a.txt")
+    wait_for("a.txt", {:unshowable, :not_the_working_copy})
+
+    assert decorations(:main) == nil
+    VcsStore.set_target(:working_copy)
+    VcsStore.await_idle()
+    wait_for("a.txt", :ready)
+  end
+
+  test "while another tab is up the main pane is not decorated", %{scratch: scratch} do
+    {_ref, %{left: %{buffer_uuid: base}}} = show(scratch, "a.txt")
+
+    open(scratch, "same.txt")
+    assert %{right: nil, left: %{buffer_uuid: ^base}} = wait_for("a.txt", :waiting)
+    eventually(fn -> decorations(:main) == nil end)
+
+    open(scratch, "a.txt")
+    wait_for("a.txt", :ready)
+    assert decorations(:main).line_count == 5
+  end
+
+  test "a base that moves replaces the document without closing the diff", %{scratch: scratch} do
+    {_ref, before} = show(scratch, "a.txt")
+    VcsStore.set_mode(:direct)
+    VcsStore.await_idle()
+    ScratchRepo.commit_files(scratch, %{"a.txt" => "one\nTWO\nthree\n"}, "on work")
+    Scenic.PubSub.subscribe(Sources.diff())
+
+    VcsStore.set_base("work")
+
+    moved =
+      eventually(fn ->
+        view = DiffStore.get_state()
+        if view.left.revision.id == ScratchRepo.head(scratch), do: view
+      end)
+
+    assert moved.state == :ready
+    assert moved.left.label =~ "work"
+    assert moved.left.buffer_uuid != before.left.buffer_uuid
+    assert base_document().data == ["one", "TWO", "three", ""]
+    refute_received {{Scenic.PubSub, :data}, {:radix_diff, %{state: :loading}, _}}
+    refute_received {{Scenic.PubSub, :data}, {:radix_diff, %{state: :none}, _}}
+    assert [_only_one] = unlisted_buffers()
+  end
+
+  test "each base document is stopped when it is replaced or the mode is left", %{
+    scratch: scratch
+  } do
+    show(scratch, "a.txt")
+    assert [_] = unlisted_buffers()
+    show(scratch, "renamed.txt")
+    assert [_] = unlisted_buffers()
+
+    VcsStore.leave()
+    eventually(fn -> DiffStore.get_state().state == :none end)
+    eventually(fn -> unlisted_buffers() == [] end)
+    assert decorations(:main) == nil
+    assert decorations(:base) == nil
+    # The file itself is still open.
+    assert Enum.any?(Quillex.Buffer.list(), &(&1.name == "renamed.txt"))
+  end
+end

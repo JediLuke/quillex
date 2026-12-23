@@ -43,7 +43,9 @@ defmodule Quillex.RadixCache.Supervisor do
       {Task.Supervisor, name: Quillex.VCS.TaskSupervisor},
       # The left side of a comparison.
       {PaneStore, pane: :base, follow: :explicit, name: PaneStore.Base},
-      {Quillex.RadixCache.VcsStore, []}
+      {Quillex.RadixCache.VcsStore, []},
+      # Follows VcsStore and the main pane, and drives the base pane.
+      {Quillex.RadixCache.DiffStore, []}
     ]
 
     Supervisor.init(children, strategy: :one_for_one)
