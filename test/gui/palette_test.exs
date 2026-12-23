@@ -95,6 +95,14 @@ defmodule Quillex.GUI.PaletteTest do
         do: refute(Palette.get(id)[token] == Palette.get(:high_contrast)[token])
   end
 
+  test "the changed words of a line stand out from the rest of it" do
+    for id <- Palette.ids(), kind <- [:added, :removed, :changed] do
+      %{bg: bg, strong: strong} = Palette.decoration_styles(Palette.get(id))[kind]
+      least = if id == :high_contrast, do: 1.9, else: 1.2
+      assert contrast(bg, strong) >= least, "#{id} #{kind}: #{contrast(bg, strong)}"
+    end
+  end
+
   test "a blank row that is only there to level the panes does not look like a blank line" do
     for id <- Palette.ids() do
       palette = Palette.get(id)
