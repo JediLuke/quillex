@@ -27,6 +27,9 @@ defmodule Quillex.RootScene.Renderizer do
   @search_popup_width 480
   @search_popup_margin 12
 
+  # Height of the line above each side of a comparison
+  @comparison_header_height 26
+
   # Height of the transient status notification bar
   @status_bar_height 24
 
@@ -46,6 +49,11 @@ defmodule Quillex.RootScene.Renderizer do
   #   3. search_bar (middle, when visible)
   #   4. tab_bar + icon_menu (top - dropdowns render above everything)
 
+  # What a comparison adds is in a group of its own, directly above the buffer
+  # pane and there from the start. So a side that comes or goes, which happens
+  # with a menu open or a dialog up, is never drawn over them.
+  @comparison_layer :comparison_layer
+
   # Guard: no frame means we cannot lay out components yet.  This happens during
   # process startup or in unit-test contexts where a bare state struct (frame: nil)
   # is passed.  Return the graph unchanged so callers don't crash.
@@ -59,9 +67,14 @@ defmodule Quillex.RootScene.Renderizer do
         old_state,
         %Quillex.RootScene.State{} = state
       ) do
-    # Split frame: top bar and buffer pane below
-    [top_bar_frame, buffer_frame] =
-      Widgex.Frame.v_split(state.frame, px: scaled(@top_bar_height, state))
+    layout = editor_layout(state)
+
+    %{
+      top_bar: top_bar_frame,
+      side_pane: file_nav_frame,
+      status_bar: status_bar_frame,
+      buffer_pane: actual_buffer_frame
+    } = layout
 
     # Find/Replace floats above the editor. Opening it must not resize or
     # recreate the buffer pane; that old layout transition was a major source
@@ -75,40 +88,13 @@ defmodule Quillex.RootScene.Renderizer do
       if state.show_search_bar do
         margin = scaled(@search_popup_margin, state)
 
-        FloatingPanel.frame(buffer_frame,
+        FloatingPanel.frame(actual_buffer_frame,
           placement: :top_right,
           margin: margin,
-          size: {search_popup_width(buffer_frame, state), search_height}
+          size: {search_popup_width(actual_buffer_frame, state), search_height}
         )
       else
         nil
-      end
-
-    remaining_frame = buffer_frame
-
-    # The sidebar slot holds either the project-search pane or the file
-    # navigator (search wins while open); both share file_nav_width.
-    {file_nav_frame, content_frame} =
-      if side_pane_open?(state) do
-        [nav_frame, buf_frame] = Widgex.Frame.h_split(remaining_frame, px: state.file_nav_width)
-        {nav_frame, buf_frame}
-      else
-        {nil, remaining_frame}
-      end
-
-    # If a status message is active, carve a thin bar from the bottom of the content area
-    {status_bar_frame, actual_buffer_frame} =
-      if state.status_message do
-        content_height = content_frame.size.height
-
-        [buf_frame, stat_frame] =
-          Widgex.Frame.v_split(content_frame,
-            px: content_height - scaled(@status_bar_height, state)
-          )
-
-        {stat_frame, buf_frame}
-      else
-        {nil, content_frame}
       end
 
     # Check if we need full z-order rebuild
@@ -196,10 +182,14 @@ defmodule Quillex.RootScene.Renderizer do
         if buffer_pane_geometry_changed?(old_state, state) do
           graph
           |> Scenic.Graph.delete(:buffer_pane)
+          |> Scenic.Graph.delete(@comparison_layer)
           |> do_create_buffer_pane(state, actual_buffer_frame)
+          |> group(fn graph -> graph end, id: @comparison_layer)
         else
-          update_or_create_buffer_pane(graph, scene, state, actual_buffer_frame)
+          apply_buffer_pane_settings(scene, old_state, state, actual_buffer_frame)
+          move_component(graph, :buffer_pane, actual_buffer_frame)
         end
+        |> render_comparison(scene, old_state, state, layout)
 
       apply_file_nav_frame(scene, old_state, state, file_nav_frame)
       apply_theme(scene, old_state, state)
@@ -241,7 +231,8 @@ defmodule Quillex.RootScene.Renderizer do
            else: graph
 
       graph
-      |> maybe_move_buffer_pane(old_state, state, actual_buffer_frame)
+      |> move_component(:buffer_pane, actual_buffer_frame)
+      |> render_comparison(scene, old_state, state, layout)
       |> maybe_update_file_nav(state, file_nav_frame)
       |> maybe_move_side_pane(old_state, state, file_nav_frame)
       |> maybe_update_status_bar(state, status_bar_frame)
@@ -251,41 +242,62 @@ defmodule Quillex.RootScene.Renderizer do
     end
   end
 
-  # Update the stable pane in place (moving/resizing it) instead of recreating
-  # it. This preserves input registration, cursor focus and pending events.
-  @doc false
-  def update_or_create_buffer_pane(graph, scene, state, frame) do
-    case Scenic.Graph.get(graph, :buffer_pane) do
-      [] ->
-        do_create_buffer_pane(graph, state, frame)
+  @doc """
+  Where everything around and in the editor area is, from the state alone:
+  nil for what is not on screen. While a file is compared the editor area holds
+  two sides, each a header and a pane, and `buffer_pane` is the right one; what
+  covers a side that has no text is at `cover`.
+  """
+  def editor_layout(state) do
+    # Split frame: top bar and everything else below
+    [top_bar, below] = Widgex.Frame.v_split(state.frame, px: scaled(@top_bar_height, state))
 
-      _existing ->
-        Scenic.Scene.put_child(
-          scene,
-          :buffer_pane,
-          {:update_settings,
-           %{
-             colors: Quillex.GUI.Palette.text_field_colors(palette(state)),
-             show_line_numbers: state.show_line_numbers,
-             show_matching_brace: state.show_matching_brace,
-             highlight_current_line: state.highlight_current_line,
-             highlight_current_column: state.highlight_current_column,
-             wrap_mode: if(state.word_wrap, do: :word, else: :none),
-             auto_indent: state.auto_indent,
-             tab_width: state.tab_width,
-             fold_level: state.fold_level,
-             gutter_menu_theme: icon_menu_theme(state),
-             font: Quillex.GUI.Theme.editor_font(state.text_size),
-             highlight_styles: highlight_styles(state),
-             frame: frame
-           }}
-        )
+    # The sidebar slot holds one pane at a time; all share file_nav_width.
+    {side_pane, content} =
+      if side_pane_open?(state),
+        do: below |> Widgex.Frame.h_split(px: state.file_nav_width) |> List.to_tuple(),
+        else: {nil, below}
 
-        # The component's own graph is rebuilt from the new frame's SIZE, but
-        # its position in the parent comes from this translate.
-        Scenic.Graph.modify(graph, :buffer_pane, fn primitive ->
-          Scenic.Primitive.put_transform(primitive, :translate, frame.pin.point)
-        end)
+    # A status message takes a thin bar from the bottom of the content area
+    {editor, status_bar} =
+      if state.status_message do
+        height = content.size.height - scaled(@status_bar_height, state)
+        content |> Widgex.Frame.v_split(px: height) |> List.to_tuple()
+      else
+        {content, nil}
+      end
+
+    %{
+      top_bar: top_bar,
+      side_pane: side_pane,
+      status_bar: status_bar,
+      editor: editor
+    }
+    |> Map.merge(editor_sides(state.compare, editor, scaled(@comparison_header_height, state)))
+  end
+
+  @no_sides %{base_pane: nil, base_header: nil, working_header: nil, cover: nil}
+
+  defp editor_sides(:off, editor, _header), do: Map.put(@no_sides, :buffer_pane, editor)
+
+  defp editor_sides(compare, editor, header) do
+    half = div(trunc(editor.size.width), 2)
+    [headers, panes] = Widgex.Frame.v_split(editor, px: header)
+    [base_header, working_header] = Widgex.Frame.h_split(headers, px: half)
+    [base_pane, buffer_pane] = Widgex.Frame.h_split(panes, px: half)
+
+    sides = %{
+      base_pane: base_pane,
+      buffer_pane: buffer_pane,
+      base_header: base_header,
+      working_header: working_header,
+      cover: nil
+    }
+
+    case compare do
+      :both -> sides
+      :base_only -> %{sides | cover: buffer_pane}
+      {:message, _} -> Map.merge(@no_sides, %{buffer_pane: buffer_pane, cover: editor})
     end
   end
 
@@ -294,54 +306,220 @@ defmodule Quillex.RootScene.Renderizer do
   # registration, focus and cursor — a recreation drops input that arrives
   # while the old instance is dying (a character can vanish if you type
   # while toggling a setting).
+  #
+  # During a divider drag, moving the existing pane primitive gives immediate
+  # elastic feedback and the viewport clips its right edge. Reframing the
+  # TextField on every pointer sample would invalidate word wrapping and
+  # rebuild the entire wrapped projection dozens of times per second. Commit
+  # the actual child frame once, on mouse-up. Side by side nothing is wrapped,
+  # and a pane that was only moved would lie over the other one.
   defp apply_buffer_pane_settings(_scene, nil, _state, _frame), do: :ok
 
   defp apply_buffer_pane_settings(scene, old_state, state, frame) do
-    changed? =
-      old_state.show_line_numbers != state.show_line_numbers or
-        old_state.show_matching_brace != state.show_matching_brace or
-        old_state.highlight_current_line != state.highlight_current_line or
-        old_state.highlight_current_column != state.highlight_current_column or
-        old_state.word_wrap != state.word_wrap or
-        old_state.auto_indent != state.auto_indent or
-        old_state.tab_width != state.tab_width or
-        old_state.text_size != state.text_size or
-        old_state.syntax_highlighting != state.syntax_highlighting or
-        old_state.theme != state.theme or
-        old_state.chrome_zoom != state.chrome_zoom or
-        old_state.file_nav_width != state.file_nav_width or
-        old_state.frame != state.frame or
-        (old_state.file_nav_resizing and not state.file_nav_resizing)
+    settings = buffer_pane_settings(state, frame)
+    old_settings = buffer_pane_settings(old_state, editor_layout(old_state).buffer_pane)
 
-    # During a divider drag, moving the existing pane primitive gives immediate
-    # elastic feedback and the viewport clips its right edge. Reframing the
-    # TextField on every pointer sample would invalidate word wrapping and
-    # rebuild the entire wrapped projection dozens of times per second. Commit
-    # the actual child frame once, on mouse-up.
-    if changed? and not state.file_nav_resizing do
-      Scenic.Scene.put_child(
-        scene,
-        :buffer_pane,
-        {:update_settings,
-         %{
-           colors: Quillex.GUI.Palette.text_field_colors(palette(state)),
-           show_line_numbers: state.show_line_numbers,
-           show_matching_brace: state.show_matching_brace,
-           highlight_current_line: state.highlight_current_line,
-           highlight_current_column: state.highlight_current_column,
-           wrap_mode: if(state.word_wrap, do: :word, else: :none),
-           auto_indent: state.auto_indent,
-           tab_width: state.tab_width,
-           fold_level: state.fold_level,
-           gutter_menu_theme: icon_menu_theme(state),
-           font: Quillex.GUI.Theme.editor_font(state.text_size),
-           highlight_styles: highlight_styles(state),
-           frame: frame
-         }}
-      )
-    end
+    dragging? = state.file_nav_resizing and state.compare == :off
+    dropped? = old_state.file_nav_resizing and not state.file_nav_resizing
+
+    # The fold level is sent with the rest and is no reason to send them: the
+    # pane is where it was chosen.
+    changed? = Map.delete(settings, :fold_level) != Map.delete(old_settings, :fold_level)
+
+    if (changed? or dropped?) and not dragging?,
+      do: Scenic.Scene.put_child(scene, :buffer_pane, {:update_settings, settings})
 
     :ok
+  end
+
+  # The keys that move between changes are this program's while it compares.
+  @comparison_keys for key <- [:key_down, :key_up, :key_pagedown, :key_pageup], do: {key, [:alt]}
+
+  # What both text panes have in common, and what a live one can be given.
+  defp text_pane_settings(state, frame) do
+    %{
+      frame: frame,
+      colors: Quillex.GUI.Palette.text_field_colors(palette(state)),
+      show_line_numbers: state.show_line_numbers,
+      show_matching_brace: state.show_matching_brace,
+      highlight_current_line: state.highlight_current_line,
+      highlight_current_column: state.highlight_current_column,
+      auto_indent: state.auto_indent,
+      tab_width: state.tab_width,
+      fold_level: state.fold_level,
+      gutter_menu_theme: icon_menu_theme(state),
+      font: Quillex.GUI.Theme.editor_font(state.text_size),
+      decoration_styles: Quillex.GUI.Palette.decoration_styles(palette(state))
+    }
+  end
+
+  # Side by side, a line must be one row on each side, or they are not level.
+  defp buffer_pane_settings(state, frame) do
+    alone? = state.compare == :off
+
+    Map.merge(text_pane_settings(state, frame), %{
+      highlight_styles: highlight_styles(state),
+      wrap_mode: if(state.word_wrap and alone?, do: :word, else: :none),
+      folding: alone?,
+      scroll_link: not alone?,
+      host_keys: if(state.vcs.active?, do: @comparison_keys, else: [])
+    })
+  end
+
+  # F3 is Find Next, and what is found is always in the working copy.
+  @base_pane_keys [{:key_f3, []}, {:key_f3, [:shift]} | @comparison_keys]
+
+  defp base_pane_settings(state, frame) do
+    Map.merge(text_pane_settings(state, frame), %{
+      wrap_mode: :none,
+      folding: false,
+      scroll_link: true,
+      host_keys: @base_pane_keys
+    })
+  end
+
+  # ── A comparison ──────────────────────────────────────────────────────────
+
+  defp render_comparison(graph, scene, old_state, state, layout) do
+    graph
+    |> render_side_header(scene, :base_header, :base, state, layout.base_header)
+    |> render_side_header(scene, :working_header, :working, state, layout.working_header)
+    |> render_base_pane(scene, old_state, state, layout.base_pane)
+    |> render_cover(state, layout.cover)
+  end
+
+  defp render_side_header(graph, _scene, id, _side, _state, nil),
+    do: Scenic.Graph.delete(graph, id)
+
+  defp render_side_header(graph, scene, id, side, state, frame) do
+    data = %{side: side, frame: frame, theme: comparison_theme(state)}
+
+    if Scenic.Graph.get(graph, id) == [] do
+      Scenic.Graph.add_to(
+        graph,
+        @comparison_layer,
+        &Quillex.GUI.ComparisonHeader.add_to_graph(&1, data, id: id, translate: frame.pin.point)
+      )
+    else
+      Scenic.Scene.put_child(scene, id, {:update, Map.delete(data, :side)})
+      move_component(graph, id, frame)
+    end
+  end
+
+  defp render_base_pane(graph, _scene, _old_state, _state, nil),
+    do: Scenic.Graph.delete(graph, :base_pane)
+
+  defp render_base_pane(graph, scene, old_state, state, frame) do
+    settings = base_pane_settings(state, frame)
+
+    if Scenic.Graph.get(graph, :base_pane) == [] do
+      Scenic.Graph.add_to(graph, @comparison_layer, &create_base_pane(&1, state, settings))
+    else
+      old_frame = editor_layout(old_state).base_pane
+
+      if old_frame == nil or base_pane_settings(old_state, old_frame) != settings,
+        do: Scenic.Scene.put_child(scene, :base_pane, {:update_settings, settings})
+
+      move_component(graph, :base_pane, frame)
+    end
+  end
+
+  defp create_base_pane(graph, state, settings) do
+    alias Quillex.RadixCache.{PaneStore, Sources}
+    buf = Scenic.PubSub.get!(PaneStore.source(:base))
+
+    data =
+      Map.merge(settings, %{
+        id: :base_pane,
+        initial_text: Enum.join(buf.data, "\n"),
+        mode: :multi_line,
+        input_mode: :store_backed,
+        source: PaneStore.source(:base),
+        dispatch: PaneStore.Base,
+        buffer_id: buf.uuid,
+        decoration_source: Sources.decorations(:base),
+        # It has a caret, and may be selected in and copied from.
+        editable: true,
+        read_only: true,
+        focused: state.keyboard_owner == :base_pane,
+        # A dialog that is up already will not be opened again to say so.
+        overlay_open: modal_open?(state),
+        border_sides: [:left, :right],
+        cursor_mode: :cursor,
+        viewport_buffer_lines: 5
+      })
+
+    ScenicWidgets.TextField.add_to_graph(graph, data,
+      id: :base_pane,
+      translate: settings.frame.pin.point
+    )
+  end
+
+  # Over the document, which is still there and must not be mistaken for what
+  # was asked for.
+  defp render_cover(graph, _state, nil), do: Scenic.Graph.delete(graph, :comparison_cover)
+
+  defp render_cover(graph, state, frame) do
+    theme = comparison_theme(state)
+    columns = trunc((frame.size.width - 4 * theme.padding) / (theme.font_size * 0.6))
+
+    sentence =
+      case state.compare do
+        :base_only -> "Deleted in the working copy"
+        {:message, sentence} -> sentence
+      end
+
+    lines = ScenicWidgets.DisplayText.visible(sentence) |> wrap_words(columns)
+    line_height = round(theme.font_size * 1.6)
+    top = (frame.size.height - length(lines) * line_height) / 2
+
+    graph
+    |> Scenic.Graph.delete(:comparison_cover)
+    |> Scenic.Graph.add_to(@comparison_layer, fn graph ->
+      group(
+        graph,
+        fn graph ->
+          graph = rect(graph, {frame.size.width, frame.size.height}, fill: theme.cover)
+
+          lines
+          |> Enum.with_index(1)
+          |> Enum.reduce(graph, fn {line, row}, graph ->
+            text(graph, line,
+              fill: theme.text,
+              font: theme.font,
+              font_size: theme.font_size,
+              text_align: :center,
+              translate: {frame.size.width / 2, top + row * line_height}
+            )
+          end)
+        end,
+        id: :comparison_cover,
+        translate: frame.pin.point
+      )
+    end)
+  end
+
+  defp wrap_words(sentence, columns) do
+    sentence
+    |> String.split(" ")
+    |> Enum.chunk_while(
+      nil,
+      fn
+        word, nil ->
+          {:cont, word}
+
+        word, line ->
+          longer = line <> " " <> word
+          if String.length(longer) <= columns, do: {:cont, longer}, else: {:cont, line, word}
+      end,
+      &{:cont, &1, nil}
+    )
+  end
+
+  defp comparison_theme(state) do
+    palette(state)
+    |> Quillex.GUI.Palette.comparison_theme()
+    |> Map.merge(%{font: :ibm_plex_mono, font_size: scaled(14, state), padding: scaled(8, state)})
   end
 
   # A theme change repaints every surviving child in place. Rebuilding them
@@ -394,22 +572,12 @@ defmodule Quillex.RootScene.Renderizer do
     :ok
   end
 
-  defp maybe_move_buffer_pane(graph, old_state, state, frame) do
-    if old_state.file_nav_width != state.file_nav_width or old_state.frame != state.frame do
-      Scenic.Graph.modify(graph, :buffer_pane, fn primitive ->
-        Scenic.Primitive.put_transform(primitive, :translate, frame.pin.point)
-      end)
-    else
-      graph
-    end
-  end
-
   # apply_file_nav_frame/4 hands the sidebar children their new frames, and
   # each rebuilds its own graph from that frame's SIZE. Their POSITION is the
   # translate this scene gave them in add_to_graph, and nothing else ever
   # revisited it: zooming the chrome made the tab bar taller, the nav frame
   # moved down to make room, and the navigator and its path header stayed
-  # put, half under the tabs. Same rule as maybe_move_buffer_pane/4.
+  # put, half under the tabs. Same rule as for the buffer pane.
   defp maybe_move_side_pane(graph, _old_state, _state, nil), do: graph
   defp maybe_move_side_pane(graph, nil, _state, _frame), do: graph
 
@@ -462,12 +630,11 @@ defmodule Quillex.RootScene.Renderizer do
   defp highlight_styles(%{syntax_highlighting: true}), do: Quillex.GUI.Theme.highlight_styles()
   defp highlight_styles(_state), do: %{}
 
-  # Never wider than the editor beside the side pane: in a narrow window the
+  # Never wider than the pane it searches: in a narrow window the
   # bar ran left over the pane, covering its × and toggles and taking their
   # clicks (QA B-165).
-  defp search_popup_width(buffer_frame, state) do
-    pane_w = if side_pane_open?(state), do: state.file_nav_width, else: 0
-    editor_w = buffer_frame.size.width - pane_w - 2 * scaled(@search_popup_margin, state)
+  defp search_popup_width(pane_frame, state) do
+    editor_w = pane_frame.size.width - 2 * scaled(@search_popup_margin, state)
     min(scaled(@search_popup_width, state), max(editor_w, 1))
   end
 
@@ -482,7 +649,7 @@ defmodule Quillex.RootScene.Renderizer do
 
   # Create search bar if frame is provided (search bar visible)
   @doc """
-  Where the find bar floats, in the buffer pane's own coordinates.
+  Where the find bar floats, counted from the corner of the editor area.
 
   The pane is told an overlay is open so it stops acting on keys. Told `true`
   it also drops every CLICK, which is right for a dropdown and wrong for the
@@ -491,8 +658,7 @@ defmodule Quillex.RootScene.Renderizer do
   the rectangle instead, it drops only the clicks that land on the bar.
   """
   def search_bar_overlay_rect(state) do
-    [_top_bar, buffer_frame] =
-      Widgex.Frame.v_split(state.frame, px: scaled(@top_bar_height, state))
+    %{editor: editor, buffer_pane: pane_frame} = editor_layout(state)
 
     height =
       if state.show_replace,
@@ -500,17 +666,15 @@ defmodule Quillex.RootScene.Renderizer do
         else: scaled(@search_bar_height, state)
 
     frame =
-      FloatingPanel.frame(buffer_frame,
+      FloatingPanel.frame(pane_frame,
         placement: :top_right,
         margin: scaled(@search_popup_margin, state),
-        size: {search_popup_width(buffer_frame, state), height}
+        size: {search_popup_width(pane_frame, state), height}
       )
 
-    pane_x = if side_pane_open?(state), do: state.file_nav_width, else: 0
-
     %{
-      x: frame.pin.x - pane_x,
-      y: frame.pin.y - scaled(@top_bar_height, state),
+      x: frame.pin.x - editor.pin.x,
+      y: frame.pin.y - editor.pin.y,
       width: frame.size.width,
       height: frame.size.height
     }
@@ -1331,8 +1495,10 @@ defmodule Quillex.RootScene.Renderizer do
     ignore: "Whitespace is ignored completely, even where it was added or removed inside a line."
   }
 
+  @vcs_moves [:vcs_next_change, :vcs_previous_change, :vcs_next_file, :vcs_previous_file]
+
   @doc """
-  The Version Control menu. Built from the store's snapshot alone, so it can be
+  The Version Control menu. Built from the state alone, so it can be
   compared with the one on show to tell whether that has to be replaced.
   """
   def vcs_menu(%{vcs: vcs} = state) do
@@ -1405,6 +1571,13 @@ defmodule Quillex.RootScene.Renderizer do
               checked?: vcs.options.include_untracked,
               tooltip: "List files that are not under version control yet."
             },
+            %Divider{id: "vcs_move_divider"}
+          ] ++
+          for id <- @vcs_moves do
+            %Item{command_item(id) | enabled?: vcs.active? and vcs.changes != []}
+          end ++
+          [
+            %Item{command_item(:vcs_other_side) | enabled?: state.compare == :both},
             %Divider{id: "vcs_refresh_divider"},
             %Item{command_item(:vcs_refresh) | enabled?: vcs.active?}
           ]
@@ -1452,6 +1625,17 @@ defmodule Quillex.RootScene.Renderizer do
       tooltip: tooltip
     }
   end
+
+  @not_side_by_side "Not available while comparing side by side."
+
+  # The rows that would put a line in another row than its other half.
+  defp unless_comparing(row, %{compare: :off}), do: row
+
+  defp unless_comparing(%Toggle{} = row, _state),
+    do: %{row | enabled?: false, checked?: false, tooltip: @not_side_by_side}
+
+  defp unless_comparing(row, _state),
+    do: %{row | enabled?: false, tooltip: @not_side_by_side}
 
   defp editor_menus(state) do
     [
@@ -1537,7 +1721,8 @@ defmodule Quillex.RootScene.Renderizer do
               label: "Word Wrap",
               checked?: state.word_wrap,
               tooltip: "Wrap long lines at word boundaries instead of scrolling horizontally."
-            },
+            }
+            |> unless_comparing(state),
             %Toggle{
               id: "auto_indent",
               label: "Auto Indent",
@@ -1575,8 +1760,8 @@ defmodule Quillex.RootScene.Renderizer do
             # which made "Set Fold Level" look like an afterthought rather than
             # the third member of a group.
             %Divider{id: "view_folding_divider"},
-            %{command_item(:toggle_fold) | flush_left?: true},
-            %{command_item(:unfold_all) | flush_left?: true},
+            unless_comparing(%{command_item(:toggle_fold) | flush_left?: true}, state),
+            unless_comparing(%{command_item(:unfold_all) | flush_left?: true}, state),
             %Select{
               id: "fold_level",
               label: "Set Fold Level",
@@ -1584,7 +1769,8 @@ defmodule Quillex.RootScene.Renderizer do
               options: [1, 2, 3, 4, 5],
               closed_caret: :left,
               tooltip: "Collapse all code blocks at the selected nesting level or deeper."
-            },
+            }
+            |> unless_comparing(state),
             %Divider{id: "view_display_divider"},
             %Slider{
               id: "text_size",
@@ -1730,8 +1916,9 @@ defmodule Quillex.RootScene.Renderizer do
       old_state.chrome_zoom != new_state.chrome_zoom
   end
 
+  @doc false
   # A dialog or picker the root scene draws over everything, with a backdrop.
-  defp modal_open?(state) do
+  def modal_open?(state) do
     state.show_goto_line or state.show_file_finder or state.show_unsaved_prompt or
       state.show_file_picker or state.show_nav_delete_prompt or
       state.show_save_settings_prompt or state.show_save_replace_prompt or
@@ -1761,18 +1948,12 @@ defmodule Quillex.RootScene.Renderizer do
     # hydrates from the pane's retained snapshot when one exists)
     {:ok, buf} = Quillex.Buffer.Process.fetch_buf(state.active_buf)
 
-    # Create font
-    font = Quillex.GUI.Theme.editor_font(state.text_size)
-
     # Check if we have a cursor position to restore (from resize or saved in buffer)
     # Priority: 1) _restore_cursor from state (explicit restore), 2) buffer's saved cursor
     initial_cursor = Map.get(state, :_restore_cursor) || get_buffer_cursor(buf)
 
     # Check if we have a first visible line to restore (for scroll preservation during word wrap toggle)
     first_visible_line = Map.get(state, :_restore_first_visible_line)
-
-    # TextField data for the active buffer (using state settings)
-    wrap_mode = if state.word_wrap, do: :word, else: :none
 
     # Who holds the keyboard is recorded in the state, not inferred here. This
     # line used to read `not state.show_search_bar`, which meant that every
@@ -1782,8 +1963,8 @@ defmodule Quillex.RootScene.Renderizer do
     buffer_focused = state.keyboard_owner == :buffer and not state.show_search_bar
 
     text_field_data =
-      %{
-        frame: frame,
+      buffer_pane_settings(state, frame)
+      |> Map.merge(%{
         initial_text: Enum.join(buf.data, "\n"),
         mode: :multi_line,
         # STORE-BACKED: TextField is a pure view over the PANE — a stable
@@ -1798,31 +1979,17 @@ defmodule Quillex.RootScene.Renderizer do
         # Token spans for whatever the pane shows, from the highlight store;
         # the style map says how each class is drawn (empty = plain text).
         highlight_source: Quillex.RadixCache.HighlightStore.source(),
-        highlight_styles: highlight_styles(state),
-        show_line_numbers: state.show_line_numbers,
-        show_matching_brace: state.show_matching_brace,
-        highlight_current_line: state.highlight_current_line,
-        highlight_current_column: state.highlight_current_column,
-        wrap_mode: wrap_mode,
-        auto_indent: state.auto_indent,
-        tab_width: state.tab_width,
-        fold_level: state.fold_level,
-        gutter_menu_theme: icon_menu_theme(state),
+        # Silent until a file is compared.
+        decoration_source: Quillex.RadixCache.Sources.decorations(:main),
         # QA A5: a thin line either side of the text pane, none on top/bottom
         # (top would double the tab bar's edge; bottom hugs the window edge)
         border_sides: [:left, :right],
         editable: true,
         focused: buffer_focused,
-        font: %{
-          name: font.name,
-          size: font.size,
-          metrics: font.metrics
-        },
-        colors: Quillex.GUI.Palette.text_field_colors(palette(state)),
         cursor_mode: :cursor,
         viewport_buffer_lines: 5,
         id: :buffer_pane
-      }
+      })
       # Add initial_cursor if we're restoring from a resize or buffer switch
       |> maybe_add_cursor(initial_cursor)
       # Add first_visible_line if we're restoring scroll position (e.g., after word wrap toggle)

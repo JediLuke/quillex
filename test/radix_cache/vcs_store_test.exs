@@ -257,6 +257,15 @@ defmodule Quillex.RadixCache.VcsStoreTest do
     assert Exec.call_count() == calls
   end
 
+  test "a file is let go of only while it is still the selected one" do
+    VcsStore.select("a.txt")
+    VcsStore.select("b.txt")
+    VcsStore.deselect("a.txt")
+    assert published().selected == "b.txt"
+    VcsStore.deselect("b.txt")
+    assert published().selected == nil
+  end
+
   test "files that change after they were listed are touched, until selected", %{
     scratch: scratch
   } do

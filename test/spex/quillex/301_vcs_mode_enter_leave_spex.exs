@@ -188,7 +188,7 @@ defmodule Quillex.VcsModeEnterLeaveSpex do
       end
 
       then_ "a click in the editor gives it the keyboard, and typing lands there", context do
-        {x, y} = {root_state().file_nav_width + 300, 300}
+        {x, y} = point_in(:buffer_pane)
         Probes.click(x, y)
         assert wait_until(fn -> child_state(:buffer_pane).focused end)
         settle()

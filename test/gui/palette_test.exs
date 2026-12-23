@@ -73,6 +73,41 @@ defmodule Quillex.GUI.PaletteTest do
 
   @diff_tokens [:diff_added, :diff_removed, :diff_changed, :diff_conflict]
 
+  @line_tokens [
+    :diff_added_bg,
+    :diff_removed_bg,
+    :diff_changed_bg,
+    :diff_added_strong,
+    :diff_removed_strong,
+    :diff_changed_strong
+  ]
+
+  test "every theme has its own backgrounds for changed lines, and the text on them can be read" do
+    for id <- Palette.ids(), token <- @line_tokens do
+      palette = Palette.get(id)
+      colour = Map.fetch!(palette, token)
+      assert contrast(colour, rgb(palette.editor_fg)) >= 3.0, "#{id} #{token}"
+      assert colour != palette.editor_bg
+    end
+
+    for id <- Palette.ids() -- [:high_contrast],
+        token <- @line_tokens,
+        do: refute(Palette.get(id)[token] == Palette.get(:high_contrast)[token])
+  end
+
+  test "a blank row that is only there to level the panes does not look like a blank line" do
+    for id <- Palette.ids() do
+      palette = Palette.get(id)
+      assert contrast(palette.diff_filler, palette.editor_bg) >= 1.2, "#{id} filler"
+      assert contrast(palette.diff_mark, palette.editor_bg) >= 4.0, "#{id} mark"
+    end
+  end
+
+  test "a comparison's styles name every kind of line" do
+    styles = Palette.decoration_styles(Palette.get(:alchemical_dark))
+    assert Enum.sort(Map.keys(styles)) == [:added, :changed, :filler_bg, :mark, :removed]
+  end
+
   # Typewriter is made from High Contrast, whose tokens it would inherit in
   # silence: bright letters on white paper. Reading them against the pane they
   # are drawn on catches that as well as a missing one.
@@ -103,6 +138,9 @@ defmodule Quillex.GUI.PaletteTest do
     [dark, light] = Enum.sort([luminance(a), luminance(b)])
     (light + 0.05) / (dark + 0.05)
   end
+
+  defp rgb(:white), do: {255, 255, 255}
+  defp rgb({_r, _g, _b} = colour), do: colour
 
   defp luminance({r, g, b}) do
     [r, g, b] =

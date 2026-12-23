@@ -178,6 +178,12 @@ defmodule Quillex.RadixCache.VcsStore do
     do: GenServer.cast(__MODULE__, {:select, path})
 
   @doc """
+  Show no comparison any more, if `path`'s is the one that is shown. Whoever
+  lets go of a file may be behind someone who has just chosen another.
+  """
+  def deselect(path) when is_binary(path), do: GenServer.cast(__MODULE__, {:deselect, path})
+
+  @doc """
   Read the names there are to compare with into `refs`, with how many commits
   behind HEAD each branch it contains is. Read again every time: they move.
   """
@@ -278,6 +284,11 @@ defmodule Quillex.RadixCache.VcsStore do
     touched = MapSet.delete(state.view.touched, path)
     {:noreply, state |> put_view(%{selected: path, touched: touched}) |> publish()}
   end
+
+  def handle_cast({:deselect, path}, %{view: %{selected: path}} = state),
+    do: {:noreply, state |> put_view(%{selected: nil}) |> publish()}
+
+  def handle_cast({:deselect, _path}, state), do: {:noreply, state}
 
   def handle_cast(:load_refs, %{view: %{active?: true, repo: %VCS.Repo{} = repo}} = state) do
     head = state.view.status && state.view.status.head

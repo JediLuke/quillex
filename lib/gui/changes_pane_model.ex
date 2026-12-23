@@ -85,11 +85,35 @@ defmodule Quillex.GUI.ChangesPaneModel do
       not Change.submodule?(change) and not Change.symlink?(change)
   end
 
+  @doc """
+  The ids of the files in the order they are listed. Those a filter leaves out
+  are left out; those in a folder that is shut are not.
+  """
+  def order(vcs) do
+    for %{kind: :leaf, id: id} <- rows(put_in(vcs.view.collapsed, MapSet.new())), do: id
+  end
+
+  @doc """
+  The id in `ids` before or after the selected file's, or nil at the end. With
+  none selected, or one that is not listed, it is the first or the last.
+  """
+  def beside(ids, vcs, step) do
+    case {Enum.find_index(ids, &(&1 == selected_id(vcs))), step} do
+      {nil, :next} -> List.first(ids)
+      {nil, :previous} -> List.last(ids)
+      {0, :previous} -> nil
+      {index, :previous} -> Enum.at(ids, index - 1)
+      {index, :next} -> Enum.at(ids, index + 1)
+    end
+  end
+
   # Until a file is chosen the first one is lit, and only lit.
   defp selected_id(%{selected: nil}, rows),
     do: Enum.find_value(rows, &if(&1.kind == :leaf, do: &1.id))
 
-  defp selected_id(%{selected: path} = vcs, _rows) do
+  defp selected_id(vcs, _rows), do: selected_id(vcs)
+
+  defp selected_id(%{selected: path} = vcs) do
     case Enum.find(vcs.changes, &(&1.path == path)) do
       nil -> nil
       change -> row_id(change)

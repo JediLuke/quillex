@@ -1,0 +1,170 @@
+defmodule Quillex.GUI.Comparison do
+  @moduledoc """
+  How a `Quillex.RadixCache.DiffStore` snapshot is put on the screen: which of
+  the two panes there are, and every sentence about them. Pure.
+  """
+
+  alias Quillex.VCS.{Change, Error}
+  alias ScenicWidgets.DisplayText
+
+  @typedoc """
+  The editor area while a file is compared:
+
+    * `:off` - the editor, as it is without a comparison
+    * `:both` - the base and the working copy, side by side
+    * `:base_only` - the file is gone from the working copy
+    * `{:message, sentence}` - there is nothing of it to show as text
+  """
+  @type layout :: :off | :both | :base_only | {:message, String.t()}
+
+  @doc """
+  The layout after `before`, for what `shown` (`DiffStore`'s, or the part of it
+  on `Sources.diff_shown/0`) now says. `change` is the file's `VCS.Change`, or
+  nil; `active_is_change?` whether the document in the editor is in the list.
+
+  Between two files the layout stays what it was, or it would close and open
+  again with each one.
+  """
+  @spec layout(layout(), map(), Change.t() | nil, boolean()) :: layout()
+  def layout(_before, %{state: :none}, _change, _active_is_change?), do: :off
+  def layout(_before, %{state: :ready}, _change, _active_is_change?), do: :both
+  def layout(before, %{state: :loading}, _change, _active_is_change?), do: before
+  def layout(before, %{state: :waiting}, _change, true), do: before
+  # The user has gone to a file that is no part of the comparison.
+  def layout(_before, %{state: :waiting}, _change, false), do: :off
+  def layout(_before, %{state: {:unshowable, :absent}}, _change, _active?), do: :base_only
+
+  def layout(_before, %{state: {:unshowable, reason}} = shown, change, _active?),
+    do: {:message, sentence(reason, shown, change)}
+
+  def layout(_before, %{state: {:error, %Error{message: message}}}, _change, _active?),
+    do: {:message, message}
+
+  @doc "Is the document out of sight, under a sentence or an empty side?"
+  @spec covered?(layout()) :: boolean()
+  def covered?(layout), do: layout not in [:off, :both]
+
+  # ── Files that cannot be shown side by side ──
+
+  defp sentence(:binary, %{sizes: {before, now}}, _change) do
+    cond do
+      before == nil -> "Binary file, new. #{size(now)}."
+      now == nil -> "Binary file, deleted. It was #{size(before)}."
+      true -> "Binary file. #{size(before)} → #{size(now)}."
+    end
+  end
+
+  defp sentence(:too_large, _shown, _change),
+    do: "Large file: more than 2 MB or 50,000 lines, so it is not compared side by side."
+
+  defp sentence(:submodule, %{path: path}, change) do
+    "Submodule #{printable(path)}: #{commit(change.old_id)} → #{commit(change.new_id)}"
+  end
+
+  defp sentence(:symlink, %{path: path}, _change),
+    do: "#{printable(path)} is a symbolic link, and is not compared as text."
+
+  defp sentence(:path_not_text, _shown, _change),
+    do: "The editor cannot open a file whose name is not text."
+
+  defp sentence(:not_the_working_copy, _shown, _change),
+    do: "Comparing two revisions side by side is not built yet."
+
+  # All zeros is git's way to say "not looked at": it is what is on disk.
+  defp commit(nil), do: "nothing"
+
+  defp commit(id) do
+    if String.trim(id, "0") == "", do: "working copy", else: String.slice(id, 0, 7)
+  end
+
+  defp size(1), do: "1 byte"
+  defp size(bytes) when bytes < 1_024, do: "#{bytes} bytes"
+  defp size(bytes) when bytes < 1_048_576, do: "#{one_place(bytes / 1_024)} KB"
+  defp size(bytes), do: "#{one_place(bytes / 1_048_576)} MB"
+
+  defp one_place(number), do: :erlang.float_to_binary(number, decimals: 1)
+
+  # ── The headers ──
+
+  @doc """
+  A side's header: what the side is, and what is to be noted about it.
+  `line` is the caret's, in the working copy.
+  """
+  @spec header(map(), :base | :working, pos_integer()) :: {String.t(), String.t()}
+  def header(%{path: nil}, _side, _line), do: {"", ""}
+
+  def header(%{left: %{absent?: true} = left}, :base, _line), do: {"Not in #{base(left)}", ""}
+
+  def header(%{left: left} = diff, :base, _line) do
+    how = if left.mode == :since_branching, do: "since branching", else: "directly"
+    renamed = if left.path != diff.path, do: " · #{printable(left.path)}", else: ""
+    {"#{printable(left.label)} (#{how})#{renamed}", no_newline(left, diff.right)}
+  end
+
+  def header(diff, :working, line) do
+    name = diff.path |> Path.basename() |> printable()
+    {"Working copy · #{name}", diff |> notes(line) |> Enum.join(" · ")}
+  end
+
+  # The base's name: what is before it in the label is the commit.
+  defp base(%{label: label}) do
+    [_commit, base] = String.split(label, " · ", parts: 2)
+    printable(base)
+  end
+
+  # Between two files the counts are the last one's, or nobody's.
+  defp notes(%{right: nil}, _line), do: []
+
+  defp notes(diff, line) do
+    endings = line_endings(diff)
+
+    [endings, no_newline(diff.right, diff.left), changes(diff, line, endings)]
+    |> Enum.reject(&(&1 == ""))
+  end
+
+  defp changes(%{change_count: 0}, _line, ""), do: "No differences"
+  defp changes(%{change_count: 0}, _line, _endings), do: "No differences in the text"
+
+  defp changes(%{change_count: count, change_starts: starts}, line, _endings) do
+    case Enum.count(starts, fn {_left, right} -> right <= line end) do
+      0 when count == 1 -> "1 change"
+      0 -> "#{count} changes"
+      reached -> "change #{reached} of #{count}"
+    end
+  end
+
+  defp line_endings(%{left: %{absent?: true}}), do: ""
+  defp line_endings(%{left: %{line_ending: same}, right: %{line_ending: same}}), do: ""
+
+  defp line_endings(%{left: left, right: right}),
+    do: "Line endings: #{ending(left)} → #{ending(right)}"
+
+  defp ending(%{line_ending: :lf}), do: "LF"
+  defp ending(%{line_ending: :crlf}), do: "CRLF"
+
+  defp no_newline(%{final_newline?: false}, %{final_newline?: true}),
+    do: "No newline at end of file"
+
+  defp no_newline(_this, _other), do: ""
+
+  @doc "What the status line says when the base is typed into."
+  @spec refusal(map()) :: String.t()
+  def refusal(%{left: left}),
+    do: "This side is #{base(left)} as of #{left.revision.short} and cannot be edited"
+
+  # ── Moving ──
+
+  @doc "The working copy's line of the change after or before `line`, or nil."
+  @spec step([{pos_integer(), pos_integer()}], pos_integer(), :next | :previous) ::
+          pos_integer() | nil
+  def step(change_starts, line, :next),
+    do: Enum.find_value(change_starts, fn {_left, right} -> if right > line, do: right end)
+
+  def step(change_starts, line, :previous),
+    do:
+      change_starts |> Enum.reverse() |> Enum.find_value(&if(elem(&1, 1) < line, do: elem(&1, 1)))
+
+  defp printable(name) do
+    if String.valid?(name), do: DisplayText.visible(name), else: inspect(name)
+  end
+end

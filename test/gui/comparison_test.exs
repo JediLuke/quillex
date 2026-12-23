@@ -1,0 +1,166 @@
+defmodule Quillex.GUI.ComparisonTest do
+  # What the editor area does with each state of a diff, and what it says.
+  use ExUnit.Case, async: true
+
+  alias Quillex.GUI.Comparison
+  alias Quillex.RadixCache.VcsStore
+  alias Quillex.VCS.{Change, Error}
+
+  defp left(extra \\ %{}) do
+    Map.merge(
+      %{
+        label: "a4465ae · main",
+        mode: :since_branching,
+        revision: %{short: "a4465ae"},
+        path: "lib/a.ex",
+        absent?: false,
+        line_ending: :lf,
+        final_newline?: true
+      },
+      extra
+    )
+  end
+
+  defp right(extra \\ %{}),
+    do: Map.merge(%{label: "Working copy", line_ending: :lf, final_newline?: true}, extra)
+
+  defp diff(extra) do
+    Map.merge(
+      %{
+        path: "lib/a.ex",
+        state: :ready,
+        left: left(),
+        right: right(),
+        sizes: nil,
+        change_starts: [],
+        change_count: 0
+      },
+      extra
+    )
+  end
+
+  describe "layout" do
+    test "both sides once they are there, and no blink between two files" do
+      assert Comparison.layout(:off, diff(%{state: :ready}), nil, true) == :both
+
+      for before <- [:both, :base_only, {:message, "x"}, :off] do
+        assert Comparison.layout(before, diff(%{state: :loading}), nil, true) == before
+        assert Comparison.layout(before, diff(%{state: :waiting}), nil, true) == before
+      end
+
+      assert Comparison.layout(:both, diff(%{state: :none}), nil, true) == :off
+    end
+
+    test "a tab that is not a change is not compared" do
+      assert Comparison.layout(:both, diff(%{state: :waiting}), nil, false) == :off
+    end
+
+    test "a deleted file is its base alone; the rest are a sentence" do
+      absent = diff(%{state: {:unshowable, :absent}})
+      assert Comparison.layout(:both, absent, nil, true) == :base_only
+
+      binary = diff(%{state: {:unshowable, :binary}, sizes: {14_541, 15_360}})
+
+      assert Comparison.layout(:both, binary, nil, true) ==
+               {:message, "Binary file. 14.2 KB → 15.0 KB."}
+    end
+  end
+
+  describe "the sentence" do
+    defp sentence(state, change \\ nil, extra \\ %{}) do
+      {:message, text} =
+        Comparison.layout(:off, diff(Map.merge(%{state: state}, extra)), change, true)
+
+      text
+    end
+
+    test "for each kind of file that has no two sides" do
+      assert sentence({:unshowable, :binary}, nil, %{sizes: {nil, 3}}) ==
+               "Binary file, new. 3 bytes."
+
+      assert sentence({:unshowable, :binary}, nil, %{sizes: {1, nil}}) ==
+               "Binary file, deleted. It was 1 byte."
+
+      assert sentence({:unshowable, :too_large}) =~ "Large file: "
+
+      module = %Change{
+        path: "lib/foo",
+        status: :modified,
+        old_id: String.duplicate("a1b2c3d4", 5),
+        new_id: String.duplicate("0", 40)
+      }
+
+      assert sentence({:unshowable, :submodule}, module, %{path: "lib/foo"}) ==
+               "Submodule lib/foo: a1b2c3d → working copy"
+
+      assert sentence({:unshowable, :symlink}) =~ "symbolic link"
+      assert sentence({:unshowable, :path_not_text}) =~ "name"
+      assert sentence({:error, %Error{kind: :timeout, message: "too slow"}}) == "too slow"
+    end
+  end
+
+  describe "the headers" do
+    defp base(diff), do: diff |> diff() |> Comparison.header(:base, 1)
+    defp working(diff, line \\ 1), do: diff |> diff() |> Comparison.header(:working, line)
+
+    test "left: the revision, how it was chosen, and an old name" do
+      assert base(%{}) == {"a4465ae · main (since branching)", ""}
+      assert base(%{left: left(%{mode: :direct})}) == {"a4465ae · main (directly)", ""}
+
+      assert base(%{left: left(%{path: "lib/old.ex"})}) ==
+               {"a4465ae · main (since branching) · lib/old.ex", ""}
+
+      assert base(%{left: left(%{absent?: true})}) == {"Not in main", ""}
+    end
+
+    test "right: the file, and which change the caret is in or after" do
+      starts = [{10, 10}, {20, 25}, {30, 40}]
+      with_changes = %{change_starts: starts, change_count: 3}
+      assert working(with_changes, 1) == {"Working copy · a.ex", "3 changes"}
+      assert working(with_changes, 10) == {"Working copy · a.ex", "change 1 of 3"}
+      assert working(with_changes, 39) == {"Working copy · a.ex", "change 2 of 3"}
+      assert working(with_changes, 99) == {"Working copy · a.ex", "change 3 of 3"}
+      assert working(%{change_starts: [{1, 5}], change_count: 1}, 1) |> elem(1) == "1 change"
+      assert working(%{}) == {"Working copy · a.ex", "No differences"}
+    end
+
+    test "what differs and is not a line is said" do
+      crlf = %{right: right(%{line_ending: :crlf})}
+      assert working(crlf) |> elem(1) == "Line endings: LF → CRLF · No differences in the text"
+
+      bare = %{right: right(%{final_newline?: false})}
+      assert working(bare) |> elem(1) =~ "No newline at end of file"
+      assert base(%{left: left(%{final_newline?: false})}) |> elem(1) =~ "No newline at end"
+
+      both = %{left: left(%{final_newline?: false}), right: right(%{final_newline?: false})}
+      refute working(both) |> elem(1) =~ "newline"
+      new = %{left: left(%{absent?: true}), right: right(%{line_ending: :crlf})}
+      assert working(new) |> elem(1) == "No differences"
+    end
+
+    test "a file that is gone has no changes to count" do
+      gone = %{state: {:unshowable, :absent}, right: nil}
+      assert working(gone) == {"Working copy · a.ex", ""}
+    end
+  end
+
+  test "moving: the next and the previous change from a line" do
+    starts = [{10, 10}, {20, 25}]
+    assert Comparison.step(starts, 1, :next) == 10
+    assert Comparison.step(starts, 10, :next) == 25
+    assert Comparison.step(starts, 25, :next) == nil
+    assert Comparison.step(starts, 25, :previous) == 10
+    assert Comparison.step(starts, 12, :previous) == 10
+    assert Comparison.step(starts, 10, :previous) == nil
+  end
+
+  test "the refusal names the revision" do
+    assert Comparison.refusal(diff(%{})) ==
+             "This side is main as of a4465ae and cannot be edited"
+  end
+
+  test "it is quiet about a diff before there is one" do
+    assert VcsStore.initial().selected == nil
+    assert Comparison.header(diff(%{path: nil, left: nil, right: nil}), :base, 1) == {"", ""}
+  end
+end

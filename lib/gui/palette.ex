@@ -121,6 +121,14 @@ defmodule Quillex.GUI.Palette do
       diff_removed: {240, 130, 130},
       diff_changed: {230, 190, 100},
       diff_conflict: {235, 140, 230},
+      diff_added_bg: {58, 112, 96},
+      diff_removed_bg: {150, 52, 98},
+      diff_changed_bg: {124, 88, 40},
+      diff_added_strong: {36, 84, 66},
+      diff_removed_strong: {112, 28, 66},
+      diff_changed_strong: {94, 60, 16},
+      diff_filler: {92, 76, 190},
+      diff_mark: {255, 255, 255},
       handle_bg: {55, 60, 72},
       handle_stroke: {105, 115, 135},
       handle_arrow: {180, 188, 205},
@@ -186,6 +194,14 @@ defmodule Quillex.GUI.Palette do
       diff_removed: {170, 40, 50},
       diff_changed: {135, 82, 0},
       diff_conflict: {150, 30, 140},
+      diff_added_bg: {200, 236, 206},
+      diff_removed_bg: {250, 208, 214},
+      diff_changed_bg: {250, 230, 180},
+      diff_added_strong: {150, 214, 162},
+      diff_removed_strong: {240, 160, 172},
+      diff_changed_strong: {238, 202, 110},
+      diff_filler: {210, 203, 232},
+      diff_mark: {38, 32, 60},
       handle_bg: {222, 217, 240},
       handle_stroke: {180, 172, 214},
       handle_arrow: {80, 72, 110},
@@ -250,6 +266,14 @@ defmodule Quillex.GUI.Palette do
       diff_removed: {244, 122, 118},
       diff_changed: {210, 164, 32},
       diff_conflict: {230, 110, 165},
+      diff_added_bg: {0, 62, 40},
+      diff_removed_bg: {78, 28, 40},
+      diff_changed_bg: {66, 52, 14},
+      diff_added_strong: {0, 72, 42},
+      diff_removed_strong: {112, 32, 44},
+      diff_changed_strong: {86, 60, 0},
+      diff_filler: {16, 74, 88},
+      diff_mark: {238, 232, 213},
       handle_bg: {7, 54, 66},
       handle_stroke: {88, 110, 117},
       handle_arrow: {147, 161, 161},
@@ -314,6 +338,14 @@ defmodule Quillex.GUI.Palette do
       diff_removed: {190, 34, 32},
       diff_changed: {125, 94, 0},
       diff_conflict: {175, 28, 102},
+      diff_added_bg: {222, 238, 190},
+      diff_removed_bg: {252, 218, 208},
+      diff_changed_bg: {250, 230, 170},
+      diff_added_strong: {204, 228, 158},
+      diff_removed_strong: {250, 206, 194},
+      diff_changed_strong: {243, 216, 138},
+      diff_filler: {228, 220, 196},
+      diff_mark: {60, 80, 88},
       handle_bg: {238, 232, 213},
       handle_stroke: {147, 161, 161},
       handle_arrow: {88, 110, 117},
@@ -379,6 +411,14 @@ defmodule Quillex.GUI.Palette do
       diff_removed: {255, 120, 120},
       diff_changed: {255, 220, 0},
       diff_conflict: {255, 130, 255},
+      diff_added_bg: {0, 80, 36},
+      diff_removed_bg: {120, 20, 20},
+      diff_changed_bg: {96, 76, 0},
+      diff_added_strong: {0, 115, 52},
+      diff_removed_strong: {170, 30, 30},
+      diff_changed_strong: {130, 100, 0},
+      diff_filler: {52, 52, 52},
+      diff_mark: {255, 255, 255},
       handle_bg: {0, 0, 0},
       handle_stroke: {255, 255, 255},
       handle_arrow: {255, 255, 255},
@@ -438,6 +478,14 @@ defmodule Quillex.GUI.Palette do
       diff_removed: {150, 0, 0},
       diff_changed: {110, 75, 0},
       diff_conflict: {120, 0, 120},
+      diff_added_bg: {205, 240, 212},
+      diff_removed_bg: {255, 214, 214},
+      diff_changed_bg: {255, 238, 170},
+      diff_added_strong: {150, 220, 165},
+      diff_removed_strong: {250, 165, 165},
+      diff_changed_strong: {245, 210, 90},
+      diff_filler: {216, 216, 216},
+      diff_mark: {0, 0, 0},
       handle_bg: {245, 245, 245},
       handle_stroke: {0, 0, 0},
       handle_arrow: {0, 0, 0},
@@ -468,6 +516,28 @@ defmodule Quillex.GUI.Palette do
       cursor_guide: p.cursor_guide,
       scrollbar_track: p.scrollbar_track,
       scrollbar_thumb: p.scrollbar_thumb
+    }
+  end
+
+  @doc "How the text pane draws the lines of a comparison: its `decoration_styles`."
+  def decoration_styles(p) do
+    %{
+      added: %{bg: p.diff_added_bg, strong: p.diff_added_strong},
+      removed: %{bg: p.diff_removed_bg, strong: p.diff_removed_strong},
+      changed: %{bg: p.diff_changed_bg, strong: p.diff_changed_strong},
+      filler_bg: p.diff_filler,
+      mark: p.diff_mark
+    }
+  end
+
+  @doc "The line of words above each side of a comparison, and what covers one that is not there."
+  def comparison_theme(p) do
+    %{
+      background: p.pane_hover_bg,
+      border: p.pane_border,
+      text: p.pane_fg,
+      dim_text: p.pane_fg,
+      cover: p.pane_bg
     }
   end
 

@@ -1,8 +1,8 @@
 defmodule Quillex.RootScene do
   use Scenic.Scene
   alias Quillex.RootScene
-  alias Quillex.GUI.QueryEdit
-  alias Quillex.RadixCache.{VcsStore, ViewStore}
+  alias Quillex.GUI.{ChangesPaneModel, Comparison, QueryEdit}
+  alias Quillex.RadixCache.{DiffStore, PaneStore, Sources, VcsStore, ViewStore}
   require Logger
 
   # Layout constants — must stay in sync with qlx_root_scene_renderizer.ex
@@ -94,6 +94,7 @@ defmodule Quillex.RootScene do
     Scenic.PubSub.subscribe(Quillex.RadixCache.Sources.view())
     Scenic.PubSub.subscribe(Quillex.RadixCache.Sources.project_search())
     Scenic.PubSub.subscribe(Quillex.RadixCache.Sources.vcs())
+    Scenic.PubSub.subscribe(Sources.diff_shown())
 
     # Request input types for the root scene:
     # - :viewport  — resize/reshape events
@@ -498,6 +499,46 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
+  # F6 — to the other side of the comparison.
+  defp route_input(
+         {:key, {:key_f6, 1, []}},
+         _context,
+         %{assigns: %{state: %{vcs: %{active?: true}}}} = scene
+       ),
+       do: {:noreply, unless_overlaid(scene, &other_side/1)}
+
+  # Alt with an arrow or a page key — to another change, or changed file. Held,
+  # it goes on through the changes; a file at a time is enough for the files.
+  @change_steps %{key_down: :next, key_up: :previous}
+  @file_steps %{key_pagedown: :next, key_pageup: :previous}
+
+  defp route_input(
+         {:key, {key, action, [:alt]}},
+         _context,
+         %{assigns: %{state: %{vcs: %{active?: true}}}} = scene
+       )
+       when is_map_key(@change_steps, key) and action in [1, 2],
+       do: {:noreply, unless_overlaid(scene, &step_change(&1, Map.fetch!(@change_steps, key)))}
+
+  defp route_input(
+         {:key, {key, 1, [:alt]}},
+         _context,
+         %{assigns: %{state: %{vcs: %{active?: true}}}} = scene
+       )
+       when is_map_key(@file_steps, key),
+       do:
+         {:noreply, unless_overlaid(scene, &step_file(&1, Map.fetch!(@file_steps, key), :first))}
+
+  # What is searched is the working copy, also from the base (its pane leaves
+  # these keys alone).
+  defp route_input(
+         {:key, {:key_f3, 1, mods}},
+         _context,
+         %{assigns: %{state: %{keyboard_owner: :base_pane}}} = scene
+       )
+       when mods in [[], [:shift]],
+       do: {:noreply, to_working(scene, if(mods == [], do: :find_next, else: :find_prev))}
+
   # Save As. The TextField binds only a bare Ctrl+S (it comes up as
   # :save_requested), so the shifted chord, which the File menu advertises,
   # has no other entry point.
@@ -542,7 +583,7 @@ defmodule Quillex.RootScene do
   # when focus has just moved between editor children.
   defp route_input({:key, {:key_leftbrace, 1, mods}}, _context, scene)
        when mods in [[:ctrl, :alt], [:alt, :ctrl]] do
-    if keyboard_overlay_open?(scene.assigns.state) do
+    if keyboard_overlay_open?(scene.assigns.state) or scene.assigns.state.compare != :off do
       {:noreply, scene}
     else
       {line, _col} = get_buffer_cursor(scene) || {1, 1}
@@ -842,8 +883,10 @@ defmodule Quillex.RootScene do
 
     new_scene =
       if active_path(new_state) != active_path(scene.assigns.state),
-        do: select_active_change(new_scene),
+        do: new_scene |> forget_landing_elsewhere() |> select_active_change() |> uncover(),
         else: new_scene
+
+    new_scene = recompare(new_scene)
 
     # An open find bar searches the document under it: after a tab switch or
     # a close it kept the old buffer's count, and typed more into a search
@@ -992,14 +1035,32 @@ defmodule Quillex.RootScene do
   # for it, and the sidebar follows; ViewStore remembers what it held.
   def handle_info({{Scenic.PubSub, :data}, {:radix_vcs, vcs, _ts}}, scene) do
     old_state = scene.assigns.state
-    scene = assign(scene, state: %{old_state | vcs: vcs})
-    replace_vcs_menu(scene, old_state)
+    # Drawn, for the pane is told which keys are not its own; and only when
+    # that changes, or every refresh would draw everything.
+    scene =
+      if vcs.active? != old_state.vcs.active?,
+        do: render_snapshot(scene, %{old_state | vcs: vcs}),
+        else: assign(scene, state: %{old_state | vcs: vcs})
+
+    replace_menus(scene, old_state)
 
     case {old_state.vcs.active?, vcs.active?} do
       {false, true} -> {:noreply, enter_version_control(scene)}
       {true, false} -> {:noreply, leave_version_control(scene)}
       _unchanged -> {:noreply, scene |> select_if_new(old_state) |> put_changes()}
     end
+  end
+
+  # Which file is compared, and what there is of it to show
+  # (:radix_diff_shown). Not sent while the user types: the panes and their
+  # headers follow that by themselves.
+  def handle_info({{Scenic.PubSub, :data}, {:radix_diff_shown, shown, _ts}}, scene) do
+    scene = scene |> assign(state: %{scene.assigns.state | diff: shown}) |> recompare()
+
+    # Another document on either side comes at its own place. The working
+    # copy's is the one the user knows; the base goes to it.
+    if shown.state == :ready, do: Scenic.Scene.put_child(scene, :buffer_pane, :report_scroll)
+    {:noreply, scene |> land() |> close_changes_once_off()}
   end
 
   # The pane's document (:radix_pane_main), followed only while Go to Line is
@@ -1054,7 +1115,7 @@ defmodule Quillex.RootScene do
       )
 
     new_scene = scene |> assign(state: state) |> assign(graph: graph) |> push_graph(graph)
-    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+    blur_editors(new_scene)
     new_scene = clear_hover_under_modal(new_scene)
     {:noreply, new_scene}
   end
@@ -1133,7 +1194,7 @@ defmodule Quillex.RootScene do
       # This click is provably outside every dropdown, so no overlay owns
       # the pointer — clear the flag as well, so a lost :dropdown_closed
       # event cannot leave the editor permanently ignoring clicks.
-      Scenic.Scene.put_child(scene, :buffer_pane, {:set_overlay_open, false})
+      gate_editors(scene, false)
     end
 
     # --- Focus routing between the file nav and the buffer pane ---
@@ -1145,11 +1206,7 @@ defmodule Quillex.RootScene do
            not state.show_nav_delete_prompt and not state.show_save_replace_prompt and
            not state.show_about and
            not state.show_shortcuts and not state.show_project_replace_prompt do
-        if side_pane_open?(state) and click_x < state.file_nav_width do
-          grant_keyboard(scene, :side_pane)
-        else
-          grant_keyboard(scene, :buffer)
-        end
+        grant_keyboard(scene, pane_at(state, click_x))
       else
         scene
       end
@@ -1162,6 +1219,16 @@ defmodule Quillex.RootScene do
     # part of every editor that does close it. Escape closes it, and so does
     # the bar's own X.
     {:noreply, scene}
+  end
+
+  defp pane_at(state, x) do
+    base = Quillex.RootScene.Renderizer.editor_layout(state).base_pane
+
+    cond do
+      side_pane_open?(state) and x < state.file_nav_width -> :side_pane
+      base != nil and x < base.pin.x + base.size.width -> :base_pane
+      true -> :buffer
+    end
   end
 
   defp adjust_chrome_zoom(delta) do
@@ -1272,7 +1339,7 @@ defmodule Quillex.RootScene do
       # delete a line of the document mid-search; QA B-056). The find bar
       # merely being on screen is no reason to drop them: with the document
       # clicked, they belong to the document (QA B-055).
-      state.keyboard_owner != :buffer or
+      state.keyboard_owner not in [:buffer, :base_pane] or
         state.show_goto_line or state.show_file_finder or
         state.show_unsaved_prompt or
         state.show_nav_delete_prompt or state.show_save_replace_prompt or
@@ -1284,13 +1351,18 @@ defmodule Quillex.RootScene do
       is_nil(state.active_buf) ->
         {:noreply, scene}
 
+      # In the base there is a caret to move, and nothing to change.
+      state.keyboard_owner == :base_pane and action == :delete_line ->
+        {:noreply, refuse_edit(scene)}
+
       # Through the document's own pane, not straight to the buffer. Typed
       # characters reach the buffer by that route, and on a big file they
       # can queue there for seconds; a direct call overtook them, so text
       # typed just before Ctrl+Home landed at the top of the file (QA
       # B-059). The pane forwards in the order it received things.
       true ->
-        Scenic.Scene.put_child(scene, :buffer_pane, {:action, action})
+        pane = if state.keyboard_owner == :base_pane, do: :base_pane, else: :buffer_pane
+        Scenic.Scene.put_child(scene, pane, {:action, action})
         {:noreply, scene}
     end
   end
@@ -1322,7 +1394,7 @@ defmodule Quillex.RootScene do
   With nothing selected and nothing open, Escape is a harmless no-op.
   """
   def escape_clears_selection?(%Quillex.RootScene.State{} = state) do
-    state.keyboard_owner == :buffer and
+    state.keyboard_owner in [:buffer, :base_pane] and
       not state.show_project_search and
       not keyboard_overlay_open?(state)
   end
@@ -1376,12 +1448,15 @@ defmodule Quillex.RootScene do
 
     try do
       case Scenic.Scene.fetch_child(scene, :buffer_pane) do
-        {:ok, [%TFState{scroll: scroll, font: font} = _tf_state]} ->
-          line_height = font.size
-          # Calculate which source line is at the top of the viewport
-          # offset_y is how far we've scrolled down in pixels
-          first_line = max(1, trunc(scroll.offset_y / line_height) + 1)
-          first_line
+        {:ok, [%TFState{scroll: scroll, font: font} = pane]} ->
+          # Which SOURCE line is on the top row: wrapped and folded lines, and
+          # the blank rows of a comparison, make the two different numbers.
+          row = trunc(scroll.offset_y / font.size) + 1
+
+          {line, _col} =
+            ScenicWidgets.TextField.Renderer.display_to_source_cursor(pane, {row, 1})
+
+          line
 
         _ ->
           nil
@@ -1710,7 +1785,7 @@ defmodule Quillex.RootScene do
   end
 
   def handle_cast({:file_picker, :filename_focused}, scene) do
-    Scenic.Scene.put_child(scene, :buffer_pane, :blur)
+    blur_editors(scene)
     {:noreply, scene}
   end
 
@@ -2056,7 +2131,7 @@ defmodule Quillex.RootScene do
     # "an overlay owns the pointer" flag here too. Relying solely on the
     # separate :dropdown_closed event makes a single lost message latch the
     # flag on — and while it is on, EVERY click on the editor is ignored.
-    Scenic.Scene.put_child(scene, :buffer_pane, {:set_overlay_open, false})
+    gate_editors(scene, false)
 
     case item_id do
       "new" ->
@@ -2089,33 +2164,26 @@ defmodule Quillex.RootScene do
 
       "undo" ->
         # Undo - send undo action to the buffer pane
-        Scenic.Scene.put_child(scene, :buffer_pane, {:action, :undo})
-        {:noreply, scene}
+        {:noreply, to_working(scene, :undo)}
 
       "redo" ->
         # Redo - send redo action to the buffer pane
-        Scenic.Scene.put_child(scene, :buffer_pane, {:action, :redo})
-        {:noreply, scene}
+        {:noreply, to_working(scene, :redo)}
 
       "cut" ->
-        Scenic.Scene.put_child(scene, :buffer_pane, {:action, {:cut, :selection}})
-        {:noreply, scene}
+        {:noreply, to_editable(scene, {:cut, :selection})}
 
       "copy" ->
-        Scenic.Scene.put_child(scene, :buffer_pane, {:action, {:copy, :selection}})
-        {:noreply, scene}
+        {:noreply, to_focused_side(scene, {:copy, :selection})}
 
       "paste" ->
-        Scenic.Scene.put_child(scene, :buffer_pane, {:action, {:paste, :at_cursor}})
-        {:noreply, scene}
+        {:noreply, to_editable(scene, {:paste, :at_cursor})}
 
       "select_all" ->
-        Scenic.Scene.put_child(scene, :buffer_pane, {:action, :select_all})
-        {:noreply, scene}
+        {:noreply, to_focused_side(scene, :select_all)}
 
       "delete_line" ->
-        Scenic.Scene.put_child(scene, :buffer_pane, {:action, :delete_line})
-        {:noreply, scene}
+        {:noreply, to_editable(scene, :delete_line)}
 
       "find" ->
         # Find - show search bar
@@ -2127,8 +2195,7 @@ defmodule Quillex.RootScene do
 
       "find_next" ->
         # Find next match
-        Scenic.Scene.put_child(scene, :buffer_pane, {:action, :find_next})
-        {:noreply, scene}
+        {:noreply, to_working(scene, :find_next)}
 
       "goto_line" ->
         show_goto_line(scene)
@@ -2145,6 +2212,21 @@ defmodule Quillex.RootScene do
       "vcs_refresh" ->
         VcsStore.refresh()
         {:noreply, scene}
+
+      "vcs_next_change" ->
+        {:noreply, step_change(scene, :next)}
+
+      "vcs_previous_change" ->
+        {:noreply, step_change(scene, :previous)}
+
+      "vcs_next_file" ->
+        {:noreply, step_file(scene, :next, :first)}
+
+      "vcs_previous_file" ->
+        {:noreply, step_file(scene, :previous, :first)}
+
+      "vcs_other_side" ->
+        {:noreply, other_side(scene)}
 
       "file_nav" ->
         Quillex.RadixCache.ViewStore.toggle_file_nav()
@@ -2356,12 +2438,41 @@ defmodule Quillex.RootScene do
     {:noreply, grant_keyboard(scene, :buffer)}
   end
 
+  def handle_event({:focus_taken, :base_pane}, _from, scene) do
+    {:noreply, grant_keyboard(scene, :base_pane)}
+  end
+
   def handle_event({:focus_taken, pane}, _from, scene)
       when pane in [:project_search_pane, :file_nav, :changes_pane] do
     {:noreply, grant_keyboard(scene, :side_pane)}
   end
 
   def handle_event({:focus_taken, _other}, _from, scene), do: {:noreply, scene}
+
+  # ── The two sides of a comparison ──
+
+  # Passed on, and nothing else: no state, no drawing. This is the one message
+  # a scroll costs this scene.
+  def handle_event({:scrolled, :buffer_pane, offsets}, _from, scene) do
+    Scenic.Scene.put_child(scene, :base_pane, {:scroll_to, offsets})
+    {:noreply, scene}
+  end
+
+  def handle_event({:scrolled, :base_pane, offsets}, _from, scene) do
+    Scenic.Scene.put_child(scene, :buffer_pane, {:scroll_to, offsets})
+    {:noreply, scene}
+  end
+
+  # What the base refuses and the working copy can do is done there; the rest
+  # is typing, and is told where it went.
+  def handle_event({:read_only_edit_attempt, :base_pane, action}, _from, scene) do
+    case action do
+      :save -> do_save(scene)
+      {:replace_mode_requested, _id} -> show_search_bar(scene, replace_mode: true)
+      history when history in [:undo, :redo] -> {:noreply, to_working(scene, history)}
+      _typing -> {:noreply, refuse_edit(scene)}
+    end
+  end
 
   # ── The list of changed files ──
 
@@ -2527,7 +2638,7 @@ defmodule Quillex.RootScene do
   # and took the keyboard (QA B-275). Gated the way the menubar's dropdowns are.
   def handle_event({:search_pane, :settings_rect, nil}, _from, scene) do
     overlay = pane_overlay(scene.assigns.state)
-    Scenic.Scene.put_child(scene, :buffer_pane, {:set_overlay_open, overlay})
+    gate_editors(scene, overlay)
     {:noreply, scene}
   end
 
@@ -2536,11 +2647,7 @@ defmodule Quillex.RootScene do
     pane_x = root_x + scene.assigns.state.file_nav_width
     pane_y = root_y + scaled(@top_bar_height, scene.assigns.state)
 
-    Scenic.Scene.put_child(
-      scene,
-      :buffer_pane,
-      {:set_overlay_open, %{rect | x: rect.x - pane_x, y: rect.y - pane_y}}
-    )
+    gate_editors(scene, %{rect | x: rect.x - pane_x, y: rect.y - pane_y})
 
     {:noreply, scene}
   end
@@ -2699,8 +2806,8 @@ defmodule Quillex.RootScene do
     # it must be told the prompt is on top, or clicking a button also places
     # the caret under it. Closing goes through grant_keyboard(:buffer), which
     # lifts the gate again.
-    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
-    Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, true})
+    blur_editors(new_scene)
+    gate_editors(new_scene, true)
     new_scene = clear_hover_under_modal(new_scene)
     {:noreply, new_scene}
   end
@@ -2764,7 +2871,7 @@ defmodule Quillex.RootScene do
 
     # Handing the keyboard to the pane only blurs the editor: lift the gate,
     # or the next click in the document is dropped.
-    Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, false})
+    gate_editors(new_scene, false)
     {:noreply, new_scene}
   end
 
@@ -2831,7 +2938,7 @@ defmodule Quillex.RootScene do
   def handle_event({:confirm_dialog_response, :save_replace_prompt, :discard}, _from, scene) do
     path = scene.assigns.state.pending_save_replace
     scene = hide_save_replace_prompt(scene)
-    Scenic.Scene.put_child(scene, :buffer_pane, {:set_overlay_open, false})
+    gate_editors(scene, false)
     put_search_bar_overlay(scene, false)
     save_buffer_as(scene, path)
   end
@@ -2944,18 +3051,14 @@ defmodule Quillex.RootScene do
   # boolean — a rect in the wrong space matches nothing, and the menu clicks
   # it should suppress end up moving the document cursor.
   def handle_event({:dropdown_opened, _menu_id, bounds}, _from, scene) when is_map(bounds) do
-    Scenic.Scene.put_child(
-      scene,
-      :buffer_pane,
-      {:set_overlay_open, dropdown_bounds_in_pane(scene.assigns.state, bounds)}
-    )
+    gate_editors(scene, dropdown_bounds_in_pane(scene.assigns.state, bounds))
 
     put_search_bar_overlay(scene, true)
     {:noreply, scene}
   end
 
   def handle_event({:dropdown_opened, _menu_id}, _from, scene) do
-    Scenic.Scene.put_child(scene, :buffer_pane, {:set_overlay_open, true})
+    gate_editors(scene, true)
     put_search_bar_overlay(scene, true)
     {:noreply, scene}
   end
@@ -2967,7 +3070,7 @@ defmodule Quillex.RootScene do
     # dropped over an open bar took its rectangle: the bar's clicks go back to
     # the bar, or the first click on its Aa also clicked the document (QA B-360).
     state = scene.assigns.state
-    Scenic.Scene.put_child(scene, :buffer_pane, {:set_overlay_open, pane_overlay(state)})
+    gate_editors(scene, pane_overlay(state))
     put_search_bar_overlay(scene, state.show_file_picker)
     {:noreply, scene}
   end
@@ -2988,6 +3091,9 @@ defmodule Quillex.RootScene do
                    state.show_save_replace_prompt or state.show_project_replace_prompt or
                    state.show_save_settings_prompt
 
+  # `Comparison.covered?/1`, for a function head.
+  defguardp is_covering(compare) when compare not in [:off, :both]
+
   # ── Go to Line ────────────────────────────────────────────────────────────
   #
   # The prompt takes digits only, so RootScene collects them itself instead of
@@ -2999,6 +3105,10 @@ defmodule Quillex.RootScene do
 
   defp show_goto_line(%{assigns: %{state: %{show_goto_line: true}}} = scene),
     do: {:noreply, scene}
+
+  defp show_goto_line(%{assigns: %{state: %{compare: compare}}} = scene)
+       when is_covering(compare),
+       do: {:noreply, say_covered(scene)}
 
   defp show_goto_line(scene) do
     state = scene.assigns.state
@@ -3015,8 +3125,8 @@ defmodule Quillex.RootScene do
     # Capturing at RootScene does not revoke a child's non-positional input
     # request. The editor must be explicitly blurred and independently gated,
     # otherwise both RootScene and TextField consume every digit.
-    Scenic.Scene.put_child(scene, :buffer_pane, :blur)
-    Scenic.Scene.put_child(scene, :buffer_pane, {:set_overlay_open, true})
+    blur_editors(scene)
+    gate_editors(scene, true)
     scene = clear_hover_under_modal(scene)
 
     new_scene =
@@ -3321,8 +3431,8 @@ defmodule Quillex.RootScene do
     # Same as Go to Line: capturing at RootScene does not revoke the editor's
     # own input request, so it must be blurred and independently gated or
     # both processes consume every keystroke.
-    Scenic.Scene.put_child(scene, :buffer_pane, :blur)
-    Scenic.Scene.put_child(scene, :buffer_pane, {:set_overlay_open, true})
+    blur_editors(scene)
+    gate_editors(scene, true)
     scene = clear_hover_under_modal(scene)
     :ok = capture_input(scene, [:key, :codepoint, :cursor_button])
 
@@ -3684,8 +3794,8 @@ defmodule Quillex.RootScene do
     # arriving under an open menu is exactly such a change — the incoming
     # TextField would come up focused and eat the next keystroke. A capture
     # is not re-derived from state, so it survives that.
-    Scenic.Scene.put_child(scene, :buffer_pane, :blur)
-    Scenic.Scene.put_child(scene, :buffer_pane, {:set_overlay_open, true})
+    blur_editors(scene)
+    gate_editors(scene, true)
 
     new_scene = scene |> assign(state: new_state, graph: graph) |> push_graph(graph)
     :ok = capture_input(new_scene, [:key, :codepoint, :cursor_button])
@@ -3697,7 +3807,7 @@ defmodule Quillex.RootScene do
     new_state = %{scene.assigns.state | tab_context_menu: nil}
     graph = Scenic.Graph.delete(scene.assigns.graph, :tab_context_menu)
     new_scene = scene |> assign(state: new_state, graph: graph) |> push_graph(graph)
-    Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, false})
+    gate_editors(new_scene, false)
     grant_keyboard(new_scene, new_state.keyboard_owner)
   end
 
@@ -3858,9 +3968,9 @@ defmodule Quillex.RootScene do
       )
 
     new_scene = scene |> assign(state: new_state, graph: graph) |> push_graph(graph)
-    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+    blur_editors(new_scene)
     # A button click must not also land in the document under it (QA B-097).
-    Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, true})
+    gate_editors(new_scene, true)
     new_scene = clear_hover_under_modal(new_scene)
     {:noreply, new_scene}
   end
@@ -4011,9 +4121,9 @@ defmodule Quillex.RootScene do
       |> assign(state: new_state, graph: graph)
       |> push_graph(graph)
 
-    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+    blur_editors(new_scene)
     # The editor hears every click: gated, it ignores the one on the dialog.
-    Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, true})
+    gate_editors(new_scene, true)
     Scenic.Scene.put_child(new_scene, :project_search_pane, :blur)
     new_scene = clear_hover_under_modal(new_scene)
     {:noreply, new_scene}
@@ -4076,7 +4186,7 @@ defmodule Quillex.RootScene do
       |> assign(state: new_state, graph: graph)
       |> push_graph(graph)
 
-    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+    blur_editors(new_scene)
     new_scene = clear_hover_under_modal(new_scene)
     {:noreply, new_scene}
   end
@@ -4177,7 +4287,7 @@ defmodule Quillex.RootScene do
       |> push_graph(graph)
 
     # Blur the editor so Enter/Escape talk to the modal, not the buffer.
-    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+    blur_editors(new_scene)
     new_scene = clear_hover_under_modal(new_scene)
     {:noreply, new_scene}
   end
@@ -4208,7 +4318,7 @@ defmodule Quillex.RootScene do
       |> assign(graph: graph)
       |> push_graph(graph)
 
-    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+    blur_editors(new_scene)
     new_scene = clear_hover_under_modal(new_scene)
     {:noreply, new_scene}
   end
@@ -4401,11 +4511,7 @@ defmodule Quillex.RootScene do
   # click on the replacement field looked to the pane like a click in the
   # document, so the pane took the keyboard and the field went dead.
   defp refresh_search_overlay_rect(scene, state) do
-    Scenic.Scene.put_child(
-      scene,
-      :buffer_pane,
-      {:set_overlay_open, Quillex.RootScene.Renderizer.search_bar_overlay_rect(state)}
-    )
+    gate_editors(scene, Quillex.RootScene.Renderizer.search_bar_overlay_rect(state))
 
     :ok
   end
@@ -4434,6 +4540,10 @@ defmodule Quillex.RootScene do
   defp show_search_bar(%{assigns: %{state: state}} = scene, _opts)
        when is_confirm_dialog_up(state),
        do: {:noreply, scene}
+
+  defp show_search_bar(%{assigns: %{state: %{compare: compare}}} = scene, _opts)
+       when is_covering(compare),
+       do: {:noreply, say_covered(scene)}
 
   defp show_search_bar(scene, opts) do
     replace_mode = Keyword.get(opts, :replace_mode, false)
@@ -4579,7 +4689,7 @@ defmodule Quillex.RootScene do
     # The pane owns the keyboard while it is up, so the editor must let go of
     # it — otherwise every character typed into the query field is also typed
     # into the document.
-    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+    blur_editors(new_scene)
 
     # Built from the STORE rather than from this scene's cached snapshot. The
     # cache is only as fresh as the last publish, and a pane opened before the
@@ -4729,11 +4839,7 @@ defmodule Quillex.RootScene do
   defp close_menu(scene) do
     Scenic.Scene.put_child(scene, :icon_menu, {:close_menu})
 
-    Scenic.Scene.put_child(
-      scene,
-      :buffer_pane,
-      {:set_overlay_open, pane_overlay(scene.assigns.state)}
-    )
+    gate_editors(scene, pane_overlay(scene.assigns.state))
   end
 
   defp enter_version_control(scene) do
@@ -4743,11 +4849,21 @@ defmodule Quillex.RootScene do
     assign(scene, state: %{scene.assigns.state | changes_take_keyboard?: true})
   end
 
+  # The sidebar goes last. The editor's component is replaced with it, and
+  # must be put back where the old one was: that has to be measured when the
+  # comparison is off the screen, not on its way off it.
   defp leave_version_control(scene) do
     close_menu(scene)
-    ViewStore.close_changes()
-    state = %{scene.assigns.state | changes_take_keyboard?: false}
-    scene |> assign(state: state) |> grant_keyboard(:buffer)
+    state = %{scene.assigns.state | changes_take_keyboard?: false, landing: nil}
+    scene |> assign(state: state) |> grant_keyboard(:buffer) |> close_changes_once_off()
+  end
+
+  defp close_changes_once_off(%{assigns: %{state: state}} = scene) do
+    if not state.vcs.active? and state.compare == :off and state.diff.state == :none and
+         state.side_mode == :changes,
+       do: ViewStore.close_changes()
+
+    scene
   end
 
   # The list changed. The active file is selected if nothing else is, or if it
@@ -4789,33 +4905,260 @@ defmodule Quillex.RootScene do
     end
   end
 
-  defp open_change(scene, id, keyboard) do
+  # `at` is where to go in it: its first change, or its last.
+  defp open_change(scene, id, keyboard, at \\ :first) do
     vcs = scene.assigns.state.vcs
 
-    case Quillex.GUI.ChangesPaneModel.find(vcs, id) do
+    case ChangesPaneModel.find(vcs, id) do
       # Refreshed away between the click and here.
       nil ->
         scene
 
       change ->
         VcsStore.select(change.path)
+        scene = assign(scene, state: %{scene.assigns.state | landing: nil, unopened: nil})
 
-        if Quillex.GUI.ChangesPaneModel.openable?(change),
-          do: open_changed_file(scene, Path.join(vcs.repo.root, change.path), keyboard),
+        if ChangesPaneModel.openable?(change),
+          do: open_changed_file(scene, change.path, keyboard, at),
           else: scene
     end
   end
 
-  defp open_changed_file(scene, path, keyboard) do
-    case Quillex.API.FileAPI.open(path) do
+  defp open_changed_file(scene, path, keyboard, at) do
+    case Quillex.API.FileAPI.open(Path.join(scene.assigns.state.vcs.repo.root, path)) do
       {:ok, _opened} ->
-        if keyboard == :buffer, do: grant_keyboard(scene, :buffer), else: scene
+        scene = assign(scene, state: %{scene.assigns.state | landing: %{path: path, at: at}})
+        scene = if keyboard == :buffer, do: grant_keyboard(scene, :buffer), else: scene
+        # On show already, nothing more will be said about it.
+        land(scene)
 
+      # It is still the file that was chosen, and what was on show before would
+      # be taken for it. The diff may know better why (a binary file).
       {:error, reason} ->
-        ViewStore.show_status(to_string(reason), :warning)
+        unopened = %{path: path, reason: to_string(reason)}
+        recompare(assign(scene, state: %{scene.assigns.state | unopened: unopened}))
+    end
+  end
+
+  # ── Side by side ──
+
+  # The editor area follows the diff, the open document and the list.
+  defp recompare(scene) do
+    %{diff: diff, vcs: vcs} = state = scene.assigns.state
+    change = Enum.find(vcs.changes, &(&1.path == diff.path))
+    active_is_change? = diff.state == :waiting and active_change(state) != nil
+
+    layout =
+      case {diff, state.unopened} do
+        {%{state: :waiting, path: path}, %{path: path, reason: reason}} -> {:message, reason}
+        _ -> Comparison.layout(state.compare, diff, change, active_is_change?)
+      end
+
+    case layout do
+      same when same == state.compare -> scene
+      compare -> put_compare(scene, compare)
+    end
+  end
+
+  defp put_compare(scene, compare) do
+    # A find bar over a document that is out of sight finds nothing to show.
+    scene =
+      if Comparison.covered?(compare) and scene.assigns.state.show_search_bar do
+        {:noreply, scene} = hide_search_bar(scene)
+        scene
+      else
+        scene
+      end
+
+    old_state = scene.assigns.state
+    # What is open hangs over an area that is about to change.
+    close_menu(scene)
+    scene = render_snapshot(scene, %{old_state | compare: compare})
+    replace_menus(scene, old_state)
+    state = scene.assigns.state
+
+    overlay = Quillex.RootScene.Renderizer.modal_open?(state) or pane_overlay(state)
+    gate_editors(scene, overlay)
+
+    cond do
+      # A dialog has it, and gives it back when it closes.
+      overlay == true ->
+        scene
+
+      state.keyboard_due? and not Comparison.covered?(compare) ->
+        grant_keyboard(scene, :buffer)
+
+      # To what can be seen now: see grant_keyboard/2.
+      state.keyboard_owner == :buffer and Comparison.covered?(compare) ->
+        grant_keyboard(scene, :buffer)
+
+      state.keyboard_owner == :base_pane and compare != :both ->
+        grant_keyboard(scene, :buffer)
+
+      true ->
         scene
     end
   end
+
+  # A file asked for has arrived: to the change that was asked for in it.
+  defp land(%{assigns: %{state: %{landing: nil}}} = scene), do: scene
+
+  defp land(%{assigns: %{state: %{landing: landing, diff: diff} = state}} = scene) do
+    cond do
+      diff.path != landing.path or diff.state in [:loading, :waiting] ->
+        scene
+
+      diff.state == :ready ->
+        go_to_change(scene, landing.at)
+        assign(scene, state: %{state | landing: nil})
+
+      true ->
+        assign(scene, state: %{state | landing: nil})
+    end
+  end
+
+  defp go_to_change(scene, at) do
+    starts = DiffStore.get_state().change_starts
+
+    case if(at == :first, do: List.first(starts), else: List.last(starts)) do
+      nil -> :ok
+      {_left, line} -> Scenic.Scene.put_child(scene, :buffer_pane, {:go_to, {line, 1}})
+    end
+  end
+
+  # The user went to another file than the one on its way.
+  defp forget_landing_elsewhere(%{assigns: %{state: %{landing: nil}}} = scene), do: scene
+
+  defp forget_landing_elsewhere(%{assigns: %{state: state}} = scene) do
+    if active_change(state) == state.landing.path,
+      do: scene,
+      else: assign(scene, state: %{state | landing: nil})
+  end
+
+  # A tab chosen while something else lies over the editor. A changed file is
+  # selected in its place; for any other there is nothing to compare, and it
+  # is what the user wants to see.
+  defp uncover(%{assigns: %{state: %{compare: compare} = state}} = scene)
+       when is_covering(compare) do
+    if active_change(state) == nil, do: VcsStore.deselect(state.diff.path)
+    grant_keyboard(scene, :buffer)
+  end
+
+  defp uncover(scene), do: scene
+
+  defp unless_overlaid(scene, fun) do
+    if keyboard_overlay_open?(%{scene.assigns.state | show_search_bar: false}),
+      do: scene,
+      else: fun.(scene)
+  end
+
+  defp other_side(%{assigns: %{state: %{compare: :both, keyboard_owner: :buffer}}} = scene),
+    do: grant_keyboard(scene, :base_pane)
+
+  defp other_side(scene), do: grant_keyboard(scene, :buffer)
+
+  # Past the last change of a file is the first one of the next.
+  defp step_change(%{assigns: %{state: %{landing: landing}}} = scene, _step) when landing != nil,
+    do: scene
+
+  defp step_change(scene, step) do
+    %{cursor: %{line: line}} = Scenic.PubSub.get!(PaneStore.source())
+
+    case scene.assigns.state.compare == :both and
+           Comparison.step(DiffStore.get_state().change_starts, line, step) do
+      none when none in [nil, false] ->
+        step_file(scene, step, if(step == :next, do: :first, else: :last))
+
+      line ->
+        Scenic.Scene.put_child(scene, :buffer_pane, {:go_to, {line, 1}})
+        grant_keyboard(scene, :buffer)
+    end
+  end
+
+  defp step_file(scene, step, at) do
+    vcs = scene.assigns.state.vcs
+    ids = ChangesPaneModel.order(vcs)
+
+    case ChangesPaneModel.beside(ids, vcs, step) do
+      nil ->
+        ViewStore.show_status("There is no #{step} changed file", :info)
+        scene
+
+      id ->
+        ViewStore.show_status("#{id}", :info)
+        open_change(scene, id, :buffer, at)
+    end
+  end
+
+  # What acts on the text acts on the working copy, wherever the keyboard is.
+  defp to_working(%{assigns: %{state: %{compare: compare}}} = scene, _action)
+       when is_covering(compare),
+       do: say_covered(scene)
+
+  defp to_working(scene, action) do
+    Scenic.Scene.put_child(scene, :buffer_pane, {:action, action})
+    scene
+  end
+
+  # Except what acts at the caret: that says which side is meant.
+  defp to_editable(%{assigns: %{state: %{keyboard_owner: :base_pane}}} = scene, _action),
+    do: refuse_edit(scene)
+
+  defp to_editable(scene, action), do: to_working(scene, action)
+
+  defp to_focused_side(%{assigns: %{state: %{keyboard_owner: :base_pane}}} = scene, action) do
+    Scenic.Scene.put_child(scene, :base_pane, {:action, action})
+    scene
+  end
+
+  defp to_focused_side(scene, action), do: to_working(scene, action)
+
+  defp refuse_edit(scene) do
+    ViewStore.show_status(Comparison.refusal(scene.assigns.state.diff), :info)
+    scene
+  end
+
+  defp say_covered(scene) do
+    ViewStore.show_status("There is no text of this file to do that in", :info)
+    scene
+  end
+
+  # The keyboard off both sides; and both told what lies over the editor area.
+  # `overlay` is as the text field takes it, a rectangle counted from the
+  # corner of the whole area: each pane is given it as it lies over that pane.
+  defp blur_editors(scene) do
+    for id <- [:buffer_pane, :base_pane], do: Scenic.Scene.put_child(scene, id, :blur)
+    :ok
+  end
+
+  defp gate_editors(scene, overlay) do
+    state = scene.assigns.state
+    layout = Quillex.RootScene.Renderizer.editor_layout(state)
+    covered? = Comparison.covered?(state.compare)
+
+    # A document that is out of sight has no click coming to it.
+    Scenic.Scene.put_child(
+      scene,
+      :buffer_pane,
+      {:set_overlay_open, covered? or over_pane(overlay, layout.editor, layout.buffer_pane)}
+    )
+
+    if layout.base_pane,
+      do:
+        Scenic.Scene.put_child(
+          scene,
+          :base_pane,
+          {:set_overlay_open, over_pane(overlay, layout.editor, layout.base_pane)}
+        )
+
+    :ok
+  end
+
+  defp over_pane(everywhere_or_nowhere, _editor, _pane) when is_boolean(everywhere_or_nowhere),
+    do: everywhere_or_nowhere
+
+  defp over_pane(%{x: x, y: y} = rect, editor, pane),
+    do: %{rect | x: x - (pane.pin.x - editor.pin.x), y: y - (pane.pin.y - editor.pin.y)}
 
   defp put_changes(%{assigns: %{state: %{side_mode: :changes} = state}} = scene) do
     model = Quillex.RootScene.Renderizer.changes_pane_model(state)
@@ -4826,13 +5169,12 @@ defmodule Quillex.RootScene do
   defp put_changes(scene), do: scene
 
   # New menus shut an open Select under the pointer, so only when they differ.
-  defp replace_vcs_menu(scene, old_state) do
+  defp replace_menus(scene, old_state) do
     alias Quillex.RootScene.Renderizer
-    state = scene.assigns.state
+    menus = Renderizer.build_menus(scene.assigns.state)
 
-    if Renderizer.vcs_menu(state) != Renderizer.vcs_menu(old_state),
-      do:
-        Scenic.Scene.put_child(scene, :icon_menu, {:update_menus, Renderizer.build_menus(state)})
+    if menus != Renderizer.build_menus(old_state),
+      do: Scenic.Scene.put_child(scene, :icon_menu, {:update_menus, menus})
   end
 
   # A sidebar that opens or closes replaces the editor's component, which
@@ -4872,50 +5214,53 @@ defmodule Quillex.RootScene do
   # who won — because the renderizer rebuilds the buffer pane from that state,
   # and a rebuild that disagrees hands the keyboard back to a pane that was
   # supposed to have let go of it.
-  defp grant_keyboard(scene, owner) when owner in [:buffer, :side_pane, :search_bar] do
+  #
+  # Asked for a document that is out of sight, it goes to what can be seen, and
+  # to the document when that is on the screen again.
+  defp grant_keyboard(%{assigns: %{state: %{compare: compare}}} = scene, :buffer)
+       when is_covering(compare) do
+    scene = give_keyboard(scene, if(compare == :base_only, do: :base_pane, else: :side_pane))
+    # Lifts what a menu or a dialog left on the base; the document's own stays.
+    gate_editors(scene, false)
+    assign(scene, state: %{scene.assigns.state | keyboard_due?: true})
+  end
+
+  defp grant_keyboard(scene, owner)
+       when owner in [:buffer, :base_pane, :side_pane, :search_bar] do
+    scene = give_keyboard(scene, owner)
+    assign(scene, state: %{scene.assigns.state | keyboard_due?: false})
+  end
+
+  @keyboard_children %{buffer: :buffer_pane, base_pane: :base_pane, search_bar: :search_bar}
+
+  defp give_keyboard(scene, owner) do
     state = scene.assigns.state
-    side_pane = side_pane_id(state)
+    children = Map.put(@keyboard_children, :side_pane, side_pane_id(state))
+    {winner, losers} = Map.pop!(children, owner)
 
+    # The find bar STAYS on screen when the document is clicked — it is not
+    # thrown away by a click — but it must let go of the keyboard. One that is
+    # not on screen is nobody to tell, and the same goes for the side pane.
+    for {_owner, id} <- losers, do: Scenic.Scene.put_child(scene, id, :blur)
+
+    # Owning a document and retaining an overlay gate are contradictory: the
+    # gate is a second, independent lock on the editor's key handling. In
+    # particular, opening a file from the navigator comes through this path; a
+    # stale menu/modal gate otherwise leaves wheel and pointer input blocked on
+    # the newly opened document despite its focus flag. The find bar is over
+    # the document, and its clicks are its own.
     case owner do
-      :buffer ->
-        if side_pane_open?(state), do: Scenic.Scene.put_child(scene, side_pane, :blur)
-
-        # The find bar STAYS on screen when the document is clicked — it is
-        # not thrown away by a click — but it must let go of the keyboard, and
-        # the overlay gate has to come off with it. That gate is a second,
-        # independent lock on the editor's key handling; leaving it on means
-        # the click hands focus back to a pane that goes on ignoring every
-        # keystroke.
-        if state.show_search_bar do
-          Scenic.Scene.put_child(scene, :search_bar, :blur)
-        end
-
-        # Owning the editor and retaining an overlay gate are contradictory.
-        # In particular, opening a file from the navigator comes through this
-        # path; a stale menu/modal gate otherwise leaves wheel and pointer
-        # input blocked on the newly opened document despite its focus flag.
-        Scenic.Scene.put_child(scene, :buffer_pane, {:set_overlay_open, false})
-        Scenic.Scene.put_child(scene, :buffer_pane, :focus)
-
       :side_pane ->
-        if state.show_search_bar, do: Scenic.Scene.put_child(scene, :search_bar, :blur)
-        Scenic.Scene.put_child(scene, :buffer_pane, :blur)
-        Scenic.Scene.put_child(scene, side_pane, :focus)
+        :ok
 
       :search_bar ->
-        if side_pane_open?(state), do: Scenic.Scene.put_child(scene, side_pane, :blur)
+        gate_editors(scene, Quillex.RootScene.Renderizer.search_bar_overlay_rect(state))
 
-        Scenic.Scene.put_child(scene, :buffer_pane, :blur)
-
-        Scenic.Scene.put_child(
-          scene,
-          :buffer_pane,
-          {:set_overlay_open, Quillex.RootScene.Renderizer.search_bar_overlay_rect(state)}
-        )
-
-        Scenic.Scene.put_child(scene, :search_bar, :focus)
+      _document ->
+        gate_editors(scene, false)
     end
 
+    Scenic.Scene.put_child(scene, winner, :focus)
     assign(scene, state: %{state | keyboard_owner: owner})
   end
 
@@ -4934,7 +5279,7 @@ defmodule Quillex.RootScene do
     # Blurring after the render leaves that dying instance eligible for
     # keystrokes, so the first characters of a search query get inserted
     # into the document (observed corrupting line 1 of an open file).
-    Scenic.Scene.put_child(scene, :buffer_pane, :blur)
+    blur_editors(scene)
 
     # The find bar takes the keyboard from the tree too (QA B-093).
     if side_pane_open?(old_state),
@@ -4948,11 +5293,7 @@ defmodule Quillex.RootScene do
     # every click as "meant for the overlay" — and since the bar no longer
     # closes when the document is clicked, that left no way to get the
     # keyboard back at all.
-    Scenic.Scene.put_child(
-      scene,
-      :buffer_pane,
-      {:set_overlay_open, Quillex.RootScene.Renderizer.search_bar_overlay_rect(new_state)}
-    )
+    gate_editors(scene, Quillex.RootScene.Renderizer.search_bar_overlay_rect(new_state))
 
     # Reuse existing graph to preserve component PIDs and avoid race conditions
     new_graph =
@@ -4966,7 +5307,7 @@ defmodule Quillex.RootScene do
 
     # Belt-and-braces: the freshly created pane is built unfocused, but say
     # so explicitly in case it was created before this state landed.
-    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+    blur_editors(new_scene)
 
     # Ctrl+F over an open replace bar drops replace mode here, and with it
     # the row's frame and its share of the document's input gate. The bar
@@ -5025,10 +5366,9 @@ defmodule Quillex.RootScene do
       |> push_graph(new_graph)
 
     # The overlay is gone: release the keyboard gate, then refocus.
-    Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, false})
-    Scenic.Scene.put_child(new_scene, :buffer_pane, :focus)
+    gate_editors(new_scene, false)
 
-    {:noreply, new_scene}
+    {:noreply, grant_keyboard(new_scene, :buffer)}
   end
 
   # Performs search and updates state.
@@ -5094,8 +5434,8 @@ defmodule Quillex.RootScene do
       |> push_graph(graph)
 
     # Blur the buffer pane so keystrokes go to FilePicker, not TextField
-    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
-    Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, true})
+    blur_editors(new_scene)
+    gate_editors(new_scene, true)
     new_scene = clear_hover_under_modal(new_scene)
 
     {:noreply, new_scene}
@@ -5192,8 +5532,8 @@ defmodule Quillex.RootScene do
       |> push_graph(graph)
 
     # IMPORTANT: Blur the buffer pane so keystrokes go to FilePicker, not TextField
-    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
-    Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, true})
+    blur_editors(new_scene)
+    gate_editors(new_scene, true)
     new_scene = clear_hover_under_modal(new_scene)
 
     # The tree and the find bar keep their own key requests: left focused, they
@@ -5261,7 +5601,7 @@ defmodule Quillex.RootScene do
       |> assign(graph: graph)
       |> push_graph(graph)
 
-    Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, false})
+    gate_editors(new_scene, false)
     put_search_bar_overlay(new_scene, false)
 
     # Save the current buffer to the specified path
@@ -5389,8 +5729,8 @@ defmodule Quillex.RootScene do
     # Blur the buffer pane so keystrokes go to the dialog, not the editor, and
     # gate it so a click on a button does not also land in the document under
     # it (QA B-097, as B-038's Delete prompt).
-    Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
-    Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, true})
+    blur_editors(new_scene)
+    gate_editors(new_scene, true)
     new_scene = clear_hover_under_modal(new_scene)
 
     {:noreply, new_scene}
@@ -5447,8 +5787,8 @@ defmodule Quillex.RootScene do
   # the modal sent the typed file name into the buffer, and Enter to both
   # (QA B-211).
   defp keyboard_after_prompt(%{assigns: %{state: %{show_file_picker: true}}} = scene) do
-    Scenic.Scene.put_child(scene, :buffer_pane, :blur)
-    Scenic.Scene.put_child(scene, :buffer_pane, {:set_overlay_open, true})
+    blur_editors(scene)
+    gate_editors(scene, true)
     {:ok, [picker | _]} = Scenic.Scene.child(scene, :file_picker)
     send(picker, {:focus_filename, 0})
     scene

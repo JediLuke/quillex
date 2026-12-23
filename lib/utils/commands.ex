@@ -180,8 +180,7 @@ defmodule Quillex.Commands do
     },
     # ── Version Control ─────────────────────────────────────────────────────
     #
-    # Only the first is live outside the mode. The four that move between
-    # changes have no menu row until the side-by-side view answers to them.
+    # Only the first is live outside the mode.
     %{
       id: :vcs_compare,
       label: "Compare Changes",
@@ -216,6 +215,13 @@ defmodule Quillex.Commands do
       shortcut: "Alt+PageUp",
       menu: :vcs,
       description: "Open the previous file in the list of changes."
+    },
+    %{
+      id: :vcs_other_side,
+      label: "Other Side",
+      shortcut: "F6",
+      menu: :vcs,
+      description: "Move between the two sides of the comparison."
     },
     %{
       id: :vcs_refresh,

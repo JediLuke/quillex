@@ -7,7 +7,8 @@ defmodule Quillex.TestHelpers.VersionControl do
   Nothing here waits by sleeping: each step waits for the state it causes.
   """
 
-  alias Quillex.RadixCache.{VcsStore, ViewStore}
+  alias Quillex.RadixCache.{DiffStore, VcsStore, ViewStore}
+  alias Quillex.RootScene.Renderizer
   alias Quillex.TestHelpers.{AppReset, ScratchRepo}
   alias ScenicMcp.Probes
 
@@ -99,7 +100,32 @@ defmodule Quillex.TestHelpers.VersionControl do
     wait_until(fn -> child_state(:icon_menu).active_menu == String.to_existing_atom(menu) end)
   end
 
-  def click_row(path), do: Probes.click_element("row_pane_row_#{path}")
+  @doc "Choose a file in the list, and wait for its two sides."
+  def show!(path) do
+    click_row(path)
+    await_split!(path)
+  end
+
+  @doc "Wait until both sides of `path` are on screen, and nothing is on its way."
+  def await_split!(path) do
+    ready? = fn ->
+      match?(%{path: ^path, state: :ready}, DiffStore.get_state()) and
+        root_state().compare == :both and child_state(:base_pane) != nil
+    end
+
+    true = wait_until(ready?)
+    settle()
+    true = ready?.()
+  end
+
+  # Not `Probes.click_element/1`: it reads a name with a dot in it, such as
+  # "row_pane_row_notes.txt", as Elixir code. What it does then is this.
+  def click_row(path) do
+    {:ok, viewport} = Scenic.ViewPort.info(:main_viewport)
+    id = String.to_existing_atom("row_pane_row_#{path}")
+    {:ok, _point} = Scenic.ViewPort.Semantic.click_element(viewport, id)
+    :ok
+  end
 
   @doc "Every message sent so far has been dealt with, and drawn."
   def settle do
@@ -107,11 +133,12 @@ defmodule Quillex.TestHelpers.VersionControl do
 
     for _ <- 1..3 do
       VcsStore.sync()
+      DiffStore.await_idle()
       ViewStore.sync()
       # Opening or closing the sidebar replaces the editor's component; for a
       # moment the one found is still the old one, at the old width.
       true = wait_until(&editor_in_place?/0)
-      for id <- [:changes_pane, :icon_menu], do: child_state(id)
+      for id <- [:changes_pane, :icon_menu, :base_pane, :buffer_pane], do: child_state(id)
     end
 
     drawn()
@@ -120,12 +147,9 @@ defmodule Quillex.TestHelpers.VersionControl do
   defp editor_in_place? do
     state = root_state()
 
-    sidebar =
-      if state.side_mode != :files or state.show_file_nav, do: state.file_nav_width, else: 0
-
     case child_state(:buffer_pane) do
       nil -> false
-      pane -> pane.frame.size.width == state.frame.size.width - sidebar
+      pane -> pane.frame.size.width == Renderizer.editor_layout(state).buffer_pane.size.width
     end
   end
 
@@ -150,6 +174,54 @@ defmodule Quillex.TestHelpers.VersionControl do
          do: :sys.get_state(pid, 30_000).assigns.state,
          else: (_ -> nil)
   end
+
+  def child_pid(id) do
+    {:ok, [pid]} = Scenic.Scene.child(root_scene(), id)
+    pid
+  end
+
+  @doc "The working side of the comparison, or the editor as it is without one."
+  def working, do: child_state(:buffer_pane)
+  @doc "The base side, or nil when no comparison is on show."
+  def base, do: child_state(:base_pane)
+
+  @doc "The line at the top of a pane, whatever filler and wrapping lie above it."
+  def top_line(pane) do
+    row = trunc(pane.scroll.offset_y / pane.font.size) + 1
+    {line, _col} = ScenicWidgets.TextField.Renderer.display_to_source_cursor(pane, {row, 1})
+    line
+  end
+
+  @doc "The row a line of a pane is drawn on, counted from the top of the document."
+  def display_row(pane, line) do
+    {row, _col} = ScenicWidgets.TextField.Renderer.source_to_display_cursor(pane, {line, 1})
+    row
+  end
+
+  @doc "How far below the top of a pane its caret is, in pixels."
+  def caret_height(pane) do
+    {line, _col} = pane.cursor
+    (display_row(pane, line) - 1) * pane.font.size - pane.scroll.offset_y
+  end
+
+  def rows_of(pane), do: ScenicWidgets.TextField.Renderer.display_row_count(pane)
+  def offsets(pane), do: Map.take(pane.scroll, [:offset_x, :offset_y])
+
+  @doc "Both panes are as tall as each other and scrolled to the same place."
+  def level? do
+    {left, right} = {base(), working()}
+    rows_of(left) == rows_of(right) and offsets(left) == offsets(right)
+  end
+
+  @doc "The centre of a pane, on the screen, moved by `{dx, dy}`."
+  def point_in(id, {dx, dy} \\ {0, 0}) do
+    frame = Map.fetch!(Renderizer.editor_layout(root_state()), id)
+    {x, y} = frame.pin.point
+    {x + frame.size.width / 2 + dx, y + frame.size.height / 2 + dy}
+  end
+
+  @doc "What a comparison's header says: `:base_header` or `:working_header`."
+  def says(header), do: child_state(header).text
 
   def root_scene, do: :sys.get_state(Process.whereis(Quillex.RootScene))
 

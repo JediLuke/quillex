@@ -61,6 +61,21 @@ defmodule Quillex.RootScene.State do
             # Entering the mode gives the keyboard to the list, which is there
             # only once ViewStore has answered.
             changes_take_keyboard?: false,
+            # How the editor area shows the file being compared:
+            #   :off       - the editor, as ever
+            #   :both      - base and working copy side by side
+            #   :base_only - the file is gone from the working copy
+            #   {:message, sentence} - it cannot be shown as text
+            # Under the last two the document is covered, and must not type.
+            # See Quillex.GUI.Comparison. `diff` is what that is made from:
+            # DiffStore's snapshot, less what changes with each keystroke.
+            compare: :off,
+            diff: %{path: nil, state: :none, left: nil, right: nil, sizes: nil},
+            # A file on its way to being shown, and where to go in it:
+            # %{path:, at: :first | :last} (its first change, or its last).
+            landing: nil,
+            # The change that was chosen and could not be opened: %{path:, reason:}.
+            unopened: nil,
             # Project search: layout flag mirrors ViewStore; the snapshot
             # (query, scope, results) mirrors ProjectSearchStore.
             show_project_search: false,
@@ -78,7 +93,8 @@ defmodule Quillex.RootScene.State do
             # next result replaces it. Double-clicking the tab, or editing the
             # file, promotes it to an ordinary tab and clears this.
             preview_buf_uuid: nil,
-            # Which pane owns the keyboard: :buffer or :side_pane.
+            # Which pane owns the keyboard: :buffer, :side_pane, or :base_pane,
+            # the left side of a comparison.
             #
             # Focus used to be derived twice, in two places that disagreed. The
             # renderizer recreated the buffer pane with `focused: not
@@ -93,6 +109,8 @@ defmodule Quillex.RootScene.State do
             # note on :focus_taken in the scene), so the components report the
             # click and this scene decides who holds the keyboard.
             keyboard_owner: :buffer,
+            # The document was to have it, and is out of sight (see `compare`).
+            keyboard_due?: false,
             # Modal dialogs
             show_file_picker: false,
             show_unsaved_prompt: false,
