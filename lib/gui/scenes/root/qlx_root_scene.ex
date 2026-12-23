@@ -1145,19 +1145,22 @@ defmodule Quillex.RootScene do
     old_state = scene.assigns.state
     state = %{old_state | diff: shown}
 
-    # The pane is told whether it can be typed in, the menu what can be done, and
-    # there are other buttons between the sides, or none.
+    # Of the same two sides it may be another pair now, the index and the file or
+    # HEAD and the index: the pane is told whether it can be typed in, the menu what
+    # can be done, and there are other buttons between them. Never drawn with a
+    # layout that is not this diff's.
+    other_pair? =
+      Renderizer.working_copy?(state) != Renderizer.working_copy?(old_state) or
+        Renderizer.margin_actions(state) != Renderizer.margin_actions(old_state)
+
     scene =
-      if Renderizer.working_copy?(state) != Renderizer.working_copy?(old_state) or
-           Renderizer.margin_actions(state) != Renderizer.margin_actions(old_state) do
+      if other_pair? and compare_layout(state) == state.compare do
         scene = render_snapshot(scene, state)
         replace_menus(scene, old_state)
         scene
       else
-        assign(scene, state: state)
+        scene |> assign(state: state) |> recompare()
       end
-
-    scene = recompare(scene)
 
     # Another document on either side comes at its own place. The working
     # copy's is the one the user knows; the base goes to it.
@@ -5276,19 +5279,21 @@ defmodule Quillex.RootScene do
 
   # The editor area follows the diff, the open document and the list.
   defp recompare(scene) do
-    %{diff: diff, vcs: vcs} = state = scene.assigns.state
+    state = scene.assigns.state
+
+    case compare_layout(state) do
+      same when same == state.compare -> scene
+      compare -> put_compare(scene, compare)
+    end
+  end
+
+  defp compare_layout(%{diff: diff, vcs: vcs} = state) do
     change = Enum.find(vcs.changes, &(Change.key(&1) == {diff.area, diff.path}))
     active_is_change? = diff.state == :waiting and active_change(state) != nil
 
-    layout =
-      case {diff, state.unopened} do
-        {%{state: :waiting, path: path}, %{path: path, reason: reason}} -> {:message, reason}
-        _ -> Comparison.layout(state.compare, diff, change, active_is_change?)
-      end
-
-    case layout do
-      same when same == state.compare -> scene
-      compare -> put_compare(scene, compare)
+    case {diff, state.unopened} do
+      {%{state: :waiting, path: path}, %{path: path, reason: reason}} -> {:message, reason}
+      _ -> Comparison.layout(state.compare, diff, change, active_is_change?)
     end
   end
 

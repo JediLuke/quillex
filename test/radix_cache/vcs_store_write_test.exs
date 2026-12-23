@@ -42,6 +42,15 @@ defmodule Quillex.RadixCache.VcsStoreWriteTest do
 
   defp settled do
     :ok = VcsStore.await_idle()
+    published()
+    # The editor chooses the file it shows when it hears of a new list; not after
+    # a test has chosen another.
+    if scene = Process.whereis(Quillex.RootScene), do: :sys.get_state(scene)
+    published()
+  end
+
+  # Subscribing waits for what the store has published to be passed on.
+  defp published do
     VcsStore.sync()
     Scenic.PubSub.subscribe(Quillex.RadixCache.Sources.vcs())
     VcsStore.get_state()
@@ -281,6 +290,35 @@ defmodule Quillex.RadixCache.VcsStoreWriteTest do
       VcsStore.unstage({:part, part})
       shown(:index, 1)
       assert ScratchRepo.staged(scratch, "a.txt") == "1\n2\n3\nFOUR\n"
+    end
+
+    test "of a file that is gone it is known too which of the two is on show", c do
+      ScratchRepo.delete(c.scratch, "b.txt")
+      VcsStore.refresh()
+      settled()
+      VcsStore.select("b.txt", :unstaged)
+      gone(:unstaged, :working_copy)
+
+      VcsStore.stage({:files, [change(settled(), :unstaged, "b.txt")]})
+      settled()
+      VcsStore.select("b.txt", :staged)
+      gone(:staged, :index)
+    end
+
+    defp gone(area, target, tries \\ 300) do
+      settled()
+
+      case DiffStore.get_state() do
+        %{path: "b.txt", state: {:unshowable, :absent}, area: ^area, target: ^target} ->
+          :ok
+
+        view when tries == 0 ->
+          flunk("not #{inspect({area, target})}: #{inspect(view)}")
+
+        _not_yet ->
+          Process.sleep(10)
+          gone(area, target, tries - 1)
+      end
     end
 
     test "after a commit, a staged file on show gives way to the file itself", c do

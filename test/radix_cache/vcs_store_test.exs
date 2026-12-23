@@ -45,6 +45,10 @@ defmodule Quillex.RadixCache.VcsStoreTest do
   defp settled do
     :ok = VcsStore.await_idle()
     published()
+    # The editor closes its own question about the last test's base when it hears
+    # of another repository; not after this one has started looking a name up.
+    if scene = Process.whereis(Quillex.RootScene), do: :sys.get_state(scene)
+    published()
   end
 
   defp published do

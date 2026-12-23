@@ -705,7 +705,17 @@ defmodule Quillex.RadixCache.DiffStore do
     %{state | aligned: nil}
     |> stop_comparing()
     |> decorate(base, nil)
-    |> publish(Map.merge(no_changes(), %{state: shown, left: left(state), right: nil}))
+    # Of the same file it may be the other of its two entries that is shown now.
+    |> publish(
+      Map.merge(no_changes(), %{
+        path: state.wanted.path,
+        area: state.wanted.area,
+        target: target(state.wanted),
+        state: shown,
+        left: left(state),
+        right: nil
+      })
+    )
     |> notify_waiters()
   end
 
