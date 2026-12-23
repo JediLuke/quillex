@@ -16,11 +16,101 @@ defmodule Quillex.FindSpex do
 
   alias ScenicMcp.Query
   alias ScenicMcp.Probes
+  alias Quillex.TestHelpers.ScriptInspector
 
   defp pane_pid do
     root = :sys.get_state(Process.whereis(Quillex.RootScene))
     {:ok, child} = Scenic.Scene.child(root, :buffer_pane)
     if is_list(child), do: List.first(child), else: child
+  end
+
+  # "Closed" is checked on two sides (QA B-287): the bar stops drawing (its
+  # "Aa" Match Case toggle is drawn by nothing else), and a letter typed next
+  # lands in the BUFFER. Typing alone proved nothing: with the bar still open
+  # the letter goes into its query, which is drawn text too.
+  defp wait_for_bar_gone(deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    cond do
+      not Query.text_visible?("Aa") -> :gone
+      System.monotonic_time(:millisecond) >= deadline -> :still_drawn
+      true -> wait_again(fn -> wait_for_bar_gone(deadline) end)
+    end
+  end
+
+  defp wait_for_bar_drawn(deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    cond do
+      Query.text_visible?("Aa") -> :drawn
+      System.monotonic_time(:millisecond) >= deadline -> :not_drawn
+      true -> wait_again(fn -> wait_for_bar_drawn(deadline) end)
+    end
+  end
+
+  defp active_lines do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+    snapshot.lines
+  end
+
+  defp wait_for_lines(lines, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    current = active_lines()
+
+    cond do
+      current == lines -> current
+      System.monotonic_time(:millisecond) >= deadline -> current
+      true -> wait_again(fn -> wait_for_lines(lines, deadline) end)
+    end
+  end
+
+  defp letter_count(letter) do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+    snapshot.lines |> Enum.join("\n") |> String.graphemes() |> Enum.count(&(&1 == letter))
+  end
+
+  defp wait_for_letter_count(letter, n, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    count = letter_count(letter)
+
+    cond do
+      count == n -> count
+      System.monotonic_time(:millisecond) >= deadline -> count
+      true -> wait_again(fn -> wait_for_letter_count(letter, n, deadline) end)
+    end
+  end
+
+  defp wait_again(retry) do
+    Process.sleep(50)
+    retry.()
+  end
+
+  # The bar draws its match count as one text primitive, "current/total".
+  # Read it whole (QA B-284): `Query.text_visible?` is a substring test over
+  # ALL drawn text, so "3" passed on the gutter's line 3 and "1" on "Ln 1",
+  # whatever the bar said.
+  defp match_count do
+    Enum.find_value(ScriptInspector.extract_rendered_text(), fn text ->
+      case Regex.run(~r/^(\d+)\/(\d+)$/, text) do
+        [_, current, total] -> {String.to_integer(current), String.to_integer(total)}
+        nil -> nil
+      end
+    end)
+  end
+
+  defp wait_for_match_count(ok?, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    count = match_count()
+
+    cond do
+      count != nil and ok?.(count) -> count
+      System.monotonic_time(:millisecond) >= deadline -> count
+      true -> wait_again(fn -> wait_for_match_count(ok?, deadline) end)
+    end
+  end
+
+  defp total_of(total), do: &match?({_, ^total}, &1)
+
+  defp assert_closed_and_typing_reaches_buffer(letter) do
+    assert wait_for_bar_gone() == :gone, "the find bar is still drawn (\"Aa\")"
+    before = letter_count(letter)
+    Probes.send_text(letter)
+
+    assert wait_for_letter_count(letter, before + 1) == before + 1,
+           "#{inspect(letter)} did not reach the buffer: the bar may still hold the keyboard"
   end
 
   setup_all do
@@ -76,6 +166,14 @@ defmodule Quillex.FindSpex do
     scenario "Ctrl+F opens the search bar" do
       given_ "Quillex has launched with some text", context do
         Process.sleep(300)
+        # Close a bar an earlier test left open (QA B-365): a document click
+        # only moves focus, and with the bar still drawn the then_ passed
+        # whatever Ctrl+F did. Ctrl+F first puts the keyboard in the bar
+        # (opening it if it was closed), so the Escape always closes it.
+        Probes.send_keys("f", [:ctrl])
+        Process.sleep(300)
+        Probes.send_keys("escape", [])
+        Process.sleep(100)
         # Click in editor area to ensure focus
         Probes.click(400, 200)
         Process.sleep(100)
@@ -95,6 +193,7 @@ defmodule Quillex.FindSpex do
         Process.sleep(50)
         Probes.send_text("Goodbye World")
         Process.sleep(100)
+        assert wait_for_bar_gone() == :gone, "setup: the find bar was still drawn before Ctrl+F"
         {:ok, context}
       end
 
@@ -138,9 +237,14 @@ defmodule Quillex.FindSpex do
     scenario "Can type search query in search bar" do
       given_ "search bar is open with test content", context do
         Process.sleep(300)
-        # Ensure we have test content
+        # Close any bar left open first (QA B-365): one holding "apple" from
+        # the match-count scenario passed the then_ with no Ctrl+F here.
+        # Ctrl+F puts the keyboard in the bar, so the Escape always closes it.
+        Probes.send_keys("f", [:ctrl])
+        Process.sleep(300)
         Probes.send_keys("escape", [])
         Process.sleep(100)
+        assert wait_for_bar_gone() == :gone, "setup: a find bar left open did not close"
         Probes.send_keys("a", [:ctrl])
         Process.sleep(50)
         Probes.send_keys("backspace", [])
@@ -162,8 +266,15 @@ defmodule Quillex.FindSpex do
       end
 
       then_ "the search query should be visible" do
-        # The pre-filled text should be visible in the search bar
-        assert Query.text_visible?("apple"), "'apple' should be visible in search bar"
+        # The pre-filled text should be visible in the search bar. Read the
+        # query whole and the bar's own count (QA B-365): "apple" is in the
+        # buffer line too, so a substring test passed with no query at all.
+        assert "apple" in ScriptInspector.extract_rendered_text(),
+               "'apple' should be visible in search bar"
+
+        assert match?({_, 3}, wait_for_match_count(total_of(3))),
+               "the bar should count the 3 apples, got #{inspect(match_count())}"
+
         :ok
       end
     end
@@ -198,10 +309,9 @@ defmodule Quillex.FindSpex do
       end
 
       then_ "match count should show '1/3' or similar" do
-        # Should show current match position and total
         # Format is "1/3" for first of three matches
-        assert Query.text_visible?("/3") or Query.text_visible?("3"),
-               "Match count should show 3 matches"
+        count = wait_for_match_count(total_of(3))
+        assert match?({_, 3}, count), "the bar should count 3 matches, it shows #{inspect(count)}"
 
         :ok
       end
@@ -244,20 +354,28 @@ defmodule Quillex.FindSpex do
       end
 
       when_ "we press Enter twice", context do
+        before = wait_for_match_count(total_of(3))
+
+        assert match?({_, 3}, before),
+               "the bar should count 3 matches, it shows #{inspect(before)}"
+
         Probes.send_keys("enter", [])
         Process.sleep(100)
         Probes.send_keys("enter", [])
         Process.sleep(100)
-        {:ok, context}
+        {:ok, Map.put(context, :count_before, before)}
       end
 
-      then_ "match counter should update" do
-        # After pressing Enter twice from match 1, should be at match 3
-        # (or wrapped around depending on implementation)
-        assert Query.text_visible?("/3") or Query.text_visible?("3"),
-               "Should still show 3 total matches"
+      then_ "match counter should update", context do
+        # Two steps forward from match n, wrapping after the last.
+        {current, 3} = context.count_before
+        expected = {rem(current + 1, 3) + 1, 3}
+        count = wait_for_match_count(&(&1 == expected))
 
-        :ok
+        assert count == expected,
+               "from #{current}/3, Enter twice should show #{inspect(expected)}, it shows #{inspect(count)}"
+
+        {:ok, context}
       end
     end
   end
@@ -298,17 +416,27 @@ defmodule Quillex.FindSpex do
       end
 
       when_ "we press Shift+Enter", context do
+        before = wait_for_match_count(total_of(3))
+
+        assert match?({_, 3}, before),
+               "the bar should count 3 matches, it shows #{inspect(before)}"
+
         Probes.send_keys("enter", [:shift])
         Process.sleep(200)
-        {:ok, context}
+        {:ok, Map.put(context, :count_before, before)}
       end
 
-      then_ "we should move to previous match" do
-        # Match position should have changed, but still show 3 total
-        assert Query.text_visible?("/3") or Query.text_visible?("3"),
-               "Should still show 3 total matches"
+      then_ "we should move to previous match", context do
+        # One step back from match n, wrapping before the first (one back
+        # is two forward, mod 3).
+        {current, 3} = context.count_before
+        expected = {rem(current + 1, 3) + 1, 3}
+        count = wait_for_match_count(&(&1 == expected))
 
-        :ok
+        assert count == expected,
+               "from #{current}/3, Shift+Enter should show #{inspect(expected)}, it shows #{inspect(count)}"
+
+        {:ok, context}
       end
     end
   end
@@ -326,6 +454,9 @@ defmodule Quillex.FindSpex do
         # Make sure search bar is open
         Probes.send_keys("f", [:ctrl])
         Process.sleep(300)
+        # Checked (QA B-365): run first, or after a test that closed it, the
+        # bar was never open, and the then_ passed with Escape doing nothing.
+        assert wait_for_bar_drawn() == :drawn, "setup: Ctrl+F did not draw the find bar"
         {:ok, context}
       end
 
@@ -339,12 +470,7 @@ defmodule Quillex.FindSpex do
         # The close button X should no longer be visible in search bar context
         # (Note: X might still be visible if it's part of regular content)
         # We verify the search bar is closed by checking we can type normally
-        Probes.send_text("Z")
-        Process.sleep(100)
-        # If search bar was closed, Z should appear in main editor
-        assert Query.text_visible?("Z"),
-               "'Z' should be visible in main editor after closing search"
-
+        assert_closed_and_typing_reaches_buffer("Z")
         :ok
       end
     end
@@ -386,9 +512,7 @@ defmodule Quillex.FindSpex do
 
       then_ "the search bar should be closed" do
         # Verify by typing - should go to main editor
-        Probes.send_text("Q")
-        Process.sleep(100)
-        assert Query.text_visible?("Q"), "'Q' should be visible in main editor"
+        assert_closed_and_typing_reaches_buffer("Q")
         :ok
       end
     end
@@ -428,10 +552,14 @@ defmodule Quillex.FindSpex do
       end
 
       then_ "the query should be 'te'" do
-        # After deleting 2 chars from "test", should have "te"
-        # Hard to verify directly, but search results should change
-        # "te" matches "testing" and "test"
-        Process.sleep(100)
+        # This step used to be a bare sleep (QA B-282). The query field is
+        # its own drawn text, so "te" must be drawn whole; the count alone
+        # can't tell "te" from "test" (each matches "testing" and "test").
+        count = wait_for_match_count(total_of(2))
+        assert match?({_, 2}, count), "the bar should count 2 matches, it shows #{inspect(count)}"
+
+        shown = ScriptInspector.extract_rendered_text()
+        assert "te" in shown, "the query should read \"te\"; drawn: #{inspect(shown)}"
         :ok
       end
     end
@@ -524,13 +652,16 @@ defmodule Quillex.FindSpex do
   end
 
   spex "Find Case Sensitivity",
-    description: "Validates case-sensitive search behavior",
+    description: "Validates that a plain find ignores case (Match Case is spex 51)",
     tags: [:phase_6, :find, :case] do
     # =========================================================================
-    # 11. CASE SENSITIVE SEARCH
+    # 11. CASE-INSENSITIVE BY DEFAULT
     # =========================================================================
 
-    scenario "Search is case-sensitive" do
+    # This claimed "case-sensitive" and passed on any drawn "1" (QA B-284),
+    # while the bar showed 1/3: Match Case starts OFF, as in Sublime. The
+    # toggle itself is driven by mouse in 51_find_options_spex.exs.
+    scenario "Search ignores case until Match Case is on" do
       given_ "we have 'Hello' and 'hello' in text", context do
         Process.sleep(300)
         Probes.send_keys("escape", [])
@@ -552,10 +683,11 @@ defmodule Quillex.FindSpex do
         {:ok, context}
       end
 
-      then_ "only lowercase 'hello' should match" do
-        # Should find exactly 1 match (the lowercase one)
-        assert Query.text_visible?("1") or Query.text_visible?("/1"),
-               "Should find 1 lowercase match"
+      then_ "Hello, hello and HELLO should all match" do
+        count = wait_for_match_count(total_of(3))
+
+        assert match?({_, 3}, count),
+               "a plain find should match all three cases, the bar shows #{inspect(count)}"
 
         :ok
       end
@@ -595,9 +727,14 @@ defmodule Quillex.FindSpex do
         # Close search and check editor content
         Probes.send_keys("escape", [])
         Process.sleep(100)
-        # Editor should still have "Original text", not "searchOriginal text"
-        assert Query.text_visible?("Original text"), "Original text should be unchanged"
-        refute Query.text_visible?("searchOriginal"), "Typed text should not have gone to editor"
+        # Editor should still have "Original text", not "searchOriginal text".
+        # Exact lines (QA B-365): a leaked "search" lands at the END, as
+        # "Original textsearch", which both substring checks let through.
+        lines = wait_for_lines(["Original text"])
+
+        assert lines == ["Original text"],
+               "Typed text should not have gone to editor: #{inspect(lines)}"
+
         :ok
       end
     end

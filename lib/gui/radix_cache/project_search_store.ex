@@ -199,6 +199,12 @@ defmodule Quillex.RadixCache.ProjectSearchStore do
      %{
        view: @initial,
        raw_files: [],
+       # The {query, backend opts} `raw_files` were found with. For 150 ms
+       # after a keystroke, and until the new search reports, the rows on
+       # screen answer the PREVIOUS query; a Replace splices those rows, so it
+       # must use their query. The one in the box crashed the store when it
+       # did not compile, or matched elsewhere (QA B-138).
+       raw_search: nil,
        task: nil,
        task_query: nil,
        partial_ref: nil,
@@ -298,8 +304,10 @@ defmodule Quillex.RadixCache.ProjectSearchStore do
   def handle_cast(:refresh_dirty, %{view: %{root: nil}} = state), do: {:noreply, state}
   def handle_cast(:refresh_dirty, %{view: %{query: ""}} = state), do: {:noreply, state}
 
-  def handle_cast(:refresh_dirty, %{view: view} = state) do
-    raw = Project.refresh_dirty(state.raw_files, view.root, view.query, backend_opts(view))
+  def handle_cast(:refresh_dirty, %{raw_search: nil} = state), do: {:noreply, state}
+
+  def handle_cast(:refresh_dirty, %{view: view, raw_search: {query, opts}} = state) do
+    raw = Project.refresh_dirty(state.raw_files, view.root, query, opts)
     {:noreply, publish_visible(%{state | raw_files: raw}, view)}
   end
 
@@ -352,7 +360,8 @@ defmodule Quillex.RadixCache.ProjectSearchStore do
   # pane draws these rows faded, under a "searching…" line, which is what a
   # provisional answer should look like.
   def handle_info({:partial_results, ref, partial}, %{partial_ref: ref} = state) do
-    {:noreply, publish_visible(%{state | raw_files: partial}, state.view)}
+    {:noreply,
+     publish_visible(%{state | raw_files: partial, raw_search: state.task_query}, state.view)}
   end
 
   # A report from a search that has been superseded. Dropped, ref and all —
@@ -392,19 +401,19 @@ defmodule Quillex.RadixCache.ProjectSearchStore do
           {:ok, files} = result
           elapsed = System.monotonic_time(:millisecond) - state.started_at
 
-          %{state | task: nil, partial_ref: nil, raw_files: files}
+          %{state | task: nil, partial_ref: nil, raw_files: files, raw_search: state.task_query}
           |> publish_visible(state.view, elapsed)
 
         match?({:error, {:bad_pattern, _}}, result) ->
           {:error, {:bad_pattern, message}} = result
 
-          %{state | task: nil, partial_ref: nil, raw_files: []}
+          %{state | task: nil, partial_ref: nil, raw_files: [], raw_search: nil}
           |> publish(%{state.view | files: [], status: :idle, error: message})
 
         true ->
           {:error, reason} = result
 
-          %{state | task: nil, partial_ref: nil, raw_files: []}
+          %{state | task: nil, partial_ref: nil, raw_files: [], raw_search: nil}
           |> publish(%{state.view | files: [], status: {:error, reason}})
       end
 
@@ -461,7 +470,7 @@ defmodule Quillex.RadixCache.ProjectSearchStore do
   defp run_search_now(%{view: %{query: "", root: _}} = state) do
     state = cancel_task(state)
 
-    %{state | raw_files: []}
+    %{state | raw_files: [], raw_search: nil}
     |> publish(%{state.view | files: [], filename_matches: [], status: :idle})
     |> notify_waiters()
   end
@@ -550,15 +559,54 @@ defmodule Quillex.RadixCache.ProjectSearchStore do
   defp do_replace(state, [], _replacement), do: state
 
   defp do_replace(state, files, replacement) do
-    {:ok, %{files: n_files, matches: n_matches}} = Project.replace_matches(files, replacement)
+    {query, opts} = state.raw_search
 
-    Quillex.RadixCache.ViewStore.show_status(
-      "Replaced #{n_matches} #{plural(n_matches, "match", "matches")} in #{n_files} #{plural(n_files, "file", "files")}",
-      :info
-    )
+    {:ok,
+     %{
+       files: n_files,
+       matches: n_matches,
+       skipped: n_skipped,
+       unsaved: n_unsaved,
+       failed: failed
+     }} =
+      Project.replace_matches(
+        files,
+        replacement,
+        {query, Keyword.take(opts, [:case_sensitive, :regex])}
+      )
+
+    replaced =
+      "Replaced #{n_matches} #{plural(n_matches, "match", "matches")} in #{n_files} #{plural(n_files, "file", "files")}"
+
+    # QA B-104: a file changed on disk since the search keeps those matches;
+    # the search below shows where they are now. QA B-128: a file that could
+    # not be read or written is named, with the reason.
+    notes =
+      Enum.reject(
+        [
+          n_skipped > 0 && "skipped #{n_skipped} that changed on disk since the search",
+          # QA B-077: an open file is changed in its tab, not written.
+          n_unsaved > 0 &&
+            "#{n_unsaved} open #{plural(n_unsaved, "file", "files")} changed in #{plural(n_unsaved, "its tab", "their tabs")}, not saved",
+          failed != [] && "couldn't write #{Enum.map_join(failed, ", ", &write_failure/1)}"
+        ],
+        &(&1 == false)
+      )
+
+    severity =
+      cond do
+        failed != [] -> :error
+        n_skipped > 0 -> :warning
+        true -> :info
+      end
+
+    Quillex.RadixCache.ViewStore.show_status(Enum.join([replaced | notes], "; "), severity)
 
     run_search_now(state)
   end
+
+  defp write_failure({path, reason}),
+    do: "#{Path.basename(path)} (#{Quillex.Files.TextFile.describe_error(reason)})"
 
   # Reviewed/skipped matches remain visible. The same rows support interactive
   # navigation and batch review; hiding a skipped row made the latter

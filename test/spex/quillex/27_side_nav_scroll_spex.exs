@@ -91,7 +91,12 @@ defmodule Quillex.SideNavScrollSpex do
     # The sidebar runs from below the top bar to the bottom of the window, so
     # it is shorter than the window itself. Clearing the full window height is
     # a deliberately conservative way to guarantee the content overflows it.
-    rows = all_rows()
+    # Only rows actually drawn: the semantic index keeps a collapsed folder's
+    # child ids, which overstated the span (the loop stopped on a tree 830 px
+    # tall in a 1138 px sidebar, run 107) and made a collapsed folder look
+    # expanded (QA B-279).
+    drawn = ScriptInspector.extract_rendered_text()
+    rows = Enum.filter(all_rows(), fn {id, _top} -> Path.basename(path_of(id)) in drawn end)
     span = rendered_span(rows)
 
     if span > viewport_h do
@@ -149,13 +154,19 @@ defmodule Quillex.SideNavScrollSpex do
   # inside them are registered as {:row_click, path} tuples and match the same
   # regex — counting those doubled the apparent row count and broke atom-only
   # helpers, so keep just the atoms.
+  #
+  # Tops are WINDOW coordinates: a row group is compiled from the navigator's
+  # own graph, so its screen_bounds are local to the navigator, which sits below
+  # the top bar and the path header. Clicking a local top landed rows above the
+  # directory measured (QA B-279); `screen_centre/1` projects it.
   defp all_rows do
     SemanticProbe.ids(~r/row_/)
     |> Map.fetch!(:index)
     |> Enum.filter(&(is_atom(&1) and String.starts_with?(Atom.to_string(&1), "row_")))
     |> Enum.map(fn id ->
-      %{entry: %{screen_bounds: %{top: top}}} = SemanticProbe.dump(id)
-      {id, top}
+      %{entry: %{screen_bounds: %{height: height}}} = SemanticProbe.dump(id)
+      {:ok, {_x, centre_y}} = SemanticProbe.screen_centre(id)
+      {id, centre_y - height / 2}
     end)
   end
 
@@ -211,8 +222,13 @@ defmodule Quillex.SideNavScrollSpex do
                  {:color, {:color_rgba, {185, 190, 205, 255}}}
 
         # Keep the bar away from the navigator's outer edge, where the pane
-        # border and resize grip otherwise make it look absent.
-        assert Scenic.Primitive.get_transform(scrollbar_group, :translate) == {236, 2}
+        # border and resize grip otherwise make it look absent: the 12 px bar
+        # sits 2 px in from the pane's right edge, however wide the pane is
+        # (a fixed x pinned a 250 px pane long after it grew, QA B-181).
+        {nav_width, _} = state.frame.size.box
+
+        assert Scenic.Primitive.get_transform(scrollbar_group, :translate) ==
+                 {nav_width - 14, 2}
 
         assert Scenic.Primitive.get_style(content_scissor, :scissor) ==
                  state.frame.size.box
@@ -269,6 +285,15 @@ defmodule Quillex.SideNavScrollSpex do
         Probes.send_scroll(20, 0, @nav_x, @nav_y)
         Process.sleep(500)
 
+        # The horizontal scrollbar is drawn only while some row is wider than
+        # the pane. Without one a sideways wheel is rightly a no-op, which from
+        # outside looks exactly like the bug (QA B-187: a leaked wide pane).
+        assert match?(
+                 %{entry: %{screen_bounds: _}},
+                 SemanticProbe.dump({:scrollbar_x_track, :default})
+               ),
+               "no row is wider than the navigator; scrolling sideways would be vacuous"
+
         {:ok, Map.put(context, :before, nav_rows())}
       end
 
@@ -310,11 +335,13 @@ defmodule Quillex.SideNavScrollSpex do
       when_ "we grab its vertical thumb and drag it downward", context do
         {_, viewport_h} = Quillex.TestHelpers.ViewportResizer.viewport_size()
 
-        %{entry: %{screen_bounds: %{left: left, top: top, width: width}}} =
-          SemanticProbe.dump({:scrollbar_y_thumb, :default})
-
-        x = left + width / 2
-        grab_y = @top_bar_h + top + 10
+        # The thumb's bounds are local to the navigator: project them to the
+        # window. Adding a fixed top-bar height pressed above the thumb once
+        # the navigator moved down (QA B-186).
+        thumb = {:scrollbar_y_thumb, :default}
+        %{entry: %{screen_bounds: %{height: height}}} = SemanticProbe.dump(thumb)
+        {:ok, {x, centre_y}} = SemanticProbe.screen_centre(thumb)
+        grab_y = centre_y - height / 2 + 10
         drop_y = trunc(viewport_h * 0.55)
 
         Probes.mouse_down(x, grab_y)
@@ -353,12 +380,20 @@ defmodule Quillex.SideNavScrollSpex do
       end
 
       when_ "we click the track well below its thumb", context do
-        {_, viewport_h} = Quillex.TestHelpers.ViewportResizer.viewport_size()
+        # Halfway through the empty track below the thumb, both projected to
+        # the window: a fixed 3/4 of the window height can land ON a thumb
+        # that fills most of a barely overflowing track (QA B-186).
+        track = {:scrollbar_y_track, :default}
+        thumb = {:scrollbar_y_thumb, :default}
+        %{entry: %{screen_bounds: %{height: track_h}}} = SemanticProbe.dump(track)
+        %{entry: %{screen_bounds: %{height: thumb_h}}} = SemanticProbe.dump(thumb)
+        {:ok, {x, track_cy}} = SemanticProbe.screen_centre(track)
+        {:ok, {_x, thumb_cy}} = SemanticProbe.screen_centre(thumb)
+        thumb_bottom = thumb_cy + thumb_h / 2
+        track_bottom = track_cy + track_h / 2
+        assert thumb_bottom < track_bottom, "setup: the thumb fills the whole track"
 
-        %{entry: %{screen_bounds: %{left: left, width: width}}} =
-          SemanticProbe.dump({:scrollbar_y_track, :default})
-
-        Probes.click(left + width / 2, trunc(viewport_h * 0.75))
+        Probes.click(x, trunc(thumb_bottom + (track_bottom - thumb_bottom) / 2))
         Process.sleep(600)
         {:ok, context}
       end

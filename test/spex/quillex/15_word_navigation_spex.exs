@@ -1,9 +1,9 @@
 defmodule Quillex.WordNavigationSpex do
   @moduledoc """
-  Phase 15: Word Navigation — Ctrl+Left / Ctrl+Shift+Zight
+  Phase 15: Word Navigation — Ctrl+Left / Ctrl+Right
 
   Validates that word-boundary cursor movement works end-to-end:
-  - Ctrl+Shift+Zight  — jump forward to the start of the next word
+  - Ctrl+Right  — jump forward to the start of the next word
   - Ctrl+Left   — jump backward to the start of the current/previous word
 
   The underlying logic lives in `Quillex.Buffer.Utils.next_word_coords/1` and
@@ -14,13 +14,14 @@ defmodule Quillex.WordNavigationSpex do
   Column arithmetic: all columns are 1-based.
   For the line "hello world":
     col 1  = 'h', col 6 = ' ', col 7 = 'w', col 12 = past-end
-  Ctrl+Shift+Zight from col 1 → col 7 (skip "hello", skip " ", land at "world")
-  Ctrl+Shift+Zight from col 7 → col 12 (skip "world", no further spaces)
+  Ctrl+Right from col 1 → col 7 (skip "hello", skip " ", land at "world")
+  Ctrl+Right from col 7 → col 12 (skip "world", no further spaces)
   Ctrl+Left  from col 7 → col 1  (skip " ", skip "hello", land at col 1)
   """
   use SexySpex
 
   alias ScenicMcp.Probes
+  alias Quillex.TestHelpers.RealKeys
   alias Quillex.TestHelpers.SemanticHelpers
 
   setup_all do
@@ -70,7 +71,7 @@ defmodule Quillex.WordNavigationSpex do
       Process.sleep(400)
       # If the buffer was dirty, a dialog appeared — discard changes and close.
       if ScenicMcp.Query.text_visible?("Unsaved Changes") do
-        Probes.send_keys("d", [])
+        Probes.click_element("unsaved_prompt_btn_discard")
         Process.sleep(400)
       end
 
@@ -114,14 +115,13 @@ defmodule Quillex.WordNavigationSpex do
   end
 
   # ===========================================================================
-  # Ctrl+Shift+Zight — forward word jump
+  # Ctrl+Right — forward word jump
   # ===========================================================================
 
-  spex "Word Navigation - Ctrl+Shift+Zight jumps to the next word",
-    description:
-      "Ctrl+Shift+Zight advances the cursor over the current word and the following spaces",
+  spex "Word Navigation - Ctrl+Right jumps to the next word",
+    description: "Ctrl+Right advances the cursor over the current word and the following spaces",
     tags: [:word_navigation, :ctrl_right, :cursor_movement] do
-    scenario "Ctrl+Shift+Zight from the start of 'hello world' moves to col 7 (start of 'world')",
+    scenario "Ctrl+Right from the start of 'hello world' moves to col 7 (start of 'world')",
              _context do
       given_ "the buffer contains 'hello world' with cursor at col 1", context do
         reset_to_empty_single_buffer()
@@ -137,7 +137,7 @@ defmodule Quillex.WordNavigationSpex do
         {:ok, Map.put(context, :start_pos, start_pos)}
       end
 
-      when_ "we press Ctrl+Shift+Zight once", context do
+      when_ "we press Ctrl+Right once", context do
         Probes.send_keys("right", [:ctrl])
         {:ok, context}
       end
@@ -146,13 +146,13 @@ defmodule Quillex.WordNavigationSpex do
         {:ok, pos} = wait_for_cursor({1, 7})
 
         assert pos == {1, 7},
-               "Ctrl+Shift+Zight from col 1 on 'hello world' should land at col 7, got #{inspect(pos)}"
+               "Ctrl+Right from col 1 on 'hello world' should land at col 7, got #{inspect(pos)}"
 
         :ok
       end
     end
 
-    scenario "Ctrl+Shift+Zight from the start of 'world' advances to the line end", _context do
+    scenario "Ctrl+Right from the start of 'world' advances to the line end", _context do
       given_ "the buffer contains 'hello world' with cursor at col 7 (start of 'world')",
              context do
         reset_to_empty_single_buffer()
@@ -165,7 +165,7 @@ defmodule Quillex.WordNavigationSpex do
         {:ok, context}
       end
 
-      when_ "we press Ctrl+Shift+Zight again", context do
+      when_ "we press Ctrl+Right again", context do
         Probes.send_keys("right", [:ctrl])
         {:ok, context}
       end
@@ -188,7 +188,7 @@ defmodule Quillex.WordNavigationSpex do
       end
     end
 
-    scenario "Ctrl+Shift+Zight skips leading spaces and lands on the first letter of the next word",
+    scenario "Ctrl+Right skips leading spaces and lands on the first letter of the next word",
              _context do
       given_ "the buffer contains '  foo  bar' (leading spaces) with cursor at col 1", context do
         reset_to_empty_single_buffer()
@@ -200,7 +200,7 @@ defmodule Quillex.WordNavigationSpex do
         {:ok, context}
       end
 
-      when_ "we press Ctrl+Shift+Zight once", context do
+      when_ "we press Ctrl+Right once", context do
         Probes.send_keys("right", [:ctrl])
         {:ok, context}
       end
@@ -216,10 +216,10 @@ defmodule Quillex.WordNavigationSpex do
         case pos do
           {1, col} ->
             assert col > 1,
-                   "Ctrl+Shift+Zight should move cursor forward from col 1, got #{inspect(pos)}"
+                   "Ctrl+Right should move cursor forward from col 1, got #{inspect(pos)}"
 
           other ->
-            flunk("Expected cursor on line 1 after Ctrl+Shift+Zight, got #{inspect(other)}")
+            flunk("Expected cursor on line 1 after Ctrl+Right, got #{inspect(other)}")
         end
 
         :ok
@@ -294,17 +294,112 @@ defmodule Quillex.WordNavigationSpex do
         :ok
       end
     end
+
+    # The caret at the end of a line is one past the last character. A
+    # one-character last word used to be skipped from there (QA B-062).
+    scenario "Ctrl+Left at the end of 'a b if x {' lands before '{'", _context do
+      given_ "the buffer contains 'a b if x {' with the caret at its end", context do
+        reset_to_empty_single_buffer()
+        Probes.send_text("a b if x {")
+        Process.sleep(200)
+        {:ok, _} = wait_for_cursor({1, 11})
+        {:ok, context}
+      end
+
+      when_ "Ctrl+Left is pressed once", context do
+        RealKeys.chord(:key_left, [:ctrl])
+        {:ok, context}
+      end
+
+      then_ "the caret is at col 10, before '{'" do
+        assert {:ok, {1, 10}} == wait_for_cursor({1, 10}),
+               "Ctrl+Left from the end skipped the one-character word: " <>
+                 inspect(SemanticHelpers.get_cursor_position())
+
+        :ok
+      end
+    end
+
+    scenario "Ctrl+Backspace at the end of 'a b' deletes only 'b'", _context do
+      given_ "the buffer contains 'a b' with the caret at its end", context do
+        reset_to_empty_single_buffer()
+        Probes.send_text("a b")
+        Process.sleep(200)
+        {:ok, _} = wait_for_cursor({1, 4})
+        {:ok, context}
+      end
+
+      when_ "Ctrl+Backspace is pressed once", context do
+        RealKeys.chord(:key_backspace, [:ctrl])
+        {:ok, context}
+      end
+
+      then_ "the line reads 'a ' and the caret is after the space" do
+        {:ok, pos} = wait_for_cursor({1, 3})
+        text = SemanticHelpers.with_viewport(&SemanticHelpers.get_buffer_text/1)
+
+        assert {pos, text} == {{1, 3}, {:ok, "a "}},
+               "Ctrl+Backspace at the end of 'a b': caret #{inspect(pos)}, text #{inspect(text)}"
+
+        :ok
+      end
+    end
+
+    # Only " " used to break words, so this emptied the line (QA B-066).
+    scenario "Ctrl+Backspace at the end of 'foo<TAB>bar' deletes only 'bar'", _context do
+      given_ "the buffer holds 'foo', a Tab key press, 'bar'", context do
+        reset_to_empty_single_buffer()
+        Probes.send_text("foo")
+        Process.sleep(100)
+        RealKeys.key(:key_tab)
+        Process.sleep(100)
+        Probes.send_text("bar")
+        Process.sleep(200)
+        assert wait_for_lines(["foo\tbar"]), "typed: #{inspect(only_buffer_lines())}"
+        {:ok, context}
+      end
+
+      when_ "Ctrl+Backspace is pressed once", context do
+        RealKeys.chord(:key_backspace, [:ctrl])
+        {:ok, context}
+      end
+
+      then_ "the line reads 'foo<TAB>'" do
+        assert wait_for_lines(["foo\t"]),
+               "Ctrl+Backspace at the end of 'foo<TAB>bar' left #{inspect(only_buffer_lines())}"
+
+        :ok
+      end
+    end
+  end
+
+  defp only_buffer_lines do
+    [ref] = Quillex.Buffer.list()
+    {:ok, buf} = Quillex.Buffer.fetch(ref)
+    buf.lines
+  end
+
+  defp wait_for_lines(lines, attempts \\ 20)
+  defp wait_for_lines(_lines, 0), do: false
+
+  defp wait_for_lines(lines, attempts) do
+    if only_buffer_lines() == lines do
+      true
+    else
+      Process.sleep(100)
+      wait_for_lines(lines, attempts - 1)
+    end
   end
 
   # ===========================================================================
-  # Round-trip: Ctrl+Shift+Zight then Ctrl+Left
+  # Round-trip: Ctrl+Right then Ctrl+Left
   # ===========================================================================
 
-  spex "Word Navigation - Ctrl+Shift+Zight then Ctrl+Left returns to original word start",
+  spex "Word Navigation - Ctrl+Right then Ctrl+Left returns to original word start",
     description:
-      "Pressing Ctrl+Shift+Zight and then Ctrl+Left forms a round-trip back to the word start",
+      "Pressing Ctrl+Right and then Ctrl+Left forms a round-trip back to the word start",
     tags: [:word_navigation, :round_trip, :cursor_movement] do
-    scenario "Ctrl+Shift+Zight then Ctrl+Left on 'foo bar' returns to col 1", _context do
+    scenario "Ctrl+Right then Ctrl+Left on 'foo bar' returns to col 1", _context do
       given_ "the buffer contains 'foo bar' with cursor at col 1", context do
         reset_to_empty_single_buffer()
         Probes.send_text("foo bar")
@@ -314,7 +409,7 @@ defmodule Quillex.WordNavigationSpex do
         {:ok, context}
       end
 
-      when_ "we press Ctrl+Shift+Zight then Ctrl+Left", context do
+      when_ "we press Ctrl+Right then Ctrl+Left", context do
         Probes.send_keys("right", [:ctrl])
         Process.sleep(200)
         Probes.send_keys("left", [:ctrl])
@@ -325,7 +420,7 @@ defmodule Quillex.WordNavigationSpex do
         {:ok, pos} = wait_for_cursor({1, 1})
 
         assert pos == {1, 1},
-               "Round-trip Ctrl+Shift+Zight→Ctrl+Left should return to col 1, got #{inspect(pos)}"
+               "Round-trip Ctrl+Right→Ctrl+Left should return to col 1, got #{inspect(pos)}"
 
         :ok
       end
@@ -398,5 +493,144 @@ defmodule Quillex.WordNavigationSpex do
         :ok
       end
     end
+  end
+
+  # ===========================================================================
+  # Line breaks: a word move crosses them (QA B-175)
+  # ===========================================================================
+
+  # Sublime, VS Code and gedit treat a line break as a boundary you can cross:
+  # Ctrl+Left at column 1 goes to the end of the line above, Ctrl+Right at a
+  # line's end to the line below, and Ctrl+Backspace / Ctrl+Delete there join
+  # the lines, as Backspace / Delete do. All five used to do nothing.
+  spex "Word Navigation - word moves cross a line break",
+    description:
+      "Ctrl+arrows, Ctrl+Shift+arrows, Ctrl+Backspace and Ctrl+Delete at a line's edge",
+    tags: [:word_navigation, :line_break, :cursor_movement] do
+    scenario "Ctrl+Left at column 1 goes to the end of the line above", _context do
+      given_ "the buffer holds 'foo' / 'bar' with the caret at the start of 'bar'", context do
+        type_two_lines_caret_at_line_2_start()
+        {:ok, context}
+      end
+
+      when_ "Ctrl+Left is pressed once", context do
+        RealKeys.chord(:key_left, [:ctrl])
+        {:ok, context}
+      end
+
+      then_ "the caret is after 'foo' on line 1" do
+        assert {:ok, {1, 4}} == wait_for_cursor({1, 4}),
+               "Ctrl+Left at column 1 left the caret at " <>
+                 inspect(SemanticHelpers.get_cursor_position())
+
+        :ok
+      end
+    end
+
+    scenario "Ctrl+Right at a line's end goes to the start of the line below", _context do
+      given_ "the buffer holds 'foo' / 'bar' with the caret at the end of 'foo'", context do
+        type_two_lines_caret_at_line_2_start()
+        RealKeys.key(:key_left)
+        {:ok, _} = wait_for_cursor({1, 4})
+        {:ok, context}
+      end
+
+      when_ "Ctrl+Right is pressed once", context do
+        RealKeys.chord(:key_right, [:ctrl])
+        {:ok, context}
+      end
+
+      then_ "the caret is at the start of line 2" do
+        assert {:ok, {2, 1}} == wait_for_cursor({2, 1}),
+               "Ctrl+Right at a line's end left the caret at " <>
+                 inspect(SemanticHelpers.get_cursor_position())
+
+        :ok
+      end
+    end
+
+    scenario "Ctrl+Shift+Right at a line's end selects the line break", _context do
+      given_ "the buffer holds 'foo' / 'bar' with the caret at the end of 'foo'", context do
+        type_two_lines_caret_at_line_2_start()
+        RealKeys.key(:key_left)
+        {:ok, _} = wait_for_cursor({1, 4})
+        {:ok, context}
+      end
+
+      when_ "Ctrl+Shift+Right is pressed once", context do
+        RealKeys.chord(:key_right, [:ctrl, :shift])
+        {:ok, context}
+      end
+
+      then_ "the selection runs from the end of line 1 to the start of line 2" do
+        {:ok, _} = wait_for_cursor({2, 1})
+
+        assert only_buffer_selection() == %{start: {1, 4}, end: {2, 1}},
+               "Ctrl+Shift+Right selected #{inspect(only_buffer_selection())}"
+
+        :ok
+      end
+    end
+
+    scenario "Ctrl+Backspace at column 1 joins the line to the one above", _context do
+      given_ "the buffer holds 'foo' / 'bar' with the caret at the start of 'bar'", context do
+        type_two_lines_caret_at_line_2_start()
+        {:ok, context}
+      end
+
+      when_ "Ctrl+Backspace is pressed once", context do
+        RealKeys.chord(:key_backspace, [:ctrl])
+        {:ok, context}
+      end
+
+      then_ "the buffer is one line 'foobar' with the caret after 'foo'" do
+        assert wait_for_lines(["foobar"]),
+               "Ctrl+Backspace at column 1 left #{inspect(only_buffer_lines())}"
+
+        assert {:ok, {1, 4}} == wait_for_cursor({1, 4})
+        :ok
+      end
+    end
+
+    scenario "Ctrl+Delete at a line's end joins the line below to it", _context do
+      given_ "the buffer holds 'foo' / 'bar' with the caret at the end of 'foo'", context do
+        type_two_lines_caret_at_line_2_start()
+        RealKeys.key(:key_left)
+        {:ok, _} = wait_for_cursor({1, 4})
+        {:ok, context}
+      end
+
+      when_ "Ctrl+Delete is pressed once", context do
+        RealKeys.chord(:key_delete, [:ctrl])
+        {:ok, context}
+      end
+
+      then_ "the buffer is one line 'foobar' with the caret after 'foo'" do
+        assert wait_for_lines(["foobar"]),
+               "Ctrl+Delete at a line's end left #{inspect(only_buffer_lines())}"
+
+        assert {:ok, {1, 4}} == wait_for_cursor({1, 4})
+        :ok
+      end
+    end
+  end
+
+  defp type_two_lines_caret_at_line_2_start do
+    reset_to_empty_single_buffer()
+    Probes.send_text("foo")
+    Process.sleep(100)
+    RealKeys.key(:key_enter)
+    Process.sleep(100)
+    Probes.send_text("bar")
+    Process.sleep(200)
+    assert wait_for_lines(["foo", "bar"]), "typed: #{inspect(only_buffer_lines())}"
+    RealKeys.key(:key_home)
+    {:ok, _} = wait_for_cursor({2, 1})
+  end
+
+  defp only_buffer_selection do
+    [ref] = Quillex.Buffer.list()
+    {:ok, buf} = Quillex.Buffer.fetch(ref)
+    buf.selection
   end
 end

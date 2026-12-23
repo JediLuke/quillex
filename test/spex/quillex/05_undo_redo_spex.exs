@@ -37,6 +37,25 @@ defmodule Quillex.UndoRedoSpex do
     :ok
   end
 
+  # A substring of the screen cannot tell an undo from a no-op ("Hell" is in
+  # "Hello"), so the checks compare the buffer's lines exactly (QA B-286).
+  # Polls up to 1.5 s; returns the lines it last saw, so a failing assert
+  # shows them.
+  defp wait_for_lines(expected, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+
+    cond do
+      snapshot.lines == expected -> snapshot.lines
+      System.monotonic_time(:millisecond) >= deadline -> snapshot.lines
+      true -> wait_again(expected, deadline)
+    end
+  end
+
+  defp wait_again(expected, deadline) do
+    Process.sleep(50)
+    wait_for_lines(expected, deadline)
+  end
+
   spex "Basic Undo - Ctrl+Z",
     description: "Validates that Ctrl+Z undoes the last text change",
     tags: [:phase_5, :undo, :keyboard] do
@@ -70,6 +89,7 @@ defmodule Quillex.UndoRedoSpex do
         Process.sleep(100)
         # After typing "Hello" (5 separate undo points), one undo should give "Hell"
         assert Query.text_visible?("Hell"), "'Hell' should be visible after undo"
+        assert wait_for_lines(["Hell"]) == ["Hell"]
         :ok
       end
     end
@@ -98,6 +118,7 @@ defmodule Quillex.UndoRedoSpex do
         # Hell -> Hel -> He -> H
         assert Query.text_visible?("H"), "'H' should be visible after multiple undos"
         refute Query.text_visible?("Hell"), "'Hell' should not be visible"
+        assert wait_for_lines(["H"]) == ["H"]
         :ok
       end
     end
@@ -158,6 +179,7 @@ defmodule Quillex.UndoRedoSpex do
 
       then_ "'Tes' should be visible" do
         assert Query.text_visible?("Tes"), "'Tes' should be visible after redo"
+        assert wait_for_lines(["Tes"]) == ["Tes"]
         :ok
       end
     end
@@ -179,6 +201,7 @@ defmodule Quillex.UndoRedoSpex do
 
       then_ "'Test' should be fully restored" do
         assert Query.text_visible?("Test"), "'Test' should be visible after second redo"
+        assert wait_for_lines(["Test"]) == ["Test"]
         :ok
       end
     end
@@ -220,6 +243,7 @@ defmodule Quillex.UndoRedoSpex do
         # We had AB, typed X to get ABX, redo should not bring back C
         assert Query.text_visible?("ABX"), "'ABX' should be visible"
         refute Query.text_visible?("ABC"), "'ABC' should not be visible (redo was cleared)"
+        assert wait_for_lines(["ABX"]) == ["ABX"]
         :ok
       end
     end
@@ -379,6 +403,7 @@ defmodule Quillex.UndoRedoSpex do
         assert Query.text_visible?("Sta"), "'Sta' should be visible"
         assert Query.text_visible?("Y"), "'Y' should be visible"
         assert Query.text_visible?("rt"), "'rt' should be visible"
+        assert wait_for_lines(["StaYrt"]) == ["StaYrt"]
         :ok
       end
     end

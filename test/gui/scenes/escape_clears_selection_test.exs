@@ -19,12 +19,14 @@ defmodule Quillex.RootScene.EscapeClearsSelectionTest do
   alias Quillex.RootScene
   alias Quillex.RootScene.State
 
-  # Minimal scene struct the handler under test needs. Clearing a selection
-  # never dirties the buffer, so the tab-bar update short-circuits and no
-  # Scenic internals are touched — a plain map is enough, exactly as in
-  # qlx_root_scene_test.exs.
+  # Minimal scene the handler under test needs. Escape's clear goes to the
+  # document pane (`put_child(:buffer_pane, …)`), not straight to the buffer:
+  # the pane forwards it behind any keystrokes still queued there (QA B-059).
+  # So this test process stands in as the `:buffer_pane` child and receives
+  # the `{:_put_, …}` the real pane would.
   defp scene_with(state_overrides, buffers) do
-    %{
+    %Scenic.Scene{
+      children: %{make_ref() => {:buffer_pane_stub, self(), :buffer_pane, nil}},
       assigns: %{
         state: struct(%State{buffers: buffers}, state_overrides),
         graph: %Scenic.Graph{}
@@ -89,6 +91,11 @@ defmodule Quillex.RootScene.EscapeClearsSelectionTest do
 
     defp escape(scene), do: RootScene.handle_input({:key, {:key_esc, 1, []}}, nil, scene)
 
+    # What the document pane does with a `{:action, a}` put: hand it to the
+    # buffer (TextField `handle_put/2`, store-backed).
+    defp forward(ref, {:action, action}),
+      do: {:ok, _snapshot} = Quillex.Buffer.dispatch(ref, action)
+
     defp selection(ref) do
       {:ok, snapshot} = Quillex.Buffer.fetch(ref)
       {snapshot.selection, snapshot.cursor}
@@ -100,6 +107,10 @@ defmodule Quillex.RootScene.EscapeClearsSelectionTest do
 
       assert {:noreply, _scene} = escape(scene)
 
+      # The clear goes to the document pane, which forwards it to the buffer.
+      assert_receive {:_put_, {:action, :clear_selection} = forwarded}
+      forward(ref, forwarded)
+
       assert {nil, ^cursor_before} = selection(ref)
     end
 
@@ -108,6 +119,7 @@ defmodule Quillex.RootScene.EscapeClearsSelectionTest do
 
       assert {:noreply, _scene} = escape(scene)
 
+      refute_received {:_put_, _}
       assert {%{start: {1, 1}, end: {1, 6}}, _cursor} = selection(ref)
     end
 
@@ -116,15 +128,20 @@ defmodule Quillex.RootScene.EscapeClearsSelectionTest do
 
       assert {:noreply, _scene} = escape(scene)
 
+      refute_received {:_put_, _}
       assert {%{start: {1, 1}, end: {1, 6}}, _cursor} = selection(ref)
     end
 
     test "with nothing selected it is a harmless no-op", %{ref: ref} do
       scene = scene_with(%{active_buf: ref}, [ref])
       assert {:noreply, _} = escape(scene)
+      assert_receive {:_put_, forwarded}
+      forward(ref, forwarded)
       {nil, cursor} = selection(ref)
 
       assert {:noreply, _} = escape(scene)
+      assert_receive {:_put_, forwarded}
+      forward(ref, forwarded)
       assert {nil, ^cursor} = selection(ref)
     end
 
@@ -137,6 +154,7 @@ defmodule Quillex.RootScene.EscapeClearsSelectionTest do
       assert {:noreply, _scene} =
                RootScene.handle_input({:key, {:key_escape, 1, []}}, nil, scene)
 
+      refute_received {:_put_, _}
       assert {%{start: {1, 1}, end: {1, 6}}, _cursor} = selection(ref)
     end
   end

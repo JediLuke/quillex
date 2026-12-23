@@ -97,6 +97,18 @@ defmodule Quillex.Buffer.Process.ReducerTest do
       assert undone.dirty?
     end
 
+    # QA B-154: a key that reaches the buffer while a save is writing is in
+    # the data but not on disk, so it must leave the buffer dirty.
+    test "mark_clean with the written lines keeps an edit made during the write dirty" do
+      typed_during_write = %{buf(["ab"]) | dirty?: true}
+
+      saved = Reducer.process(typed_during_write, {:mark_clean, ["a"]})
+
+      assert saved.clean_data == ["a"]
+      assert saved.dirty?
+      refute Reducer.process(typed_during_write, {:mark_clean, ["ab"]}).dirty?
+    end
+
     test "undo back to the saved baseline clears dirty state" do
       saved = %{
         buf(["saved"], undo_stack: [{["changed"], Cursor.new(1, 1), nil}])
@@ -206,6 +218,25 @@ defmodule Quillex.Buffer.Process.ReducerTest do
     end
   end
 
+  describe "process/2 {:select_range, from, to}" do
+    # A drag keeps the position it was pressed at; Ctrl+Z under it can
+    # shorten the text to fewer lines than that (QA B-363).
+    test "clamps an end that lies past the text to the text's end" do
+      b = buf(["aaa line", "bbb line", ""])
+      b2 = Reducer.process(b, {:select_range, {10, 10}, {2, 5}})
+
+      assert b2.selection == %{start: {3, 1}, end: {2, 5}}
+      assert {b2.cursor.line, b2.cursor.col} == {2, 5}
+    end
+
+    test "clamps a column past the end of its line" do
+      b = buf(["abc", "de"])
+      b2 = Reducer.process(b, {:select_range, {1, 2}, {2, 40}})
+
+      assert b2.selection == %{start: {1, 2}, end: {2, 3}}
+    end
+  end
+
   # ---------------------------------------------------------------------------
   # process/2 {:insert, text, :at_cursor}
   # ---------------------------------------------------------------------------
@@ -215,6 +246,16 @@ defmodule Quillex.Buffer.Process.ReducerTest do
       b = %{buf(["Hello"]) | cursor: Cursor.new(1, 6)}
       b2 = Reducer.process(b, {:insert, " world", :at_cursor})
       assert b2.data == ["Hello world"]
+    end
+
+    # GLFW types an emoji picker's 👍🏽 as two codepoint events (QA B-177).
+    test "a codepoint that joins the grapheme before it adds no column" do
+      b = %{buf(["abcdx"]) | cursor: Cursor.new(1, 5)}
+      b2 = Reducer.process(b, {:insert, "👍", :at_cursor})
+      b3 = Reducer.process(b2, {:insert, "🏽", :at_cursor})
+      assert b3.data == ["abcd👍🏽x"]
+      assert {b3.cursor.line, b3.cursor.col} == {1, 6}
+      assert Reducer.process(b3, {:insert, "Q", :at_cursor}).data == ["abcd👍🏽Qx"]
     end
 
     test "replaces selected text with inserted text" do
@@ -325,7 +366,8 @@ defmodule Quillex.Buffer.Process.ReducerTest do
     test "wraps around to first match from last" do
       b = buf(["cat cat"])
       b2 = Reducer.process(b, {:search, "cat"})
-      b3 = %{b2 | search_current_index: 1}
+      # On the last match: the index AND the cursor (next starts from the cursor, QA B-133)
+      b3 = %{b2 | search_current_index: 1, cursor: %{b2.cursor | line: 1, col: 5}}
       b4 = Reducer.process(b3, :find_next)
       assert b4.search_current_index == 0
     end
@@ -346,7 +388,7 @@ defmodule Quillex.Buffer.Process.ReducerTest do
     test "moves to previous match" do
       b = buf(["cat cat"])
       b2 = Reducer.process(b, {:search, "cat"})
-      b3 = %{b2 | search_current_index: 1}
+      b3 = %{b2 | search_current_index: 1, cursor: %{b2.cursor | line: 1, col: 5}}
       b4 = Reducer.process(b3, :find_prev)
       assert b4.search_current_index == 0
     end
@@ -640,11 +682,29 @@ defmodule Quillex.Buffer.Process.ReducerTest do
       assert snapped_data == ["alpha", "beta"]
     end
 
-    test "clears any active selection before deleting" do
-      sel = %{start: {1, 1}, finish: {1, 4}}
-      b = %{buf(["hello", "world"], cursor: Cursor.new(1, 1)) | selection: sel}
+    test "clears any active selection" do
+      sel = %{start: {1, 1}, end: {1, 4}}
+      b = %{buf(["hello", "world"], cursor: Cursor.new(1, 4)) | selection: sel}
       b2 = Reducer.process(b, :delete_line)
       assert b2.selection == nil
+    end
+
+    # QA B-079: only the caret's line went, and undo lost the selection.
+    test "deletes every line a selection touches; undo restores them and the selection" do
+      sel = %{start: {2, 2}, end: {4, 2}}
+      b = %{buf(["a", "bb", "cc", "dd", "e"], cursor: Cursor.new(4, 2)) | selection: sel}
+      b2 = Reducer.process(b, :delete_line)
+      assert b2.data == ["a", "e"]
+
+      b3 = Reducer.process(b2, :undo)
+      assert b3.data == ["a", "bb", "cc", "dd", "e"]
+      assert b3.selection == sel
+    end
+
+    test "a selection ending at column 1 does not take that line" do
+      sel = %{start: {2, 1}, end: {3, 1}}
+      b = %{buf(["a", "bb", "cc"], cursor: Cursor.new(3, 1)) | selection: sel}
+      assert Reducer.process(b, :delete_line).data == ["a", "cc"]
     end
 
     test "marks the buffer as dirty" do

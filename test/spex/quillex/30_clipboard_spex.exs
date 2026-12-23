@@ -216,6 +216,11 @@ defmodule Quillex.ClipboardSpex do
         Quillex.RadixCache.ViewStore.sync()
         assert wait_for_view(&(&1.show_action_feedback == false)).show_action_feedback == false
 
+        # A tick box leaves the menu open, and an open menu takes every key:
+        # the Ctrl+C below would never reach the document (QA B-121).
+        Probes.send_keys("escape", [])
+        Process.sleep(200)
+
         Quillex.RadixCache.ViewStore.show_status("ordinary status", :warning)
         Quillex.RadixCache.ViewStore.sync()
         {:ok, context}
@@ -238,6 +243,8 @@ defmodule Quillex.ClipboardSpex do
         Probes.click_element("icon_menu_view_action_feedback")
         Quillex.RadixCache.ViewStore.sync()
         assert wait_for_view(& &1.show_action_feedback).show_action_feedback
+        Probes.send_keys("escape", [])
+        Process.sleep(200)
         {:ok, context}
       end
     end

@@ -101,9 +101,7 @@ defmodule Quillex.TestHelpers.SemanticProbe do
   cannot reach — see AUD-026.
   """
   def click_target(element_id, container_id \\ nil) do
-    with %{entry: %{screen_bounds: %{left: l, top: t, width: w, height: h}}} <- dump(element_id) do
-      point = {l + w / 2, t + h / 2}
-
+    with {:ok, point} <- screen_centre(element_id) do
       case container_id && dump(container_id) do
         %{entry: %{screen_bounds: %{left: cl, top: ct, width: cw, height: ch}}} ->
           {cx, cy} = point
@@ -116,6 +114,30 @@ defmodule Quillex.TestHelpers.SemanticProbe do
 
         _ ->
           %{point: point}
+      end
+    end
+  end
+
+  @doc """
+  The window point at the centre of `element_id`: where a click on it lands.
+
+  `screen_bounds` are only true window coordinates for elements a scene
+  registers itself; the ones Scenic compiles from a component's graph (the
+  file tree's context menu, say) are local to that component. This projects
+  the centre through the component's transform, the way
+  `Scenic.ViewPort.Semantic.click_element/3` does (QA B-149).
+  """
+  def screen_centre(element_id) do
+    with {:ok, vp} <- viewport(),
+         %{
+           index_hit: {_id, {scene_name, _} = _key},
+           entry: %{screen_bounds: %{left: l, top: t, width: w, height: h}}
+         } <- dump(element_id) do
+      centre = {l + w / 2, t + h / 2}
+
+      case GenServer.call(vp.pid, {:fetch_scene_tx, scene_name}) do
+        {:ok, tx} -> {:ok, Scenic.Math.Matrix.project_vector(tx, centre)}
+        {:error, :not_found} -> {:ok, centre}
       end
     end
   end

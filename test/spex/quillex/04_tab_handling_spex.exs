@@ -18,6 +18,7 @@ defmodule Quillex.TabHandlingSpex do
   alias ScenicMcp.Query
   alias ScenicMcp.Probes
   alias Quillex.TestHelpers.SemanticProbe
+  alias Quillex.TestHelpers.ScriptInspector
 
   # Helper to change tab width dynamically
   defp change_tab_width(new_width) when new_width in 2..12 do
@@ -37,6 +38,97 @@ defmodule Quillex.TabHandlingSpex do
     :ok
   end
 
+  # Substring checks of the screen ("X" is visible) pass whether the tab went
+  # in or not, so the Tab scenarios read the buffer's lines (QA B-285).
+  defp replace_buffer_text(text) do
+    Probes.send_keys("a", [:ctrl])
+    Process.sleep(50)
+    Probes.send_keys("backspace", [])
+    Process.sleep(50)
+    if text != "", do: Probes.send_text(text)
+    assert wait_for_lines([text]) == [text], "could not set the buffer to #{inspect(text)}"
+  end
+
+  # Polls up to 1.5 s for the active buffer to hold `expected`; returns the
+  # lines it last saw, so a failing assert shows them.
+  defp wait_for_lines(expected, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+
+    cond do
+      snapshot.lines == expected -> snapshot.lines
+      System.monotonic_time(:millisecond) >= deadline -> snapshot.lines
+      true -> wait_again(expected, deadline)
+    end
+  end
+
+  defp wait_again(expected, deadline) do
+    Process.sleep(50)
+    wait_for_lines(expected, deadline)
+  end
+
+  # The scenarios that count columns assume Tab Stops = 4, but others in this
+  # file move the slider and ExUnit runs them in any order: set it by the
+  # same slider first.
+  defp tab_stops_4! do
+    change_tab_width(4)
+    Process.sleep(200)
+  end
+
+  # Where the caret is DRAWN (x of its rect), not the buffer's cursor.
+  defp caret_x do
+    %{entry: %{screen_bounds: %{left: left}}} = SemanticProbe.dump(:cursor)
+    left
+  end
+
+  defp wait_for_caret_x(x, deadline) do
+    now = caret_x()
+
+    cond do
+      now == x ->
+        now
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        now
+
+      true ->
+        Process.sleep(50)
+        wait_for_caret_x(x, deadline)
+    end
+  end
+
+  # A line with a tab mid-way is drawn as ONE text, the tab expanded to
+  # spaces: "A   B" says B starts at the stop. (The drawn caret can lag a
+  # fast Tab + letter in a spex; the drawn text does not.)
+  defp assert_drawn_line(text, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    drawn = ScriptInspector.extract_rendered_text()
+
+    cond do
+      text in drawn ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk("#{inspect(text)} is not drawn as a line: #{inspect(Enum.take(drawn, 12))}")
+
+      true ->
+        Process.sleep(50)
+        assert_drawn_line(text, deadline)
+    end
+  end
+
+  # A "\t" in the buffer says nothing about the tab STOP it reaches, and
+  # "B is visible" passes wherever B is drawn. So: the caret after the tabbed
+  # text must be drawn where `cells` plain characters put it.
+  defp assert_caret_at_cell(cells) do
+    Process.sleep(150)
+    tabbed = caret_x()
+    replace_buffer_text(String.duplicate("x", cells))
+    plain = wait_for_caret_x(tabbed, System.monotonic_time(:millisecond) + 1_500)
+
+    assert plain == tabbed,
+           "the caret after the tab is drawn at x #{tabbed}; #{cells} plain " <>
+             "characters draw it at x #{plain}, so the tab stopped at the wrong column"
+  end
+
   setup_all do
     # Start Quillex application
     case Application.ensure_all_started(:quillex) do
@@ -52,6 +144,10 @@ defmodule Quillex.TabHandlingSpex do
     # closed) without touching buffers — an open navigator shifts the
     # editor pane 250px right and makes fixed-x clicks miss it.
     Quillex.TestHelpers.AppReset.reset_layout!()
+
+    # Tab Stops is a saved setting: hand the next file the default back,
+    # whichever scenario here moved the slider last.
+    on_exit(fn -> tab_stops_4!() end)
     :ok
   end
 
@@ -65,6 +161,8 @@ defmodule Quillex.TabHandlingSpex do
     scenario "Tab at end of line inserts tab character" do
       given_ "Quillex has launched with empty buffer", context do
         Process.sleep(300)
+        tab_stops_4!()
+        replace_buffer_text("")
         {:ok, context}
       end
 
@@ -84,6 +182,7 @@ defmodule Quillex.TabHandlingSpex do
         # The X should appear after the tab space, not immediately after 'Test'
         assert Query.text_visible?("Test"), "Original text should still be visible"
         assert Query.text_visible?("X"), "Character after tab should be visible"
+        assert wait_for_lines(["Test\tX"]) == ["Test\tX"]
         :ok
       end
     end
@@ -110,6 +209,8 @@ defmodule Quillex.TabHandlingSpex do
       then_ "'Indented' should appear with visible indentation" do
         assert Query.text_visible?("Indented"), "Indented text should be visible"
         # The indentation should be visually apparent (not at column 1)
+        assert wait_for_lines(["Test\tX", "\tIndented"]) == ["Test\tX", "\tIndented"]
+        assert_caret_at_cell(4 + String.length("Indented"))
         :ok
       end
     end
@@ -120,6 +221,7 @@ defmodule Quillex.TabHandlingSpex do
 
     scenario "Tab mid-word inserts tab at cursor position" do
       given_ "we start fresh with 'HelloWorld'", context do
+        tab_stops_4!()
         # Clear and type new text
         Probes.send_keys("a", [:ctrl])
         Process.sleep(50)
@@ -145,8 +247,9 @@ defmodule Quillex.TabHandlingSpex do
         refute Query.text_visible?("HelloWorld"),
                "'HelloWorld' should not appear as single word after tab insertion"
 
-        assert Query.text_visible?("Hello"), "'Hello' should be visible"
-        assert Query.text_visible?("World"), "'World' should be visible"
+        assert wait_for_lines(["Hello\tWorld"]) == ["Hello\tWorld"]
+        # "Hello" ends at column 5, so the tab reaches the stop at 9.
+        assert_drawn_line("Hello   World")
         :ok
       end
     end
@@ -162,6 +265,8 @@ defmodule Quillex.TabHandlingSpex do
     scenario "Multiple tabs create aligned columns" do
       given_ "Quillex has launched", context do
         Process.sleep(300)
+        tab_stops_4!()
+        replace_buffer_text("")
         {:ok, context}
       end
 
@@ -186,6 +291,15 @@ defmodule Quillex.TabHandlingSpex do
         assert Query.text_visible?("Age"), "Header 'Age' should be visible"
         assert Query.text_visible?("Alice"), "Data 'Alice' should be visible"
         assert Query.text_visible?("30"), "Data '30' should be visible"
+        assert wait_for_lines(["Name\tAge", "Alice\t30"]) == ["Name\tAge", "Alice\t30"]
+
+        # Each line is drawn as ONE text with its tab expanded: "Age" and "30"
+        # both start at column 9 only if the two tabs reach the same stop.
+        drawn = ScriptInspector.extract_rendered_text()
+
+        assert "Name    Age" in drawn and "Alice   30" in drawn,
+               "the columns are not aligned: #{inspect(Enum.filter(drawn, &(&1 =~ ~r/Name|Alice/)))}"
+
         :ok
       end
     end
@@ -196,8 +310,9 @@ defmodule Quillex.TabHandlingSpex do
 
     scenario "Consecutive tabs create increasing indentation" do
       given_ "we start a new line", context do
-        Probes.send_keys("a", [:ctrl])
-        Process.sleep(50)
+        tab_stops_4!()
+        # Ctrl+A alone left a selection, which Tab INDENTS instead of replacing.
+        replace_buffer_text("")
         {:ok, context}
       end
 
@@ -216,6 +331,8 @@ defmodule Quillex.TabHandlingSpex do
       then_ "text should be deeply indented" do
         assert Query.text_visible?("Deeply indented"), "Deeply indented text should be visible"
         # Cursor should be at column 12+ (3 tabs * 4 spaces = 12 columns of indentation)
+        assert wait_for_lines(["\t\t\tDeeply indented"]) == ["\t\t\tDeeply indented"]
+        assert_caret_at_cell(12 + String.length("Deeply indented"))
         :ok
       end
     end
@@ -256,6 +373,7 @@ defmodule Quillex.TabHandlingSpex do
         assert Query.text_visible?("A"), "'A' should be visible"
         assert Query.text_visible?("X"), "'X' should be visible"
         assert Query.text_visible?("B"), "'B' should be visible"
+        assert wait_for_lines(["A\tXB"]) == ["A\tXB"]
         :ok
       end
     end
@@ -294,7 +412,8 @@ defmodule Quillex.TabHandlingSpex do
         # After removing tab, "Start" and "End" should be adjacent
         assert Query.text_visible?("Start"), "'Start' should be visible"
         assert Query.text_visible?("End"), "'End' should be visible"
-        # They might appear as "StartEnd" or with a different cursor position
+        # One Backspace takes the whole tab, nothing else.
+        assert wait_for_lines(["StartEnd"]) == ["StartEnd"]
         :ok
       end
     end
@@ -309,23 +428,29 @@ defmodule Quillex.TabHandlingSpex do
 
     scenario "Tab width change re-renders existing tabs" do
       given_ "we have text with tabs", context do
-        Probes.send_keys("a", [:ctrl])
-        Process.sleep(50)
+        tab_stops_4!()
+        replace_buffer_text("")
         Probes.send_keys("tab", [])
         Probes.send_text("Indented")
         Process.sleep(100)
+        assert wait_for_lines(["\tIndented"]) == ["\tIndented"]
         {:ok, context}
       end
 
-      # Note: This test would require changing tab width via menu
-      # which needs the app to be restarted for menu changes to take effect
-      # Marking as a documentation of expected behavior
+      when_ "Tab Stops is moved from 4 to 2", context do
+        change_tab_width(2)
+        Process.sleep(200)
+        {:ok, context}
+      end
+
       then_ "tabs should render with new width when setting changes" do
         # When tab width changes from 4 to 2:
         # - Tab at column 1 should expand to 2 spaces instead of 4
         # - Text should shift left accordingly
         # - Cursor position should remain logically correct
         assert Query.text_visible?("Indented"), "Text should remain visible after width change"
+        assert wait_for_lines(["\tIndented"]) == ["\tIndented"]
+        assert_caret_at_cell(2 + String.length("Indented"))
         :ok
       end
     end
@@ -341,6 +466,8 @@ defmodule Quillex.TabHandlingSpex do
     scenario "Tab from column 1 goes to tab stop (column 5 with tab_width=4)" do
       given_ "Quillex has launched with empty buffer", context do
         Process.sleep(300)
+        tab_stops_4!()
+        replace_buffer_text("")
         {:ok, context}
       end
 
@@ -355,13 +482,15 @@ defmodule Quillex.TabHandlingSpex do
       then_ "X should appear at column 5 (after 4 spaces of indentation)" do
         # Tab at column 1 with tab_width=4 should go to column 5
         # Visual: "    X" (4 spaces then X)
-        assert Query.text_visible?("X"), "X should be visible"
+        assert wait_for_lines(["\tX"]) == ["\tX"]
+        assert_caret_at_cell(5)
         :ok
       end
     end
 
     scenario "Tab from column 2 (odd position) goes to column 5" do
       given_ "we have single character 'A' at column 1", context do
+        tab_stops_4!()
         Probes.send_keys("a", [:ctrl])
         Process.sleep(50)
         Probes.send_text("A")
@@ -382,14 +511,15 @@ defmodule Quillex.TabHandlingSpex do
       then_ "B should appear at column 5, not column 2" do
         # Result: "A   B" (A at col 1, tab fills 3 spaces, B at col 5)
         # NOT: "A B" (only 1 space to reach even column 2)
-        assert Query.text_visible?("A"), "A should be visible"
-        assert Query.text_visible?("B"), "B should be visible"
+        assert wait_for_lines(["A\tB"]) == ["A\tB"]
+        assert_drawn_line("A   B")
         :ok
       end
     end
 
     scenario "Tab from column 3 (odd position) goes to column 5" do
       given_ "we have 'AB' at columns 1-2", context do
+        tab_stops_4!()
         Probes.send_keys("a", [:ctrl])
         Process.sleep(50)
         Probes.send_text("AB")
@@ -409,14 +539,15 @@ defmodule Quillex.TabHandlingSpex do
 
       then_ "C should appear at column 5" do
         # Result: "AB  C" (AB at cols 1-2, tab fills 2 spaces, C at col 5)
-        assert Query.text_visible?("AB"), "AB should be visible"
-        assert Query.text_visible?("C"), "C should be visible"
+        assert wait_for_lines(["AB\tC"]) == ["AB\tC"]
+        assert_drawn_line("AB  C")
         :ok
       end
     end
 
     scenario "Tab from column 4 (even position) goes to column 5" do
       given_ "we have 'ABC' at columns 1-3", context do
+        tab_stops_4!()
         Probes.send_keys("a", [:ctrl])
         Process.sleep(50)
         Probes.send_text("ABC")
@@ -436,14 +567,15 @@ defmodule Quillex.TabHandlingSpex do
 
       then_ "D should appear at column 5" do
         # Result: "ABC D" (ABC at cols 1-3, tab fills 1 space, D at col 5)
-        assert Query.text_visible?("ABC"), "ABC should be visible"
-        assert Query.text_visible?("D"), "D should be visible"
+        assert wait_for_lines(["ABC\tD"]) == ["ABC\tD"]
+        assert_drawn_line("ABC D")
         :ok
       end
     end
 
     scenario "Tab from column 5 goes to column 9 (next tab stop)" do
       given_ "we have 'ABCD' at columns 1-4", context do
+        tab_stops_4!()
         Probes.send_keys("a", [:ctrl])
         Process.sleep(50)
         Probes.send_text("ABCD")
@@ -463,8 +595,8 @@ defmodule Quillex.TabHandlingSpex do
 
       then_ "E should appear at column 9" do
         # Result: "ABCD    E" (ABCD at cols 1-4, tab fills 4 spaces, E at col 9)
-        assert Query.text_visible?("ABCD"), "ABCD should be visible"
-        assert Query.text_visible?("E"), "E should be visible"
+        assert wait_for_lines(["ABCD\tE"]) == ["ABCD\tE"]
+        assert_drawn_line("ABCD    E")
         :ok
       end
     end
@@ -480,6 +612,7 @@ defmodule Quillex.TabHandlingSpex do
 
     scenario "Cursor stays between same characters after tab width change" do
       given_ "we have 'A<tab>B' with cursor between tab and B", context do
+        tab_stops_4!()
         Probes.send_keys("a", [:ctrl])
         Process.sleep(50)
         Probes.send_text("A")
@@ -494,8 +627,10 @@ defmodule Quillex.TabHandlingSpex do
       end
 
       when_ "we change tab width from 4 to 2", context do
+        assert_drawn_line("A   B")
         change_tab_width(2)
-        Process.sleep(200)
+        # The tab now reaches the stop at 2: one cell.
+        assert_drawn_line("A B")
         {:ok, context}
       end
 
@@ -503,15 +638,14 @@ defmodule Quillex.TabHandlingSpex do
         Probes.send_text("X")
         Process.sleep(100)
         # X should appear between tab and B, not on a different line
-        assert Query.text_visible?("A"), "A should be visible"
-        assert Query.text_visible?("X"), "X should be visible"
-        assert Query.text_visible?("B"), "B should be visible"
+        assert wait_for_lines(["A\tXB"]) == ["A\tXB"]
         :ok
       end
     end
 
     scenario "Cursor stays at correct line after tab width shrink" do
       given_ "we have text with multiple tabs on one line", context do
+        tab_stops_4!()
         Probes.send_keys("a", [:ctrl])
         Process.sleep(50)
         Probes.send_text("Col1")
@@ -534,13 +668,17 @@ defmodule Quillex.TabHandlingSpex do
         # Type to verify cursor position
         Probes.send_text("!")
         Process.sleep(100)
-        assert Query.text_visible?("Col3!"), "Col3! should be visible (cursor was at end)"
+
+        assert wait_for_lines(["Col1\tCol2\tCol3!"]) == ["Col1\tCol2\tCol3!"],
+               "Col3! should end the one line (cursor was at end)"
+
         :ok
       end
     end
 
     scenario "Tab width change with cursor mid-line preserves relative position" do
       given_ "we have 'Start<tab>Middle<tab>End' with cursor in 'Middle'", context do
+        tab_stops_4!()
         Probes.send_keys("a", [:ctrl])
         Process.sleep(50)
         Probes.send_text("Start")
@@ -560,25 +698,30 @@ defmodule Quillex.TabHandlingSpex do
       end
 
       when_ "we change tab width from 4 to 3", context do
+        assert_drawn_line("Start   Middle  End")
         change_tab_width(3)
-        Process.sleep(200)
+        # Stops at 6 and 15 instead of 8 and 16.
+        assert_drawn_line("Start Middle   End")
         {:ok, context}
       end
 
-      then_ "cursor should still be inside 'Middle', typing X gives 'MiXddle'" do
+      then_ "cursor should still be inside 'Middle', typing X gives 'MidXdle'" do
         Probes.send_text("X")
         Process.sleep(100)
         # Cursor was inside "Middle", X should be inserted there
         assert Query.text_visible?("Start"), "Start should be visible"
         assert Query.text_visible?("End"), "End should be visible"
-        # The X should be somewhere in the middle section
-        assert Query.text_visible?("X"), "X should be visible (inserted in Middle)"
+        # Left ×7 from the end crosses "End", the tab and "dle".
+        assert wait_for_lines(["Start\tMidXdle\tEnd"]) == ["Start\tMidXdle\tEnd"],
+               "X should be inserted in Middle, where the cursor was"
+
         :ok
       end
     end
 
     scenario "Tab width change doesn't move cursor to different line" do
       given_ "we have multiple lines with tabs", context do
+        tab_stops_4!()
         Probes.send_keys("a", [:ctrl])
         Process.sleep(50)
         # Line 1: indented text
@@ -607,6 +750,13 @@ defmodule Quillex.TabHandlingSpex do
         Process.sleep(100)
         # ! should appear after Line2, not on Line1 or a new line
         assert Query.text_visible?("Line2!"), "Line2! should be visible (cursor stayed on line 2)"
+
+        # Enter may auto-indent line 2, so only its END is pinned.
+        {:ok, %{lines: lines}} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+        assert length(lines) == 2, "the buffer should hold two lines: #{inspect(lines)}"
+        [first, second] = lines
+        assert first == "\tLine1"
+        assert String.ends_with?(second, "\tLine2!"), "line 2: #{inspect(second)}"
         :ok
       end
     end

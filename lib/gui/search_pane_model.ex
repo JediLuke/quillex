@@ -15,6 +15,7 @@ defmodule Quillex.GUI.SearchPaneModel do
   flattened string the old tree produced.
   """
 
+  alias ScenicWidgets.DisplayText
   alias ScenicWidgets.SideNav.Item
 
   # About as much of a line as a sidebar-width pane can show.
@@ -92,9 +93,12 @@ defmodule Quillex.GUI.SearchPaneModel do
         %{
           path: path,
           label: "Files matching by name",
+          # Not one of the "N of M" the pane counts, nor a stop for ‹ ›.
+          navigable?: false,
           matches:
             Enum.map(Enum.with_index(rows, 1), fn {row, idx} ->
-              {text, match_start} = filename_text(row.label, row.match_start)
+              {text, match_start} =
+                filename_text(DisplayText.visible(row.label), row.match_start)
 
               %{
                 line: idx,
@@ -206,7 +210,7 @@ defmodule Quillex.GUI.SearchPaneModel do
 
     %{
       id: path,
-      label: name,
+      label: DisplayText.visible(name),
       included?: not excluded?,
       children: Enum.map(children, &scope_node(&1, excluded, excluded?))
     }
@@ -216,7 +220,8 @@ defmodule Quillex.GUI.SearchPaneModel do
     Enum.map(files, fn {path, matches} ->
       %{
         path: path,
-        label: Path.relative_to(path, root || "/"),
+        # A newline or tab in a name is drawn as its picture, on one line (QA B-338).
+        label: DisplayText.visible(Path.relative_to(path, root || "/")),
         matches: Enum.map(matches, &match_row(&1, snapshot))
       }
     end)
@@ -269,13 +274,54 @@ defmodule Quillex.GUI.SearchPaneModel do
     lead_dropped = String.length(text) - String.length(trimmed)
     match_idx = max(col - 1 - lead_dropped, 0)
 
-    if String.length(trimmed) <= @max_excerpt_chars do
-      {trimmed, match_idx}
+    # Measured in cells, not graphemes: a zero-width character draws nothing,
+    # and counting it cut a line that fits behind a "…" (QA B-376).
+    if cells(String.graphemes(trimmed)) <= @max_excerpt_chars do
+      {shown(trimmed), match_idx}
     else
-      start = max(match_idx - @lead_context, 0)
-      piece = String.slice(trimmed, start, @max_excerpt_chars)
+      lead =
+        trimmed
+        |> String.slice(0, match_idx)
+        |> String.graphemes()
+        |> Enum.reverse()
+        |> fit_cells(@lead_context)
+        |> length()
+
+      start = match_idx - lead
+
+      piece =
+        trimmed
+        |> String.slice(start..-1//1)
+        |> String.graphemes()
+        |> fit_cells(@max_excerpt_chars)
+        |> Enum.join()
+
       ellipsis = if start > 0, do: "…", else: ""
-      {ellipsis <> piece <> "…", match_idx - start + String.length(ellipsis)}
+      {ellipsis <> shown(piece) <> "…", lead + String.length(ellipsis)}
     end
   end
+
+  # Graphemes that draw zero-wide: the BOM, zero-width space / (non-)joiner
+  # and word joiner, as the pane counts them (QA B-372).
+  @zero_width [0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF]
+
+  defp cells(graphemes) do
+    Enum.count(graphemes, fn g -> not Enum.all?(String.to_charlist(g), &(&1 in @zero_width)) end)
+  end
+
+  # The leading graphemes that draw in `n` cells.
+  defp fit_cells(graphemes, n) do
+    graphemes
+    |> Enum.reduce_while({[], 0}, fn g, {kept, used} ->
+      used = used + cells([g])
+      if used > n, do: {:halt, {kept, used}}, else: {:cont, {[g | kept], used}}
+    end)
+    |> elem(0)
+    |> Enum.reverse()
+  end
+
+  # A tab is one grapheme, as the match offsets count it, but the pane's font
+  # has no glyph for it: sent raw it was drawn as a box (QA B-264). One space
+  # keeps every offset, and so the highlight, where it was.
+  defp shown(text), do: String.replace(text, "\t", " ")
 end

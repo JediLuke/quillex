@@ -19,6 +19,32 @@ defmodule Quillex.MenuCloseOutsideClickSpex do
 
   defp root_state, do: :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
 
+  # The find bar's "Aa" Match Case toggle is drawn by nothing else while the
+  # project pane is closed (setup_all's reset_layout! closes it).
+  defp wait_for_bar(drawn?, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    cond do
+      Query.text_visible?("Aa") == drawn? -> true
+      System.monotonic_time(:millisecond) >= deadline -> false
+      true -> wait_again(fn -> wait_for_bar(drawn?, deadline) end)
+    end
+  end
+
+  defp wait_for_active_text(expected, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+    text = Enum.join(snapshot.lines, "\n")
+
+    cond do
+      text == expected -> text
+      System.monotonic_time(:millisecond) >= deadline -> text
+      true -> wait_again(fn -> wait_for_active_text(expected, deadline) end)
+    end
+  end
+
+  defp wait_again(retry) do
+    Process.sleep(50)
+    retry.()
+  end
+
   setup_all do
     case Application.ensure_all_started(:quillex) do
       {:ok, _apps} -> :ok
@@ -158,26 +184,33 @@ defmodule Quillex.MenuCloseOutsideClickSpex do
     description: "Pressing Escape continues to close the search bar after this change",
     tags: [:phase_13, :search_bar, :regression, :escape] do
     scenario "Escape closes the search bar as before" do
-      given_ "the search bar is open", context do
+      given_ "the search bar is open over a document", context do
+        {:ok, buf} = Quillex.Buffer.new(%{name: "escape.txt", data: ["escape test"]})
+        :ok = Quillex.Buffer.activate(buf)
+        Process.sleep(400)
         Probes.send_keys("escape", [])
         Process.sleep(200)
         Probes.send_keys("f", [:ctrl])
-        Process.sleep(400)
+
+        assert wait_for_bar(true), "Ctrl+F should draw the find bar"
         {:ok, context}
       end
 
       when_ "we press Escape", context do
         Probes.send_keys("escape", [])
-        Process.sleep(300)
         {:ok, context}
       end
 
-      then_ "the search bar should be closed" do
-        Probes.send_text("R")
-        Process.sleep(150)
+      # QA B-302: an `R` drawn anywhere passed with the bar still open (the
+      # letter went into its query), so check the bar is gone AND the letter
+      # reached the document.
+      then_ "the search bar should be closed and the next key types into the document" do
+        assert wait_for_bar(false), "Escape should stop drawing the find bar"
 
-        assert Query.text_visible?("R"),
-               "'R' should appear in the editor — Escape should still close the search bar"
+        Probes.send_text("R")
+
+        assert wait_for_active_text("Rescape test") == "Rescape test",
+               "'R' should be typed into the document once the bar is closed"
 
         :ok
       end

@@ -15,6 +15,7 @@ defmodule Quillex.FileOperationsSpex do
   alias ScenicMcp.Query
   alias ScenicMcp.Probes
   alias Quillex.TestHelpers.SemanticHelpers
+  alias Quillex.TestHelpers.RealKeys
 
   # Test file path for saving
   @test_save_dir "/tmp/quillex_test_files"
@@ -71,7 +72,7 @@ defmodule Quillex.FileOperationsSpex do
     Process.sleep(400)
     # If the buffer was dirty, a dialog appeared — discard changes and close.
     if Query.text_visible?("Unsaved Changes") do
-      Probes.send_keys("d", [])
+      Probes.click_element("unsaved_prompt_btn_discard")
       Process.sleep(400)
     end
   end
@@ -446,6 +447,70 @@ defmodule Quillex.FileOperationsSpex do
       then_ "dialog is closed" do
         refute file_picker_visible?(), "Dialog should be closed"
         :ok
+      end
+    end
+  end
+
+  # QA B-005: the prefilled name had its caret before the first letter, so
+  # typing a name gave `kept.txtuntitled-2`. QA Q-003 (the user's answer):
+  # select the stem, as GTK and Sublime do, so typing replaces the name and
+  # keeps the extension; an extensionless name is selected whole.
+  spex "File Operations - Save As selects the stem of the prefilled name",
+    tags: [:file_operations, :save_as, :qa] do
+    scenario "typing replaces the name and keeps the extension" do
+      given_ "Save As open on a new untitled buffer", context do
+        Probes.send_keys("escape", [])
+        Process.sleep(200)
+        Probes.send_keys("n", [:ctrl])
+        Process.sleep(400)
+        open_save_as_dialog()
+        assert file_picker_visible?()
+        [name] = filename_field_state().lines
+        assert name != ""
+        path = Path.join(File.cwd!(), "stem_probe_q003.txt")
+        File.rm(path)
+        {:ok, Map.merge(context, %{name: name, path: path})}
+      end
+
+      when_ "a letter is typed", context do
+        RealKeys.letter("x", [])
+        Process.sleep(400)
+        {:ok, context}
+      end
+
+      then_ "it replaces the whole extensionless name", context do
+        assert filename_field_state().lines == ["x"],
+               "#{context.name} was not selected: #{inspect(filename_field_state().lines)}"
+
+        {:ok, context}
+      end
+
+      when_ "the buffer is saved as stem_probe_q003.txt and Save As reopened", context do
+        Probes.send_keys("a", [:ctrl])
+        Process.sleep(50)
+        Probes.send_text("stem_probe_q003.txt")
+        Process.sleep(200)
+        Probes.send_keys("enter", [])
+        Process.sleep(800)
+        assert File.exists?(context.path)
+        open_save_as_dialog()
+        assert file_picker_visible?()
+        assert filename_field_state().lines == ["stem_probe_q003.txt"]
+        RealKeys.letter("y", [])
+        Process.sleep(400)
+        {:ok, context}
+      end
+
+      then_ "the typed letter replaced the stem only", context do
+        assert filename_field_state().lines == ["y.txt"]
+        {:ok, context}
+      end
+
+      then_ "cleanup", context do
+        Probes.send_keys("escape", [])
+        Process.sleep(300)
+        File.rm(context.path)
+        {:ok, context}
       end
     end
   end

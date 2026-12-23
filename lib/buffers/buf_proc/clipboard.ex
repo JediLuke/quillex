@@ -95,7 +95,18 @@ defmodule Quillex.Buffer.ClipboardAdapter do
 
   @doc "Read the system clipboard and return its contents or an error tuple."
   @spec paste_result() :: String.t() | {:error, String.t()}
-  def paste_result, do: paste(:os.type())
+  def paste_result do
+    case paste(:os.type()) do
+      # Bytes that are not UTF-8 (binary data, a Latin-1 STRING target) can't
+      # be drawn or edited; they reached the buffer and took the editor down
+      # (QA B-073). Refused here, at the boundary, as opening such a file is.
+      text when is_binary(text) ->
+        if String.valid?(text), do: text, else: {:error, "the clipboard does not hold UTF-8 text"}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
 
   @doc """
   Return the contents of system clipboard but throw exception if it fails.

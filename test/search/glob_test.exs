@@ -16,6 +16,31 @@ defmodule Quillex.Search.GlobTest do
     refute excluded?("lib/test/thing.ex", "test/**")
   end
 
+  # QA B-268: gitignore's anchor. `/build` compiled to `^/build$`, which no
+  # root-relative path ever is.
+  test "a leading slash anchors a one-segment pattern to the root" do
+    assert excluded?("build", "/build")
+    assert excluded?("build/x.txt", "/build/**")
+    refute excluded?("src/build", "/build")
+  end
+
+  test "and_contents floats the contents pattern exactly as the name floats" do
+    assert Glob.and_contents("build") == ["build", "**/build/**"]
+    assert Glob.and_contents("/build") == ["/build", "/build/**"]
+    assert Glob.and_contents("lib/gen") == ["lib/gen", "lib/gen/**"]
+  end
+
+  # QA B-276: `build/` is a folder rule. Its one pattern catches the folder
+  # (asked about as `build/`) and its contents, never a file named `build`.
+  test "directory_only keeps only the contents pattern" do
+    assert Glob.directory_only("build") == ["**/build/**"]
+    assert Glob.directory_only("/build") == ["/build/**"]
+    assert excluded?("src/build/", "**/build/**")
+    assert excluded?("src/build/x.txt", "**/build/**")
+    refute excluded?("src/build", "**/build/**")
+    assert excluded?("build/", "/build/**")
+  end
+
   test "** spans separators, * does not" do
     assert excluded?("a/b/c/vendor/x.js", "**/vendor/**")
     assert excluded?("vendor/x.js", "**/vendor/**")

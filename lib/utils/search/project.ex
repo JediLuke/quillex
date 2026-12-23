@@ -12,6 +12,7 @@ defmodule Quillex.Search.Project do
 
   alias Quillex.Search.{Backend, Match}
   alias Quillex.Buffer.Core.Search
+  alias Quillex.Files.TextFile
 
   # How often a search in progress reports in. Short enough that a slow search
   # visibly fills up, long enough that filling up is not itself the slow part.
@@ -122,9 +123,10 @@ defmodule Quillex.Search.Project do
   defp overlay_dirty_buffers(matches, root, query, opts) do
     excludes = Keyword.get(opts, :excludes, [])
     globs = opts |> Keyword.get(:exclude_globs, []) |> Quillex.Search.Glob.compile_list()
+    unignore = opts |> Keyword.get(:unignore_globs, []) |> Quillex.Search.Glob.compile_list()
     canonical_root = Quillex.Buffer.PathIdentity.canonical(root)
 
-    dirty = dirty_buffers_under(canonical_root, excludes, globs)
+    dirty = dirty_buffers_under(canonical_root, excludes, globs, unignore)
 
     if dirty == [] do
       matches
@@ -142,12 +144,15 @@ defmodule Quillex.Search.Project do
     end
   end
 
-  defp dirty_buffers_under(canonical_root, excludes, globs) do
+  # The same exclusion the disk walk applied, negations included: without
+  # them a `!keep.log` file was searched from disk while it had unsaved edits
+  # (QA B-269).
+  defp dirty_buffers_under(canonical_root, excludes, globs, unignore) do
     Quillex.Buffer.list()
     |> Enum.filter(fn ref ->
       ref.dirty? and is_binary(ref.path) and
         String.starts_with?(ref.path, canonical_root <> "/") and
-        not Backend.excluded?(ref.path, canonical_root, excludes, globs)
+        not Backend.excluded?(ref.path, canonical_root, excludes, globs, unignore)
     end)
   end
 
@@ -169,8 +174,9 @@ defmodule Quillex.Search.Project do
   def refresh_dirty(files, root, query, opts) do
     excludes = Keyword.get(opts, :excludes, [])
     globs = opts |> Keyword.get(:exclude_globs, []) |> Quillex.Search.Glob.compile_list()
+    unignore = opts |> Keyword.get(:unignore_globs, []) |> Quillex.Search.Glob.compile_list()
     canonical_root = Quillex.Buffer.PathIdentity.canonical(root)
-    dirty = dirty_buffers_under(canonical_root, excludes, globs)
+    dirty = dirty_buffers_under(canonical_root, excludes, globs, unignore)
 
     if dirty == [] do
       files
@@ -191,6 +197,8 @@ defmodule Quillex.Search.Project do
 
   defp buffer_matches(ref, query, opts) do
     {:ok, snapshot} = Quillex.Buffer.fetch(ref)
+    # Looked up per match: Enum.at/2 walked the list each time (QA B-248).
+    by_number = List.to_tuple(snapshot.lines)
 
     snapshot.lines
     |> Search.matches(query, opts)
@@ -199,7 +207,7 @@ defmodule Quillex.Search.Project do
         path: ref.path,
         line: line,
         col: col,
-        text: Enum.at(snapshot.lines, line - 1),
+        text: elem(by_number, line - 1),
         matched: matched
       }
     end)
@@ -249,54 +257,147 @@ defmodule Quillex.Search.Project do
   showing: a match the user dismissed is simply not in the list, which is what
   makes dismissal a real safety valve rather than a cosmetic one. Open buffers
   are edited through their process (one undo step each), everything else on
-  disk.
+  disk. `search` is the `{query, opts}` the matches were found with: with
+  Regex on, `replacement` is a template (`Search.replacer/4`). `skipped`
+  counts the matches on disk that were no longer where the search found them;
+  `failed` lists the files that could not be read or written, with the reason.
   """
-  @spec replace_matches([{Path.t(), [Match.t()]}], String.t()) ::
-          {:ok, %{files: non_neg_integer(), matches: non_neg_integer()}}
-  def replace_matches(files, replacement) when is_list(files) and is_binary(replacement) do
+  @spec replace_matches([{Path.t(), [Match.t()]}], String.t(), {String.t(), keyword()}) ::
+          {:ok,
+           %{
+             files: non_neg_integer(),
+             matches: non_neg_integer(),
+             skipped: non_neg_integer(),
+             unsaved: non_neg_integer(),
+             failed: [{Path.t(), File.posix()}]
+           }}
+  def replace_matches(files, replacement, search \\ {"", []})
+      when is_list(files) and is_binary(replacement) do
     open = open_buffers_by_path()
+    none = %{files: 0, matches: 0, skipped: 0, unsaved: 0, failed: []}
 
-    totals =
-      Enum.reduce(files, %{files: 0, matches: 0}, fn {path, matches}, acc ->
-        occurrences = Enum.map(matches, &{&1.line, &1.col, &1.matched})
+    # A symlink, or a file seen again through a symlinked folder, is a second
+    # result for the SAME file (QA B-103). Its matches carry the columns of
+    # the text before the first rewrite, so splicing them again cut into it:
+    # only the first path to a file is rewritten.
+    {totals, _written} =
+      Enum.reduce(files, {none, MapSet.new()}, fn
+        {path, matches}, {acc, written} ->
+          occurrences = Enum.map(matches, &{&1.line, &1.col, &1.matched})
 
-        case Map.fetch(open, Quillex.Buffer.PathIdentity.canonical(path)) do
-          {:ok, buf_ref} -> splice_buffer(buf_ref, occurrences, replacement, acc)
-          :error -> splice_file(path, occurrences, replacement, acc)
-        end
+          case Map.fetch(open, Quillex.Buffer.PathIdentity.canonical(path)) do
+            {:ok, buf_ref} ->
+              {splice_buffer(buf_ref, occurrences, replacement, search, acc), written}
+
+            # A path whose matches were all dismissed writes nothing, and must
+            # not stand in for another path to the same file.
+            :error when occurrences == [] ->
+              {acc, written}
+
+            :error ->
+              case file_identity(path) do
+                {:ok, identity} ->
+                  if MapSet.member?(written, identity) do
+                    {acc, written}
+                  else
+                    {splice_file(path, occurrences, replacement, search, acc),
+                     MapSet.put(written, identity)}
+                  end
+
+                {:error, reason} ->
+                  {failed(acc, path, reason), written}
+              end
+          end
       end)
 
     {:ok, totals}
   end
 
-  defp splice_buffer(_buf_ref, [], _replacement, acc), do: acc
-
-  defp splice_buffer(buf_ref, occurrences, replacement, acc) do
-    {:ok, _snapshot} =
-      Quillex.Buffer.dispatch(buf_ref, [{:replace_matches, occurrences, replacement}])
-
-    %{acc | files: acc.files + 1, matches: acc.matches + length(occurrences)}
+  # The disk is a boundary (QA B-128): a result file deleted or made
+  # read-only since the search raised inside the search store, after the
+  # files before it were already rewritten. It is reported instead.
+  defp file_identity(path) do
+    with {:ok, %File.Stat{major_device: device, inode: inode}} <- File.stat(path) do
+      {:ok, {device, inode}}
+    end
   end
 
-  defp splice_file(_path, [], _replacement, acc), do: acc
+  defp failed(acc, path, reason), do: %{acc | failed: acc.failed ++ [{path, reason}]}
 
-  defp splice_file(path, occurrences, replacement, acc) do
-    lines = path |> File.read!() |> String.split("\n")
+  defp splice_buffer(_buf_ref, [], _replacement, _search, acc), do: acc
 
-    new_lines =
-      occurrences
-      |> Enum.sort()
-      |> Enum.reverse()
-      |> Enum.reduce(lines, fn {line, col, matched}, acc_lines ->
-        List.update_at(acc_lines, line - 1, fn text ->
-          before = String.slice(text, 0, col - 1)
-          after_match = String.slice(text, (col - 1 + String.length(matched))..-1//1)
-          before <> replacement <> after_match
-        end)
-      end)
+  # The rows refresh 400 ms after an edit: until then an open buffer's
+  # matches may have moved under them. As on disk (QA B-104), a match no
+  # longer where it was found is left alone; spliced blind, it cut into the
+  # text (QA B-142).
+  defp splice_buffer(buf_ref, occurrences, replacement, {query, opts} = search, acc) do
+    {:ok, snapshot} = Quillex.Buffer.fetch(buf_ref)
 
-    File.write!(path, Enum.join(new_lines, "\n"))
-    %{acc | files: acc.files + 1, matches: acc.matches + length(occurrences)}
+    by_number = List.to_tuple(snapshot.lines)
+
+    {current, stale} =
+      Enum.split_with(occurrences, &Search.found_at?(by_number, &1, query, opts))
+
+    acc = %{acc | skipped: acc.skipped + length(stale)}
+
+    if current == [] do
+      acc
+    else
+      {:ok, _snapshot} =
+        Quillex.Buffer.dispatch(buf_ref, [{:replace_matches, current, replacement, search}])
+
+      # Changed in its tab, not on disk: the message says so (QA B-077).
+      %{
+        acc
+        | files: acc.files + 1,
+          matches: acc.matches + length(current),
+          unsaved: acc.unsaved + 1
+      }
+    end
+  end
+
+  defp splice_file(_path, [], _replacement, _search, acc), do: acc
+
+  # Read and written through TextFile, as the editor opens and saves: a result
+  # file another program swapped for a FIFO since the search would hold the
+  # node's file server forever (QA B-105, B-236), and one that stopped being
+  # UTF-8 text is not the text that was searched. Both are reported, not spliced.
+  defp splice_file(path, occurrences, replacement, {query, opts}, acc) do
+    case TextFile.read(path) do
+      {:ok, text} ->
+        # Split and joined as the editor loads and saves, so a CRLF file's
+        # "\r"s are line endings, not text a pattern can match (QA B-206).
+        {lines, ending} = TextFile.split(text)
+
+        # Another program may have changed the file since the search (QA B-104):
+        # a match no longer where it was found is left alone, not spliced blind.
+        by_number = List.to_tuple(lines)
+
+        {current, stale} =
+          Enum.split_with(occurrences, &Search.found_at?(by_number, &1, query, opts))
+
+        acc = %{acc | skipped: acc.skipped + length(stale)}
+
+        if current == [] do
+          acc
+        else
+          write_spliced(path, {lines, ending}, current, replacement, {query, opts}, acc)
+        end
+
+      {:error, reason} ->
+        failed(acc, path, reason)
+    end
+  end
+
+  defp write_spliced(path, {lines, ending}, occurrences, replacement, {query, opts}, acc) do
+    text_for = Search.replacer(lines, query, opts, replacement)
+
+    new_lines = Search.splice_lines(lines, Enum.map(occurrences, &{&1, text_for.(&1)}))
+
+    case TextFile.write(path, TextFile.join(new_lines, ending)) do
+      :ok -> %{acc | files: acc.files + 1, matches: acc.matches + length(occurrences)}
+      {:error, reason} -> failed(acc, path, reason)
+    end
   end
 
   defp open_buffers_by_path do
@@ -327,26 +428,18 @@ defmodule Quillex.Search.Project do
   end
 
   defp replace_on_disk(path, query, replacement, opts, acc) do
-    content = File.read!(path)
-    lines = String.split(content, "\n")
+    {lines, ending} = path |> File.read!() |> TextFile.split()
     matches = Search.matches(lines, query, opts)
 
     if matches == [] do
       acc
     else
-      # Right-to-left so earlier columns stay valid, exactly as the buffer does.
-      new_lines =
-        matches
-        |> Enum.reverse()
-        |> Enum.reduce(lines, fn {line, col, matched}, acc_lines ->
-          List.update_at(acc_lines, line - 1, fn text ->
-            before = String.slice(text, 0, col - 1)
-            after_match = String.slice(text, (col - 1 + String.length(matched))..-1//1)
-            before <> replacement <> after_match
-          end)
-        end)
+      text_for = Search.replacer(lines, query, opts, replacement)
 
-      File.write!(path, Enum.join(new_lines, "\n"))
+      # Spliced exactly as the buffer does.
+      new_lines = Search.splice_lines(lines, Enum.map(matches, &{&1, text_for.(&1)}))
+
+      File.write!(path, TextFile.join(new_lines, ending))
       %{acc | files: acc.files + 1, matches: acc.matches + length(matches)}
     end
   end
