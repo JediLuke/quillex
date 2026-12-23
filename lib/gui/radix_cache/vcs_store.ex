@@ -32,7 +32,11 @@ defmodule Quillex.RadixCache.VcsStore do
         totals: %{files:, added:, removed:},
         load: :idle | :loading | {:error, VCS.Error},
         selected: path | nil,
-        touched: MapSet of paths         # changed since they were last selected
+        touched: MapSet of paths,        # changed since they were last selected
+        refs: nil                        # for a picker; see load_refs/0
+            | :loading
+            | {:ok, %{refs: [VCS.Ref], behind: %{name => commits}}}
+            | {:error, VCS.Error}
       }
 
   While `load` is `:loading`, `changes` and `comparison.left` are still the
@@ -83,7 +87,8 @@ defmodule Quillex.RadixCache.VcsStore do
     totals: @no_totals,
     load: :idle,
     selected: nil,
-    touched: MapSet.new()
+    touched: MapSet.new(),
+    refs: nil
   }
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
@@ -172,6 +177,12 @@ defmodule Quillex.RadixCache.VcsStore do
   def select(path) when is_binary(path) or is_nil(path),
     do: GenServer.cast(__MODULE__, {:select, path})
 
+  @doc """
+  Read the names there are to compare with into `refs`, with how many commits
+  behind HEAD each branch it contains is. Read again every time: they move.
+  """
+  def load_refs, do: GenServer.cast(__MODULE__, :load_refs)
+
   @doc "Compare again now. Does nothing while the mode is off."
   def refresh, do: GenServer.cast(__MODULE__, :refresh)
 
@@ -184,7 +195,7 @@ defmodule Quillex.RadixCache.VcsStore do
   @doc "Synchronous heartbeat: returns once every earlier cast has been processed."
   def sync, do: GenServer.call(__MODULE__, :sync)
 
-  @doc "Block until no comparison is running (tests)."
+  @doc "Block until nothing is being compared or read (tests)."
   def await_idle(timeout \\ 5_000), do: GenServer.call(__MODULE__, :await_idle, timeout)
 
   # ── GenServer ──
@@ -202,6 +213,7 @@ defmodule Quillex.RadixCache.VcsStore do
        # The mode asked for, which a missing common ancestor can override.
        mode: @initial.comparison.mode,
        task: nil,
+       refs_task: nil,
        # What the running task was asked, and what the list on show answers.
        request: nil,
        answered: nil,
@@ -213,7 +225,9 @@ defmodule Quillex.RadixCache.VcsStore do
 
   @impl true
   def handle_call(:sync, _from, state), do: {:reply, :ok, state}
-  def handle_call(:await_idle, _from, %{task: nil} = state), do: {:reply, :ok, state}
+
+  def handle_call(:await_idle, _from, %{task: nil, refs_task: nil} = state),
+    do: {:reply, :ok, state}
 
   def handle_call(:await_idle, from, state),
     do: {:noreply, %{state | waiters: [from | state.waiters]}}
@@ -226,11 +240,11 @@ defmodule Quillex.RadixCache.VcsStore do
   end
 
   def handle_cast(:leave, state) do
-    state = state |> cancel_task() |> cancel_poll()
+    state = state |> cancel_task() |> cancel_refs() |> cancel_poll()
 
     {:noreply,
      state
-     |> put_view(%{active?: false, load: :idle, selected: nil, touched: MapSet.new()})
+     |> put_view(%{active?: false, load: :idle, selected: nil, touched: MapSet.new(), refs: nil})
      |> publish()
      |> notify_waiters()}
   end
@@ -265,6 +279,19 @@ defmodule Quillex.RadixCache.VcsStore do
     {:noreply, state |> put_view(%{selected: path, touched: touched}) |> publish()}
   end
 
+  def handle_cast(:load_refs, %{view: %{active?: true, repo: %VCS.Repo{} = repo}} = state) do
+    head = state.view.status && state.view.status.head
+    state = cancel_refs(state)
+
+    task =
+      Task.Supervisor.async_nolink(Quillex.VCS.TaskSupervisor, fn -> read_refs(repo, head) end)
+
+    {:noreply, %{state | refs_task: task} |> put_view(%{refs: :loading}) |> publish()}
+  end
+
+  # Nothing to read them from.
+  def handle_cast(:load_refs, state), do: {:noreply, state}
+
   def handle_cast(:refresh, %{view: %{active?: false}} = state), do: {:noreply, state}
   def handle_cast(:refresh, state), do: {:noreply, run(state)}
 
@@ -292,20 +319,42 @@ defmodule Quillex.RadixCache.VcsStore do
     {:noreply, notify_waiters(state)}
   end
 
+  def handle_info({ref, result}, %{refs_task: %Task{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+
+    {:noreply,
+     %{state | refs_task: nil} |> put_view(%{refs: result}) |> publish() |> notify_waiters()}
+  end
+
   def handle_info({ref, _late_result}, state) when is_reference(ref) do
     Process.demonitor(ref, [:flush])
     {:noreply, state}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{task: %Task{ref: ref}} = state) do
-    detail = Exception.format_exit(reason)
-    [message | _] = String.split(detail, "\n", parts: 2)
-    error = %Error{kind: :failed, message: message, detail: detail}
+    state = put_error(%{state | task: nil}, crash(reason))
+    {:noreply, state |> publish() |> notify_waiters()}
+  end
 
-    {:noreply, %{state | task: nil} |> put_error(error) |> publish() |> notify_waiters()}
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{refs_task: %Task{ref: ref}} = state) do
+    state = put_view(%{state | refs_task: nil}, %{refs: {:error, crash(reason)}})
+    {:noreply, state |> publish() |> notify_waiters()}
   end
 
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
+
+  defp crash(reason) do
+    detail = Exception.format_exit(reason)
+    [message | _] = String.split(detail, "\n", parts: 2)
+    %Error{kind: :failed, message: message, detail: detail}
+  end
+
+  # Runs in the task. Before the first commit HEAD contains nothing.
+  defp read_refs(repo, head) do
+    with {:ok, refs} <- repo.impl.refs(repo),
+         {:ok, behind} <- if(head, do: repo.impl.ancestors(repo), else: {:ok, %{}}),
+         do: {:ok, %{refs: refs, behind: behind}}
+  end
 
   # ── Running a comparison ──
 
@@ -501,7 +550,7 @@ defmodule Quillex.RadixCache.VcsStore do
 
   # Options and the list's layout are the user's, not the repository's.
   defp start_over(state, folder) do
-    state = cancel_task(state)
+    state = state |> cancel_task() |> cancel_refs()
 
     %{state | folder: folder, mode: @initial.comparison.mode, answered: nil, fingerprint: nil}
     |> put_view(%{@initial | options: state.view.options, view: state.view.view})
@@ -536,10 +585,19 @@ defmodule Quillex.RadixCache.VcsStore do
     %{state | task: nil}
   end
 
-  defp notify_waiters(%{task: nil, waiters: waiters} = state) do
+  defp cancel_refs(%{refs_task: nil} = state), do: state
+
+  defp cancel_refs(%{refs_task: task} = state) do
+    Task.shutdown(task, :brutal_kill)
+    %{state | refs_task: nil}
+  end
+
+  defp notify_waiters(%{task: nil, refs_task: nil, waiters: waiters} = state) do
     Enum.each(waiters, &GenServer.reply(&1, :ok))
     %{state | waiters: []}
   end
+
+  defp notify_waiters(state), do: state
 
   defp put_view(state, fields), do: %{state | view: Map.merge(state.view, fields)}
 

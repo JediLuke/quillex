@@ -84,6 +84,11 @@ defmodule Quillex.RadixCache.DiffStoreTest do
   defp decorations(pane), do: Scenic.PubSub.get(Sources.decorations(pane))
   defp base_document, do: Scenic.PubSub.get(PaneStore.source(:base))
 
+  defp receive_shown(shown) do
+    assert_receive {{Scenic.PubSub, :data}, {:radix_diff_shown, received, _}}, 1_000
+    if received != shown, do: receive_shown(shown)
+  end
+
   defp unlisted_buffers do
     listed = MapSet.new(Quillex.Buffer.list(), & &1.uuid)
 
@@ -103,13 +108,23 @@ defmodule Quillex.RadixCache.DiffStoreTest do
   test "a changed file is decorated on both sides", %{scratch: scratch} do
     {ref, view} = show(scratch, "a.txt")
 
-    assert view.right == %{label: "Working copy", editable?: true, buffer_uuid: ref.uuid}
+    assert view.right == %{
+             label: "Working copy",
+             editable?: true,
+             buffer_uuid: ref.uuid,
+             line_ending: :lf,
+             final_newline?: true
+           }
+
     assert %{path: "a.txt", absent?: false, buffer_uuid: base_uuid} = view.left
+    assert %{mode: :since_branching, final_newline?: true} = view.left
     assert view.left.label =~ ~r/\A[0-9a-f]+ · main\z/
     assert view.change_count == 2
     assert view.change_starts == [{2, 2}, {4, 4}]
 
+    # Each says whose it is: the field may still be showing another document.
     assert decorations(:base) == %{
+             buffer_id: base_uuid,
              line_count: 4,
              fill: %{4 => 1},
              line_bg: %{2 => :changed},
@@ -118,6 +133,7 @@ defmodule Quillex.RadixCache.DiffStoreTest do
            }
 
     assert decorations(:main) == %{
+             buffer_id: ref.uuid,
              line_count: 5,
              fill: %{},
              line_bg: %{2 => :changed, 4 => :added},
@@ -217,6 +233,33 @@ defmodule Quillex.RadixCache.DiffStoreTest do
     assert base_document().data == [""]
   end
 
+  test "a new file's blank lines are additions like the rest", %{scratch: scratch} do
+    ScratchRepo.write(scratch, "gaps.txt", "\none\n\n\ntwo\n\n")
+    ScratchRepo.write(scratch, "bare.txt", "one\n\ntwo")
+    VcsStore.refresh()
+    VcsStore.await_idle()
+
+    {_ref, view} = show(scratch, "gaps.txt")
+    assert decorations(:main).marks == Map.new(1..6, &{&1, "+"})
+    assert decorations(:base).fill == %{1 => 6}
+    assert view.change_starts == [{1, 1}]
+
+    # Its last line has no newline, and is an addition all the same: there is
+    # one empty row in the other pane, and it faces that line.
+    {_ref, view} = show(scratch, "bare.txt")
+    assert decorations(:main).marks == Map.new(1..3, &{&1, "+"})
+    assert decorations(:base).fill == %{1 => 2}
+    refute view.right.final_newline?
+
+    # Nothing in it, nothing added.
+    ScratchRepo.write(scratch, "empty.txt", "")
+    VcsStore.refresh()
+    VcsStore.await_idle()
+    {_ref, view} = show(scratch, "empty.txt")
+    assert view.change_count == 0
+    assert decorations(:main).marks == %{}
+  end
+
   test "a renamed file is compared with its old name", %{scratch: scratch} do
     {_ref, view} = show(scratch, "renamed.txt")
     assert view.left.path == "old.txt"
@@ -256,6 +299,44 @@ defmodule Quillex.RadixCache.DiffStoreTest do
     VcsStore.set_target(:working_copy)
     VcsStore.await_idle()
     wait_for("a.txt", :ready)
+  end
+
+  test "a deleted file's base is all removals", %{scratch: scratch} do
+    VcsStore.select("gone.txt")
+    view = wait_for("gone.txt", {:unshowable, :absent})
+    assert decorations(:base).marks == %{1 => "−"}
+    assert decorations(:base).buffer_id == view.left.buffer_uuid
+    assert decorations(:main) == nil
+  end
+
+  test "a binary file has its two sizes", %{scratch: scratch} do
+    ScratchRepo.write(scratch, "added.bin", <<0, 1, 2>>)
+    ScratchRepo.write(scratch, "binary", <<0, 2, 3, 4, 5>>)
+    VcsStore.refresh()
+    VcsStore.await_idle()
+
+    VcsStore.select("binary")
+    assert wait_for("binary", {:unshowable, :binary}).sizes == {2, 5}
+    VcsStore.select("added.bin")
+    assert wait_for("added.bin", {:unshowable, :binary}).sizes == {nil, 3}
+    show(scratch, "a.txt")
+    assert DiffStore.get_state().sizes == nil
+  end
+
+  test "what decides the layout is published apart, and typing does not touch it", %{
+    scratch: scratch
+  } do
+    Scenic.PubSub.subscribe(Sources.diff_shown())
+    {ref, view} = show(scratch, "a.txt")
+    shown = Scenic.PubSub.get(Sources.diff_shown())
+    assert shown == Map.take(view, [:path, :state, :left, :right, :sizes])
+    # Every earlier one has been taken once this one has.
+    receive_shown(shown)
+
+    for _ <- 1..5, do: edit(ref, [{:insert, "x\n", :at_cursor}])
+    eventually(fn -> decorations(:main).line_count == 10 end)
+    :ok = DiffStore.await_idle()
+    refute_received {{Scenic.PubSub, :data}, {:radix_diff_shown, _, _}}
   end
 
   test "while another tab is up the main pane is not decorated", %{scratch: scratch} do

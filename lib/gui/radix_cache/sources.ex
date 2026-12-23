@@ -25,6 +25,9 @@ defmodule Quillex.RadixCache.Sources do
   @doc "The file on show as a diff (`Quillex.RadixCache.DiffStore`)."
   def diff, do: :radix_diff
 
+  @doc "The part of `diff/0` that decides the layout: it is silent while the user types."
+  def diff_shown, do: :radix_diff_shown
+
   @doc "How a pane's lines are decorated while a diff is on show; nil when none is."
   def decorations(pane_id) when is_atom(pane_id), do: :"radix_decor_#{pane_id}"
 

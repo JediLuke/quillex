@@ -184,6 +184,46 @@ defmodule Quillex.VCS.Git do
   defp ref_kind("refs/remotes/" <> _), do: :remote
   defp ref_kind("refs/tags/" <> _), do: :tag
 
+  @ancestors 12
+
+  # A repository with no commit has no HEAD for --merged to name.
+  @impl true
+  def ancestors(%Repo{} = repo) do
+    args = [
+      "for-each-ref",
+      "--merged=HEAD",
+      "--sort=-committerdate",
+      "--count=#{@ancestors}",
+      "--format=%(refname:short)%00%(symref)%00%(HEAD)%00%(objectname)",
+      "refs/heads",
+      "refs/remotes"
+    ]
+
+    with {:ok, %{} = _head} <- head(repo),
+         {:ok, output} <- Exec.run(repo.root, args) do
+      output
+      |> lines()
+      |> Enum.map(&:binary.split(&1, <<0>>, [:global]))
+      |> Enum.reject(fn [_name, symref, head, _id] -> symref != "" or head == "*" end)
+      |> count_behind(repo)
+    else
+      {:ok, nil} -> {:ok, %{}}
+      {:error, %Error{}} = error -> error
+    end
+  end
+
+  defp count_behind(refs, repo) do
+    Enum.reduce_while(refs, {:ok, %{}}, fn [name, _symref, _head, id], {:ok, found} ->
+      case Exec.run(repo.root, ["rev-list", "--count", "--end-of-options", "#{id}..HEAD"]) do
+        {:ok, count} ->
+          {:cont, {:ok, Map.put(found, text(name), count |> chomp() |> String.to_integer())}}
+
+        {:error, %Error{}} = error ->
+          {:halt, error}
+      end
+    end)
+  end
+
   @impl true
   def default_base(%Repo{} = repo) do
     with {:ok, current} <- current_ref(repo),
@@ -473,6 +513,18 @@ defmodule Quillex.VCS.Git do
 
     case Exec.run_status(repo.root, args) do
       {:ok, %{status: 0, stdout: content}} -> {:ok, content}
+      {:ok, %{status: 128} = result} -> absent_or_failed(repo, revspec, path, result)
+      {:ok, result} -> {:error, Exec.failure(result)}
+      {:error, %Error{}} = error -> error
+    end
+  end
+
+  @impl true
+  def file_size(%Repo{} = repo, {:rev, revspec}, path) do
+    args = ["cat-file", "-s", "--end-of-options", <<revspec::binary, ":", path::binary>>]
+
+    case Exec.run_status(repo.root, args) do
+      {:ok, %{status: 0, stdout: size}} -> {:ok, size |> chomp() |> String.to_integer()}
       {:ok, %{status: 128} = result} -> absent_or_failed(repo, revspec, path, result)
       {:ok, result} -> {:error, Exec.failure(result)}
       {:error, %Error{}} = error -> error

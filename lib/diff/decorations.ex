@@ -42,7 +42,8 @@ defmodule Quillex.Diff.Decorations do
   def fill(%__MODULE__{} = decorations, line, count),
     do: %{decorations | fill: Map.update(decorations.fill, line, count, &(&1 + count))}
 
-  @doc "The plain map a decoration source publishes."
-  @spec payload(t()) :: map()
-  def payload(%__MODULE__{} = decorations), do: Map.from_struct(decorations)
+  @doc "The plain map a decoration source publishes, for the document `buffer_id`."
+  @spec payload(t(), String.t()) :: map()
+  def payload(%__MODULE__{} = decorations, buffer_id),
+    do: decorations |> Map.from_struct() |> Map.put(:buffer_id, buffer_id)
 end

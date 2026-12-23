@@ -7,7 +7,9 @@ defmodule Quillex.RadixCache.DiffStore do
   and, only while a file is selected, the main pane for the text being typed.
   Nothing on the typing path waits for it: it is one more subscriber.
 
-  Publishes three retained sources. `:radix_diff` is the snapshot below.
+  Publishes four retained sources. `:radix_diff` is the snapshot below, and
+  `:radix_diff_shown` its path, state, sides and sizes alone: that one is not
+  published again while the user types, so a layout can follow it.
   `:radix_decor_main` and `:radix_decor_base` are each a
   `Quillex.Diff.Decorations.payload/1`, or nil when no diff is on show.
 
@@ -23,13 +25,17 @@ defmodule Quillex.RadixCache.DiffStore do
              | {:error, VCS.Error},
         left: nil | %{
           label: "a4465ae · main",
+          mode: :since_branching | :direct,
           revision: VCS.Revision,
           path: path,                  # the old name, for a rename
           absent?: boolean,            # not in that revision; shown as empty
           line_ending: :lf | :crlf,
+          final_newline?: boolean,
           buffer_uuid: uuid | nil      # what PaneStore.Base is showing
         },
-        right: nil | %{label:, editable?: true, buffer_uuid: uuid | nil},
+        right: nil | %{label:, editable?: true, buffer_uuid: uuid | nil,
+                       line_ending:, final_newline?:},
+        sizes: nil | {bytes | nil, bytes | nil},  # of a binary file; nil: not there
         hunks: [Diff.Hunk],
         change_starts: [{left_line, right_line}],
         change_count: n,
@@ -42,8 +48,8 @@ defmodule Quillex.RadixCache.DiffStore do
     * `:binary` - or not UTF-8, which the editor does not open either
     * `:too_large` - either side
     * `:submodule`, `:symlink`
-    * `:absent` - deleted in the working copy. The base is still loaded and
-      `left.buffer_uuid` set, so it can be shown by itself
+    * `:absent` - deleted in the working copy. The base is still loaded,
+      decorated and in `left.buffer_uuid`, so it can be shown by itself
     * `:path_not_text` - a file name the editor cannot open
     * `:not_the_working_copy` - the target is a revision; there is no pane for
       that side yet
@@ -73,11 +79,14 @@ defmodule Quillex.RadixCache.DiffStore do
   @max_bytes 2_000_000
   @max_lines 50_000
 
+  @shown [:path, :state, :left, :right, :sizes]
+
   @initial %{
     path: nil,
     state: :none,
     left: nil,
     right: nil,
+    sizes: nil,
     hunks: [],
     change_starts: [],
     change_count: 0,
@@ -96,9 +105,15 @@ defmodule Quillex.RadixCache.DiffStore do
 
   @impl true
   def init(:ok) do
-    for source <- [Sources.diff(), Sources.decorations(:main), Sources.decorations(:base)],
+    for source <- [
+          Sources.diff(),
+          Sources.diff_shown(),
+          Sources.decorations(:main),
+          Sources.decorations(:base)
+        ],
         do: Scenic.PubSub.register(source)
 
+    Scenic.PubSub.publish(Sources.diff_shown(), Map.take(@initial, @shown))
     Scenic.PubSub.publish(Sources.diff(), @initial)
     Scenic.PubSub.publish(Sources.decorations(:main), nil)
     Scenic.PubSub.publish(Sources.decorations(:base), nil)
@@ -168,7 +183,7 @@ defmodule Quillex.RadixCache.DiffStore do
 
   def handle_info({{Scenic.PubSub, :data}, {:radix_pane_main, buf, _ts}}, state) do
     {showing?, state} = showing?(state, buf)
-    live = if showing?, do: %{uuid: buf.uuid, lines: buf.data}
+    live = if showing?, do: %{uuid: buf.uuid, lines: buf.data, line_ending: buf.line_ending}
 
     cond do
       live == state.live ->
@@ -236,6 +251,7 @@ defmodule Quillex.RadixCache.DiffStore do
       old_path: change.old_path || path,
       revision: left,
       base: comparison.base,
+      mode: comparison.mode,
       deleted?: change.status == :deleted,
       unshowable: unshowable(change, comparison)
     }
@@ -281,7 +297,7 @@ defmodule Quillex.RadixCache.DiffStore do
 
   # ── The base document ──
 
-  defp load(state, %{unshowable: reason} = wanted) when reason != nil do
+  defp load(state, %{unshowable: reason} = wanted) when reason not in [nil, :binary] do
     state = state |> reset() |> next_generation()
 
     %{state | wanted: wanted}
@@ -306,20 +322,60 @@ defmodule Quillex.RadixCache.DiffStore do
   end
 
   # Runs in the task.
-  defp read_base(%{repo: repo, revision: revision, old_path: path}) do
+  defp read_base(%{unshowable: :binary} = wanted), do: binary(wanted)
+
+  defp read_base(%{repo: repo, revision: revision, old_path: path} = wanted) do
     case repo.impl.read_file(repo, {:rev, revision.id}, path) do
       {:ok, content} ->
         case TextFile.validate(content) do
           :ok -> {:ok, false, TextFile.split(content)} |> refuse_too_large()
-          {:error, :binary_file} -> {:unshowable, :binary}
+          {:error, :binary_file} -> binary(wanted)
         end
 
       # A new file: everything in it is an addition to nothing.
       {:error, :absent} ->
-        {:ok, true, {[""], :lf}}
+        if untracked_binary?(wanted), do: binary(wanted), else: {:ok, true, {[""], :lf}}
 
       {:error, %Error{} = error} ->
         {:error, error}
+    end
+  end
+
+  # Nothing in the list says so of a file that git has not been given. The
+  # editor will not open it, so nobody else is going to find out.
+  defp untracked_binary?(wanted) do
+    path = Path.join(wanted.repo.root, wanted.path)
+
+    case File.stat(path) do
+      {:ok, %{size: size}} when size <= @max_bytes ->
+        TextFile.validate(File.read!(path)) == {:error, :binary_file}
+
+      _too_large_or_gone ->
+        false
+    end
+  end
+
+  # What there is to say about it is how large it is, and was.
+  defp binary(%{repo: repo, revision: revision} = wanted) do
+    with {:ok, before} <-
+           present(repo.impl.file_size(repo, {:rev, revision.id}, wanted.old_path)),
+         {:ok, now} <- present(size_on_disk(Path.join(repo.root, wanted.path))),
+         do: {:unshowable, :binary, {before, now}}
+  end
+
+  defp present({:error, :absent}), do: {:ok, nil}
+  defp present(found_or_failed), do: found_or_failed
+
+  defp size_on_disk(path) do
+    case File.lstat(path) do
+      {:ok, %{size: size}} ->
+        {:ok, size}
+
+      {:error, :enoent} ->
+        {:error, :absent}
+
+      {:error, reason} ->
+        {:error, %Error{kind: :failed, message: "#{:file.format_error(reason)}"}}
     end
   end
 
@@ -342,6 +398,10 @@ defmodule Quillex.RadixCache.DiffStore do
   end
 
   defp loaded(state, {:unshowable, reason}), do: unshowable_now(state, reason)
+
+  defp loaded(state, {:unshowable, reason, sizes}),
+    do: without_panes(state, {:unshowable, reason}, sizes)
+
   defp loaded(state, {:error, %Error{} = error}), do: failed(state, error)
 
   defp start_base(wanted, lines, line_ending) do
@@ -379,11 +439,14 @@ defmodule Quillex.RadixCache.DiffStore do
 
   defp compare(%{live: nil} = state) do
     # The base stays up: the file may be opened, or its tab returned to.
-    shown = if state.wanted.deleted?, do: {:unshowable, :absent}, else: :waiting
+    {shown, base} =
+      if state.wanted.deleted?,
+        do: {{:unshowable, :absent}, payload(Diff.all_removed(state.base.lines), state.base)},
+        else: {:waiting, nil}
 
     state
     |> stop_comparing()
-    |> decorate(nil, nil)
+    |> decorate(base, nil)
     |> publish(Map.merge(no_changes(), %{state: shown, left: left(state), right: nil}))
     |> notify_waiters()
   end
@@ -394,17 +457,20 @@ defmodule Quillex.RadixCache.DiffStore do
 
     task =
       Task.Supervisor.async_nolink(Quillex.VCS.TaskSupervisor, fn ->
-        {generation, diff(base.lines, live.lines, options)}
+        {generation, diff(base, live.lines, options)}
       end)
 
     %{state | comparing: task}
   end
 
   # Runs in the task.
-  defp diff(left, right, options) do
-    if too_large?(left) or too_large?(right),
-      do: {:unshowable, :too_large},
-      else: Diff.compute(left, right, options)
+  defp diff(%{absent?: absent?, lines: left}, right, options) do
+    cond do
+      too_large?(left) or too_large?(right) -> {:unshowable, :too_large}
+      # Compared with an empty document, a blank line would match its only one.
+      absent? -> {:ok, Diff.all_added(right)}
+      true -> Diff.compute(left, right, options)
+    end
   end
 
   defp too_large?(lines),
@@ -412,12 +478,18 @@ defmodule Quillex.RadixCache.DiffStore do
 
   defp compared(state, {:ok, aligned}) do
     state
-    |> decorate(Decorations.payload(aligned.left), Decorations.payload(aligned.right))
+    |> decorate(payload(aligned.left, state.base), payload(aligned.right, state.live))
     |> publish(%{
       path: state.wanted.path,
       state: :ready,
       left: left(state),
-      right: %{label: "Working copy", editable?: true, buffer_uuid: state.live.uuid},
+      right: %{
+        label: "Working copy",
+        editable?: true,
+        buffer_uuid: state.live.uuid,
+        line_ending: state.live.line_ending,
+        final_newline?: final_newline?(state.live.lines)
+      },
       hunks: aligned.hunks,
       change_starts: aligned.change_starts,
       change_count: length(aligned.change_starts)
@@ -428,6 +500,10 @@ defmodule Quillex.RadixCache.DiffStore do
   defp compared(state, {:unshowable, reason}), do: unshowable_now(state, reason)
   defp compared(state, {:error, %Error{} = error}), do: failed(state, error)
 
+  defp payload(decorations, %{uuid: uuid}), do: Decorations.payload(decorations, uuid)
+
+  defp final_newline?(lines), do: List.last(lines) == ""
+
   # ── What is on show ──
 
   defp left(%{wanted: wanted, base: base}) do
@@ -435,6 +511,7 @@ defmodule Quillex.RadixCache.DiffStore do
       left(wanted)
       | absent?: base.absent?,
         line_ending: base.line_ending,
+        final_newline?: final_newline?(base.lines),
         buffer_uuid: base.uuid
     }
   end
@@ -442,10 +519,12 @@ defmodule Quillex.RadixCache.DiffStore do
   defp left(%{revision: revision} = wanted) do
     %{
       label: "#{revision.short} · #{wanted.base}",
+      mode: wanted.mode,
       revision: revision,
       path: wanted.old_path,
       absent?: false,
       line_ending: :lf,
+      final_newline?: true,
       buffer_uuid: nil
     }
   end
@@ -454,7 +533,7 @@ defmodule Quillex.RadixCache.DiffStore do
   defp failed(state, error), do: without_panes(state, {:error, error})
 
   # The file is still the wanted one, so its text is still followed.
-  defp without_panes(state, shown) do
+  defp without_panes(state, shown, sizes \\ nil) do
     state
     |> stop_tasks()
     |> decorate(nil, nil)
@@ -464,7 +543,8 @@ defmodule Quillex.RadixCache.DiffStore do
         path: state.wanted.path,
         state: shown,
         left: left(state.wanted),
-        right: nil
+        right: nil,
+        sizes: sizes
       })
     )
     |> notify_waiters()
@@ -525,7 +605,14 @@ defmodule Quillex.RadixCache.DiffStore do
   # The single commit point of the snapshot.
   defp publish(state, fields) do
     view = Map.merge(state.view, fields)
+    shown = Map.take(view, @shown)
+
+    # First, so that whoever follows it can read the whole snapshot.
     Scenic.PubSub.publish(Sources.diff(), view)
+
+    if shown != Scenic.PubSub.get(Sources.diff_shown()),
+      do: Scenic.PubSub.publish(Sources.diff_shown(), shown)
+
     %{state | view: view}
   end
 end

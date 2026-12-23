@@ -441,6 +441,29 @@ defmodule Quillex.VCS.GitTest do
     end
   end
 
+  test "file_size is the committed size, or absent", %{scratch: scratch} do
+    ScratchRepo.commit_files(scratch, %{"a" => <<0, 1, 2>>}, "one")
+    ScratchRepo.write(scratch, "a", "longer than that")
+    assert Git.file_size(repo(scratch), {:rev, "HEAD"}, "a") == {:ok, 3}
+    assert Git.file_size(repo(scratch), {:rev, "HEAD"}, "nope") == {:error, :absent}
+    assert {:error, %Error{}} = Git.file_size(repo(scratch), {:rev, "x"}, "a")
+  end
+
+  test "ancestors are the branches HEAD contains, and how far back each is", %{scratch: scratch} do
+    assert Git.ancestors(repo(scratch)) == {:ok, %{}}
+    ScratchRepo.commit_files(scratch, %{"a" => "1\n"}, "one")
+    ScratchRepo.branch(scratch, "parent")
+    ScratchRepo.commit_files(scratch, %{"a" => "2\n"}, "two")
+    ScratchRepo.branch(scratch, "aside")
+    ScratchRepo.commit_files(scratch, %{"a" => "3\n"}, "three")
+    ScratchRepo.checkout(scratch, "parent")
+    ScratchRepo.branch(scratch, "work")
+    ScratchRepo.commit_files(scratch, %{"b" => "1\n"}, "four")
+
+    # Not `aside`, which has something HEAD has not, nor HEAD's own branch.
+    assert Git.ancestors(repo(scratch)) == {:ok, %{"main" => 2, "parent" => 1}}
+  end
+
   test "fingerprint moves with a commit, a stage and a branch, and not by itself", %{
     scratch: scratch
   } do

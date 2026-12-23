@@ -46,6 +46,13 @@ defmodule Quillex.VCS do
   @doc "Every ref, newest commit first."
   @callback refs(repo()) :: {:ok, [Ref.t()]} | error()
 
+  @doc """
+  The branches the current revision contains, itself aside, and how many
+  commits behind it each is: the branches below this one in a stack.
+  Only the most recent few.
+  """
+  @callback ancestors(repo()) :: {:ok, %{String.t() => non_neg_integer()}} | error()
+
   @doc "What to compare against when nobody has said. Never guesses the current revision."
   @callback default_base(repo()) :: {:ok, revspec()} | :none | error()
 
@@ -60,6 +67,10 @@ defmodule Quillex.VCS do
   @doc "The committed bytes of a file, with no conversion applied."
   @callback read_file(repo(), {:rev, revspec()}, path :: binary()) ::
               {:ok, binary()} | {:error, :absent} | error()
+
+  @doc "The size in bytes of a committed file, without reading it."
+  @callback file_size(repo(), {:rev, revspec()}, path :: binary()) ::
+              {:ok, non_neg_integer()} | {:error, :absent} | error()
 
   @doc "A cheap term that differs once the repository has moved. Starts no process."
   @callback fingerprint(repo()) :: term()

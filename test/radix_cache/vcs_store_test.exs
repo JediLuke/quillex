@@ -331,6 +331,27 @@ defmodule Quillex.RadixCache.VcsStoreTest do
     assert MapSet.to_list(view.touched) == ["b.txt"]
   end
 
+  test "refs are read when asked for, and only then", %{scratch: scratch} do
+    entered(scratch)
+    assert published().refs == nil
+    before = published().changes
+
+    VcsStore.load_refs()
+    :ok = VcsStore.await_idle()
+    assert %{refs: {:ok, %{refs: refs, behind: behind}}, changes: ^before} = published()
+    assert "main" in Enum.map(refs, & &1.name)
+    # main has moved on since: HEAD does not contain it.
+    assert behind == %{}
+
+    # Another folder's are not this one's.
+    VcsStore.leave()
+    VcsStore.sync()
+    assert published().refs == nil
+    VcsStore.load_refs()
+    VcsStore.sync()
+    assert published().refs == nil
+  end
+
   test "looking again does nothing while the mode is off" do
     calls = Exec.call_count()
     VcsStore.look_again()

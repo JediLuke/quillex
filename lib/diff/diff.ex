@@ -4,7 +4,7 @@ defmodule Quillex.Diff do
   the texts may come from anywhere.
   """
 
-  alias Quillex.Diff.{Alignment, Engine, Options}
+  alias Quillex.Diff.{Alignment, Decorations, Engine, Hunk, Options}
 
   @doc """
   Compare two documents, each a list of lines as a buffer holds it.
@@ -27,6 +27,37 @@ defmodule Quillex.Diff do
       {:ok, Alignment.build(hunks, length(left), length(right), MapSet.new(ignored))}
     end
   end
+
+  @doc """
+  A document that has no other version: every line of it is an addition, the
+  blank ones too. It faces an empty document, whose one empty line is level
+  with this one's last.
+  """
+  @spec all_added([String.t()]) :: Alignment.t()
+  def all_added(lines) do
+    count = written(lines)
+
+    left =
+      Decorations.fill(%Decorations{line_count: 1}, 1, min(count, length(lines) - 1))
+
+    %Alignment{
+      hunks: whole(count, &%Hunk{old_start: 0, old_count: 0, new_start: 1, new_count: &1}),
+      left: left,
+      right: Decorations.mark(%Decorations{line_count: length(lines)}, 1, count, :added),
+      change_starts: whole(count, fn _count -> {1, 1} end)
+    }
+  end
+
+  @doc "How a document that is gone from the other side is drawn, by itself."
+  @spec all_removed([String.t()]) :: Decorations.t()
+  def all_removed(lines),
+    do: Decorations.mark(%Decorations{line_count: length(lines)}, 1, written(lines), :removed)
+
+  defp whole(0, _one), do: []
+  defp whole(count, one), do: [one.(count)]
+
+  # The empty line after a final newline is not one anybody wrote.
+  defp written(lines), do: if(List.last(lines) == "", do: length(lines) - 1, else: length(lines))
 
   defp text(lines), do: IO.iodata_to_binary(Enum.map(lines, &[&1, ?\n]))
 
