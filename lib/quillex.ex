@@ -68,6 +68,7 @@ defmodule Quillex do
       # decision made on purpose.
       RadixCache.ProjectSearchStore,
       RadixCache.PaneStore,
+      RadixCache.VcsStore,
       GUI.Palette,
       GUI.Theme,
       GUI.SearchPaneModel,
@@ -78,6 +79,9 @@ defmodule Quillex do
       Files.ExternalFileSync,
       Files.NavigatorTreeSync,
       Search.Backend.Elixir,
-      RootScene.Renderizer
+      RootScene.Renderizer,
+      # For its call count: a session that never enters Version Control must
+      # start no git at all, and only the counter can say so.
+      VCS.Git.Exec
     ]
 end

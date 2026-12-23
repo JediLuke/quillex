@@ -11,6 +11,7 @@ defmodule Quillex.PublicBoundaryTest do
     # and one pure menu builder. See the note above them in lib/quillex.ex.
     "Elixir.RadixCache.ProjectSearchStore",
     "Elixir.RadixCache.PaneStore",
+    "Elixir.RadixCache.VcsStore",
     "Elixir.GUI.Palette",
     "Elixir.GUI.Theme",
     "Elixir.GUI.SearchPaneModel",
@@ -21,7 +22,8 @@ defmodule Quillex.PublicBoundaryTest do
     "Elixir.Files.ExternalFileSync",
     "Elixir.Files.NavigatorTreeSync",
     "Elixir.Search.Backend.Elixir",
-    "Elixir.RootScene.Renderizer"
+    "Elixir.RootScene.Renderizer",
+    "Elixir.VCS.Git.Exec"
   ]
 
   test "the public boundary does not expose implementation modules to tests" do

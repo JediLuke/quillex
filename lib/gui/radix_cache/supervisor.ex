@@ -42,7 +42,8 @@ defmodule Quillex.RadixCache.Supervisor do
       # started under it until Version Control is entered.
       {Task.Supervisor, name: Quillex.VCS.TaskSupervisor},
       # The left side of a comparison.
-      {PaneStore, pane: :base, follow: :explicit, name: PaneStore.Base}
+      {PaneStore, pane: :base, follow: :explicit, name: PaneStore.Base},
+      {Quillex.RadixCache.VcsStore, []}
     ]
 
     Supervisor.init(children, strategy: :one_for_one)

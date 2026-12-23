@@ -25,11 +25,12 @@ defmodule Quillex.VCS.ContainmentTest do
 
   test "git's vocabulary stays under Quillex.VCS.Git and the engine that uses it" do
     allowed = Path.wildcard("lib/vcs/git/*.ex") ++ ["lib/vcs/git.ex", "lib/vcs/vcs.ex"]
-    engine = "lib/diff/engine/git_no_index.ex"
+    # The engine, and the boundary declaration that exports the call counter.
+    others = ["lib/diff/engine/git_no_index.ex", "lib/quillex.ex"]
 
     offenders =
       for file <- Path.wildcard("lib/**/*.ex"),
-          file not in [engine | allowed],
+          file not in (others ++ allowed),
           File.read!(file) =~ ~r/VCS\.Git\b/,
           do: file
 
