@@ -1,0 +1,97 @@
+defmodule Quillex.Diff.Alignment do
+  @moduledoc """
+  Hunks turned into two columns whose rows are level.
+
+  In a hunk the first `min(old, new)` lines of each side are `:changed` and
+  face each other; what one side has over is `:removed` or `:added`, and the
+  other side is given that many blank rows. Both sides therefore always have
+  the same number of rows, which is what lets them scroll as one.
+  """
+
+  alias Quillex.Diff.{Decorations, Hunk}
+
+  @enforce_keys [:hunks, :left, :right, :change_starts]
+  defstruct [:hunks, :left, :right, :change_starts]
+
+  @type t :: %__MODULE__{
+          hunks: [Hunk.t()],
+          left: Decorations.t(),
+          right: Decorations.t(),
+          change_starts: [{pos_integer(), pos_integer()}]
+        }
+
+  @doc """
+  Align a document of `left_count` lines with one of `right_count`.
+
+  `hunks` must be in order and account for every difference in length, or this
+  raises. Differences the user asked not to see still have to be levelled, so
+  they are passed as `ignored`: they get blank rows and nothing else, and are
+  not among the result's `hunks`.
+
+  `change_starts` has a line that exists on both sides for each hunk.
+  """
+  @spec build([Hunk.t()], non_neg_integer(), non_neg_integer(), MapSet.t(Hunk.t())) :: t()
+  def build(hunks, left_count, right_count, ignored \\ MapSet.new()) do
+    check_lengths!(hunks, left_count, right_count)
+    shown = Enum.reject(hunks, &(&1 in ignored))
+    left = %Decorations{line_count: left_count}
+    right = %Decorations{line_count: right_count}
+
+    {left, right} =
+      hunks
+      |> Enum.reduce({left, right}, &level/2)
+      |> then(&Enum.reduce(shown, &1, fn h, acc -> mark(h, acc) end))
+
+    %__MODULE__{
+      hunks: shown,
+      left: left,
+      right: right,
+      change_starts:
+        Enum.map(
+          shown,
+          &{existing(Hunk.first_old(&1), left_count), existing(Hunk.first_new(&1), right_count)}
+        )
+    }
+  end
+
+  defp level(%Hunk{old_count: old, new_count: new} = hunk, {left, right}) do
+    {
+      Decorations.fill(left, Hunk.first_old(hunk) + old, max(new - old, 0)),
+      Decorations.fill(right, Hunk.first_new(hunk) + new, max(old - new, 0))
+    }
+  end
+
+  defp mark(%Hunk{old_count: old, new_count: new} = hunk, {left, right}) do
+    paired = min(old, new)
+    {first_old, first_new} = {Hunk.first_old(hunk), Hunk.first_new(hunk)}
+
+    {
+      left
+      |> Decorations.mark(first_old, paired, :changed)
+      |> Decorations.mark(first_old + paired, old - paired, :removed),
+      right
+      |> Decorations.mark(first_new, paired, :changed)
+      |> Decorations.mark(first_new + paired, new - paired, :added)
+    }
+  end
+
+  # The lines between hunks are the same on both sides, so there must be as
+  # many of them. If there are not, no blank rows could level the panes.
+  defp check_lengths!(hunks, left_count, right_count) do
+    {left, right} =
+      Enum.reduce(hunks, {1, 1}, fn hunk, {left, right} ->
+        gap = Hunk.first_old(hunk) - left
+
+        if gap < 0 or gap != Hunk.first_new(hunk) - right,
+          do: raise(ArgumentError, "hunk out of step with the ones before it: #{inspect(hunk)}")
+
+        {Hunk.first_old(hunk) + hunk.old_count, Hunk.first_new(hunk) + hunk.new_count}
+      end)
+
+    if left_count - left != right_count - right or left > left_count + 1,
+      do: raise(ArgumentError, "hunks do not fit #{left_count} and #{right_count} lines")
+  end
+
+  # A change after the last line is reached from the last line.
+  defp existing(line, count), do: line |> min(count) |> max(1)
+end

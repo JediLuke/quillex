@@ -1,0 +1,48 @@
+defmodule Quillex.Diff.Decorations do
+  @moduledoc """
+  How one side of a comparison is drawn, in the text field's vocabulary.
+
+    * `line_count` - lines in the document this was computed for
+    * `fill` - blank rows before a line; `line_count + 1` is after the last
+    * `line_bg` - what happened to a line: `:added`, `:removed` or `:changed`
+    * `ranges` - `{from, to_exclusive, kind}` spans of a line, in graphemes from 0
+    * `marks` - the character beside a line's number
+  """
+
+  @enforce_keys [:line_count]
+  defstruct [:line_count, fill: %{}, line_bg: %{}, ranges: %{}, marks: %{}]
+
+  @type kind :: :added | :removed | :changed
+  @type t :: %__MODULE__{
+          line_count: non_neg_integer(),
+          fill: %{pos_integer() => pos_integer()},
+          line_bg: %{pos_integer() => kind()},
+          ranges: %{pos_integer() => [{non_neg_integer(), non_neg_integer(), kind()}]},
+          marks: %{pos_integer() => String.t()}
+        }
+
+  @marks %{added: "+", removed: "−", changed: "~"}
+
+  @doc "Give `count` lines from `first` a background and its gutter mark."
+  @spec mark(t(), pos_integer(), non_neg_integer(), kind()) :: t()
+  def mark(%__MODULE__{} = decorations, first, count, kind) do
+    Enum.reduce(first..(first + count - 1)//1, decorations, fn line, acc ->
+      %{
+        acc
+        | line_bg: Map.put(acc.line_bg, line, kind),
+          marks: Map.put(acc.marks, line, Map.fetch!(@marks, kind))
+      }
+    end)
+  end
+
+  @doc "Put `count` blank rows before `line`."
+  @spec fill(t(), pos_integer(), non_neg_integer()) :: t()
+  def fill(%__MODULE__{} = decorations, _line, 0), do: decorations
+
+  def fill(%__MODULE__{} = decorations, line, count),
+    do: %{decorations | fill: Map.update(decorations.fill, line, count, &(&1 + count))}
+
+  @doc "The plain map a decoration source publishes."
+  @spec payload(t()) :: map()
+  def payload(%__MODULE__{} = decorations), do: Map.from_struct(decorations)
+end
