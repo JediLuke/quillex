@@ -7,6 +7,7 @@ defmodule Quillex.RootScene.State do
   - `buffers` / `active_buf` mirror the `:radix_buffers` store (BufferManager)
   - editor settings, file-nav flags and the status message mirror the
     `:radix_view` store (ViewStore) — see @view_keys in the scene
+  - `vcs` mirrors the `:radix_vcs` store (VcsStore)
   - search-bar and dialog flags are scene-owned transient interaction state:
     single-consumer chrome whose choreography (child blur/focus sequencing,
     word-under-cursor prefill) lives in the scene process by design
@@ -48,6 +49,18 @@ defmodule Quillex.RootScene.State do
             file_nav_resize_hovered: false,
             file_nav_resizing: false,
             file_nav_resize_hide?: false,
+            # What the sidebar slot holds: :files | :search | :changes. With
+            # :files it is open only if show_file_nav; the others open it.
+            side_mode: :files,
+            # The navigator's expansion, selection and scroll while another
+            # pane has its slot, as {root, snapshot}. Its process is gone then.
+            file_nav_memory: nil,
+            # Version control: VcsStore's snapshot. The mode is on when
+            # `vcs.active?`, whatever the sidebar shows.
+            vcs: Quillex.RadixCache.VcsStore.initial(),
+            # Entering the mode gives the keyboard to the list, which is there
+            # only once ViewStore has answered.
+            changes_take_keyboard?: false,
             # Project search: layout flag mirrors ViewStore; the snapshot
             # (query, scope, results) mirrors ProjectSearchStore.
             show_project_search: false,

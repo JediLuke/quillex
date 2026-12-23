@@ -1,0 +1,94 @@
+defmodule Quillex.VcsSettingsPersistSpex do
+  @moduledoc """
+  Save Settings as Default keeps how files are compared, and never what was
+  being compared. A new start has the choices without running git.
+  """
+  use SexySpex
+
+  import Quillex.TestHelpers.VersionControl
+
+  alias Quillex.RadixCache.VcsStore
+  alias ScenicMcp.Probes
+
+  setup_all do
+    dir =
+      Path.join(System.tmp_dir!(), "quillex_vcs_settings_#{System.unique_integer([:positive])}")
+
+    before = System.get_env("XDG_CONFIG_HOME")
+    System.put_env("XDG_CONFIG_HOME", dir)
+    scratch = start!()
+
+    on_exit(fn ->
+      if before,
+        do: System.put_env("XDG_CONFIG_HOME", before),
+        else: System.delete_env("XDG_CONFIG_HOME")
+
+      for {option, value} <- VcsStore.initial().options, do: VcsStore.set_option(option, value)
+      VcsStore.set_view(:layout, :list)
+      VcsStore.sync()
+      File.rm_rf!(dir)
+    end)
+
+    {:ok, scratch: scratch}
+  end
+
+  spex "The way files are compared is kept" do
+    scenario "saved from the View menu, in the mode" do
+      given_ "a method, a whitespace choice and the tree", context do
+        enter!()
+        VcsStore.set_option(:algorithm, :minimal)
+        VcsStore.set_option(:whitespace, :amount)
+        VcsStore.set_view(:layout, :tree)
+        settle()
+        {:ok, context}
+      end
+
+      when_ "Save Settings as Default is chosen and confirmed", context do
+        open_menu("view")
+        Probes.click_element("icon_menu_view_save_default_settings")
+        assert wait_until(fn -> root_state().show_save_settings_prompt end)
+        settle()
+        Probes.click_element("save_settings_prompt_btn_discard")
+        assert wait_until(fn -> File.exists?(Quillex.SettingsFile.path()) end)
+        settle()
+        {:ok, context}
+      end
+
+      then_ "the six choices are in the file, and no comparison is", context do
+        saved = Quillex.SettingsFile.load()
+        assert saved.vcs_algorithm == :minimal
+        assert saved.vcs_whitespace == :amount
+        assert saved.vcs_changes_view == :tree
+        assert saved.vcs_ignore_blank_lines == false
+        assert saved.vcs_intraline == true
+        assert saved.vcs_include_untracked == true
+
+        text = File.read!(Quillex.SettingsFile.path())
+        for word <- ~w(main since_branching vcs_base vcs_target), do: refute(text =~ word)
+        # The list's own width and place are the mode's, not a preference.
+        refute text =~ "changes_open"
+        {:ok, context}
+      end
+
+      then_ "the store, started again, has them, off and without git", context do
+        leave!()
+        calls = Quillex.VCS.Git.Exec.call_count()
+        pid = Process.whereis(VcsStore)
+        Process.exit(pid, :kill)
+
+        assert wait_until(fn ->
+                 now = Process.whereis(VcsStore)
+                 now != nil and now != pid
+               end)
+
+        state = VcsStore.get_state()
+        assert state.options.algorithm == :minimal
+        assert state.options.whitespace == :amount
+        assert state.view.layout == :tree
+        refute state.active?
+        assert Quillex.VCS.Git.Exec.call_count() == calls
+        {:ok, context}
+      end
+    end
+  end
+end

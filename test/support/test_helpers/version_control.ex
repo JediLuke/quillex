@@ -1,0 +1,187 @@
+defmodule Quillex.TestHelpers.VersionControl do
+  @moduledoc """
+  The shared vocabulary of the Version Control spex: a scratch repository with
+  one change of each kind, the way into the mode and out of it, and what the
+  list of changes shows.
+
+  Nothing here waits by sleeping: each step waits for the state it causes.
+  """
+
+  alias Quillex.RadixCache.{VcsStore, ViewStore}
+  alias Quillex.TestHelpers.{AppReset, ScratchRepo}
+  alias ScenicMcp.Probes
+
+  @doc """
+  The running editor, reset, with `fixture!/0`'s repository as its project.
+  Call it in `setup_all`: it cleans up after itself.
+  """
+  def start! do
+    {:ok, _} = Application.ensure_all_started(:quillex)
+    wait_until(fn -> Process.whereis(Quillex.RootScene) != nil end)
+    AppReset.reset!()
+    scratch = fixture!()
+    use_project(scratch.path)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      AppReset.reset!()
+      AppReset.reset_project_root!()
+      ScratchRepo.cleanup(scratch)
+    end)
+
+    scratch
+  end
+
+  def use_project(path) do
+    ViewStore.set_file_nav_path(path)
+    ViewStore.sync()
+    wait_until(fn -> root_state().file_nav_path == path end)
+  end
+
+  @doc "`work` left `main`, and then: M, A, D, R, a binary, and an untracked file."
+  def fixture! do
+    scratch = ScratchRepo.create!()
+    many = Enum.map_join(1..200, "\n", &"line #{&1}")
+    nested = for i <- 10..89, into: %{}, do: {"docs/page_#{i}.md", "page #{i}\n"}
+
+    ScratchRepo.commit_files(
+      scratch,
+      Map.merge(nested, %{
+        "README.md" => "# Scratch\n",
+        "lib/calc.ex" => many,
+        "lib/gui/old_name.ex" => Enum.map_join(1..30, "\n", &"kept #{&1}"),
+        "lib/gui/unused.ex" => "a\nb\nc\n",
+        "logo.bin" => <<0, 1, 2, 3>>,
+        "same.txt" => many
+      }),
+      "Where the branch starts"
+    )
+
+    ScratchRepo.branch(scratch, "work")
+    ScratchRepo.rename(scratch, "lib/gui/old_name.ex", "lib/gui/new_name.ex")
+    ScratchRepo.delete(scratch, "lib/gui/unused.ex")
+
+    ScratchRepo.commit_files(
+      scratch,
+      %{
+        "lib/calc.ex" => String.replace(many, "line 100\n", "line one hundred\nand one more\n"),
+        "lib/vcs/added.ex" => "defmodule Added do\nend\n",
+        "logo.bin" => <<0, 9, 9, 9, 9>>
+      },
+      "What the branch did"
+    )
+
+    ScratchRepo.write(scratch, "notes.txt", "not tracked\n")
+  end
+
+  @doc "Every row the fixture's list has, in order."
+  def fixture_paths do
+    ~w(lib/calc.ex lib/gui/new_name.ex lib/gui/unused.ex lib/vcs/added.ex logo.bin notes.txt)
+  end
+
+  # ── Doing ──
+
+  def press_toggle, do: Probes.send_keys("g", ["ctrl", "shift"])
+
+  def enter! do
+    press_toggle()
+    wait_until(fn -> changes_open?() and VcsStore.get_state().load != :loading end)
+    settle()
+  end
+
+  def leave! do
+    if VcsStore.get_state().active?, do: press_toggle()
+    wait_until(fn -> not root_state().vcs.active? and root_state().side_mode != :changes end)
+    settle()
+  end
+
+  def open_menu(menu \\ "vcs") do
+    Probes.click_element("icon_menu_#{menu}")
+    wait_until(fn -> child_state(:icon_menu).active_menu == String.to_existing_atom(menu) end)
+  end
+
+  def click_row(path), do: Probes.click_element("row_pane_row_#{path}")
+
+  @doc "Every message sent so far has been dealt with, and drawn."
+  def settle do
+    VcsStore.await_idle()
+
+    for _ <- 1..3 do
+      VcsStore.sync()
+      ViewStore.sync()
+      # Opening or closing the sidebar replaces the editor's component; for a
+      # moment the one found is still the old one, at the old width.
+      true = wait_until(&editor_in_place?/0)
+      for id <- [:changes_pane, :icon_menu], do: child_state(id)
+    end
+
+    drawn()
+  end
+
+  defp editor_in_place? do
+    state = root_state()
+
+    sidebar =
+      if state.side_mode != :files or state.show_file_nav, do: state.file_nav_width, else: 0
+
+    case child_state(:buffer_pane) do
+      nil -> false
+      pane -> pane.frame.size.width == state.frame.size.width - sidebar
+    end
+  end
+
+  # Input goes through the driver, and a spex without sleeps acts faster than
+  # it draws: seconds behind, it times the next key press out. `busy` clears
+  # when the last frame it was given is on the screen.
+  defp drawn do
+    {:ok, viewport} = Scenic.ViewPort.info(:main_viewport)
+    %{driver_pids: [_ | _] = drivers} = :sys.get_state(viewport.pid)
+    idle? = fn -> Enum.all?(drivers, &(not :sys.get_state(&1, 30_000).busy)) end
+    true = wait_until(idle?, 30_000)
+    :ok
+  end
+
+  # ── Seeing ──
+
+  def root_state, do: :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
+
+  @doc "A child component's state, or nil when it is not on screen."
+  def child_state(id) do
+    with {:ok, [pid | _]} <- Scenic.Scene.child(root_scene(), id),
+         do: :sys.get_state(pid, 30_000).assigns.state,
+         else: (_ -> nil)
+  end
+
+  def root_scene, do: :sys.get_state(Process.whereis(Quillex.RootScene))
+
+  def changes_open?, do: child_state(:changes_pane) != nil
+
+  @doc "The rows of the list, top to bottom."
+  def rows, do: Tuple.to_list(child_state(:changes_pane).rows)
+  def row_ids, do: Enum.map(rows(), & &1.id)
+  def row(id), do: Enum.find(rows(), &(&1.id == id))
+  def header, do: Enum.map(child_state(:changes_pane).header.lines, & &1.text)
+
+  def menu_items(menu) do
+    child_state(:icon_menu).menus |> Enum.find(&(&1.id == menu)) |> Map.fetch!(:items)
+  end
+
+  def menu_item(menu, id), do: Enum.find(menu_items(menu), &(&1.id == id))
+
+  @doc "Wait for a condition; true, or false when the time is up."
+  def wait_until(fun, timeout \\ 5_000),
+    do: poll(fun, System.monotonic_time(:millisecond) + timeout)
+
+  defp poll(fun, deadline) do
+    cond do
+      fun.() ->
+        true
+
+      System.monotonic_time(:millisecond) > deadline ->
+        false
+
+      true ->
+        Process.sleep(20)
+        poll(fun, deadline)
+    end
+  end
+end

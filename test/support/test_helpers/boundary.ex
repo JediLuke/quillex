@@ -39,6 +39,8 @@ defmodule Quillex.TestHelpers do
       Integration,
       RealKeys,
       # Throwaway git repositories; the only place a test may run git that writes.
-      ScratchRepo
+      ScratchRepo,
+      # The Version Control spex: a fixture repository, in and out of the mode.
+      VersionControl
     ]
 end

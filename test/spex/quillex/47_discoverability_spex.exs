@@ -57,12 +57,23 @@ defmodule Quillex.DiscoverabilitySpex do
     {"Ctrl++", "RootScene handle_input, key_equal with ctrl"},
     {"Ctrl+-", "RootScene handle_input, key_minus with ctrl"},
     {"Ctrl+0", "RootScene handle_input, key_0 with ctrl"},
+    {"Ctrl+Shift+G", "RootScene handle_input, key_g with shift"},
+    {"F5", "RootScene handle_input, key_f5 while comparing"},
     {"Escape", "RootScene / SearchBar / dialogs"}
   ]
 
   # The headings Help → Keyboard Shortcuts groups those bindings under, in the
   # order it prints them.
-  @sections ["File", "Editing", "Finding", "Moving around", "Selecting", "Folding", "Interface"]
+  @sections [
+    "File",
+    "Editing",
+    "Finding",
+    "Moving around",
+    "Selecting",
+    "Folding",
+    "Version Control",
+    "Interface"
+  ]
 
   # {menu, the commands that have a row in it}. Written out for the same reason
   # as the bindings: each row was checked against the menu a person opens.
@@ -71,6 +82,7 @@ defmodule Quillex.DiscoverabilitySpex do
     edit: ~w(undo redo cut copy paste select_all delete_line find find_replace find_in_project
          replace_in_project find_next search_filename goto_line),
     view: ~w(toggle_fold unfold_all),
+    vcs: ~w(vcs_compare vcs_refresh),
     help: ~w(shortcuts)
   ]
 

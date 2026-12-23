@@ -178,6 +178,52 @@ defmodule Quillex.Commands do
       menu: :view,
       description: "Expand every folded code block in the active buffer."
     },
+    # ── Version Control ─────────────────────────────────────────────────────
+    #
+    # Only the first is live outside the mode. The four that move between
+    # changes have no menu row until the side-by-side view answers to them.
+    %{
+      id: :vcs_compare,
+      label: "Compare Changes",
+      shortcut: "Mod+Shift+G",
+      menu: :vcs,
+      description: "List the files that differ from another version, or go back to editing."
+    },
+    %{
+      id: :vcs_next_change,
+      label: "Next Change",
+      shortcut: "Alt+Down",
+      menu: :vcs,
+      description: "Move to the next change in the file."
+    },
+    %{
+      id: :vcs_previous_change,
+      label: "Previous Change",
+      shortcut: "Alt+Up",
+      menu: :vcs,
+      description: "Move to the previous change in the file."
+    },
+    %{
+      id: :vcs_next_file,
+      label: "Next Changed File",
+      shortcut: "Alt+PageDown",
+      menu: :vcs,
+      description: "Open the next file in the list of changes."
+    },
+    %{
+      id: :vcs_previous_file,
+      label: "Previous Changed File",
+      shortcut: "Alt+PageUp",
+      menu: :vcs,
+      description: "Open the previous file in the list of changes."
+    },
+    %{
+      id: :vcs_refresh,
+      label: "Refresh",
+      shortcut: "F5",
+      menu: :vcs,
+      description: "Compare again now."
+    },
     %{
       id: :shortcuts,
       label: "Keyboard Shortcuts",
@@ -363,6 +409,7 @@ defmodule Quillex.Commands do
     "Moving around",
     "Selecting",
     "Folding",
+    "Version Control",
     "Interface"
   ]
 
@@ -407,5 +454,6 @@ defmodule Quillex.Commands do
 
   defp section(%{menu: :edit}), do: "Editing"
   defp section(%{menu: :view}), do: "Interface"
+  defp section(%{menu: :vcs}), do: "Version Control"
   defp section(_command), do: "Interface"
 end

@@ -5,6 +5,17 @@ defmodule Quillex.RootScene.Renderizer do
   alias Quillex.Utils.SideNavThemes
   alias ScenicWidgets.FloatingPanel
 
+  alias ScenicWidgets.Menu.Model.{
+    Divider,
+    Item,
+    Section,
+    Segmented,
+    Select,
+    Slider,
+    Stepper,
+    Toggle
+  }
+
   # Height of the top bar (TabBar + IconMenu)
   @top_bar_height 35
 
@@ -369,12 +380,15 @@ defmodule Quillex.RootScene.Renderizer do
       {:set_theme, %{color: p.chrome_fg, background: p.chrome_selected_bg}}
     )
 
-    if state.show_project_search do
-      Scenic.Scene.put_child(scene, :project_search_pane, {:set_theme, search_pane_theme(state)})
-    end
+    if side_pane_open?(state) do
+      theme =
+        case state.side_mode do
+          :search -> search_pane_theme(state)
+          :changes -> changes_pane_theme(state)
+          :files -> file_nav_theme(state)
+        end
 
-    if state.show_file_nav do
-      Scenic.Scene.put_child(scene, :file_nav, {:set_theme, file_nav_theme(state)})
+      Scenic.Scene.put_child(scene, side_pane_id(state), {:set_theme, theme})
     end
 
     :ok
@@ -401,8 +415,8 @@ defmodule Quillex.RootScene.Renderizer do
 
   defp maybe_move_side_pane(graph, old_state, state, frame) do
     if side_pane_geometry_changed?(old_state, state) do
-      if state.show_project_search do
-        move_component(graph, :project_search_pane, frame)
+      if state.side_mode != :files do
+        move_component(graph, side_pane_id(state), frame)
       else
         {header_frame, content_frame} = file_nav_frames(state, frame)
 
@@ -429,8 +443,8 @@ defmodule Quillex.RootScene.Renderizer do
     if old_state.file_nav_width != state.file_nav_width or old_state.frame != state.frame or
          old_state.file_nav_path != state.file_nav_path or old_state.theme != state.theme or
          old_state.chrome_zoom != state.chrome_zoom do
-      if state.show_project_search do
-        Scenic.Scene.put_child(scene, :project_search_pane, {:update_frame, frame})
+      if state.side_mode != :files do
+        Scenic.Scene.put_child(scene, side_pane_id(state), {:update_frame, frame})
       else
         {header_frame, content_frame} = file_nav_frames(state, frame)
         Scenic.Scene.put_child(scene, :file_nav, {:update_frame, content_frame})
@@ -458,11 +472,13 @@ defmodule Quillex.RootScene.Renderizer do
   end
 
   @doc "Is anything showing in the sidebar slot?"
-  def side_pane_open?(state), do: state.show_file_nav or state.show_project_search
+  def side_pane_open?(%{side_mode: :files, show_file_nav: on?}), do: on?
+  def side_pane_open?(%{side_mode: mode}) when mode in [:search, :changes], do: true
 
-  # Which child occupies the sidebar slot right now.
-  defp side_pane_id(%{show_project_search: true}), do: :project_search_pane
-  defp side_pane_id(_state), do: :file_nav
+  @doc "Which child occupies the sidebar slot, when anything does."
+  def side_pane_id(%{side_mode: :files}), do: :file_nav
+  def side_pane_id(%{side_mode: :search}), do: :project_search_pane
+  def side_pane_id(%{side_mode: :changes}), do: :changes_pane
 
   # Create search bar if frame is provided (search bar visible)
   @doc """
@@ -585,7 +601,7 @@ defmodule Quillex.RootScene.Renderizer do
 
   # Create the sidebar child. The caller has already matched a %Widgex.Frame{},
   # so there is no "no frame" case to handle here.
-  defp maybe_create_file_nav(graph, %{show_project_search: true} = state, %Widgex.Frame{} = frame) do
+  defp maybe_create_file_nav(graph, %{side_mode: :search} = state, %Widgex.Frame{} = frame) do
     graph
     |> ScenicWidgets.SearchPane.add_to_graph(
       %{
@@ -602,9 +618,25 @@ defmodule Quillex.RootScene.Renderizer do
         query: state.project_search_query,
         focus_field: state.project_search_focus_field,
         theme: search_pane_theme(state),
-        focused: true
+        focused: state.keyboard_owner == :side_pane
       },
       id: :project_search_pane,
+      translate: frame.pin.point
+    )
+  end
+
+  defp maybe_create_file_nav(graph, %{side_mode: :changes} = state, %Widgex.Frame{} = frame) do
+    ScenicWidgets.RowPane.add_to_graph(
+      graph,
+      %{
+        id: :changes_pane,
+        frame: frame,
+        model: changes_pane_model(state),
+        theme: changes_pane_theme(state),
+        focused: state.keyboard_owner == :side_pane,
+        filter_text: state.vcs.view.filter
+      },
+      id: :changes_pane,
       translate: frame.pin.point
     )
   end
@@ -631,6 +663,8 @@ defmodule Quillex.RootScene.Renderizer do
       root_id: nav_root
     }
 
+    side_nav_data = Map.merge(side_nav_data, remembered_tree(state.file_nav_memory, nav_root))
+
     graph
     |> Quillex.GUI.ProjectPathHeader.add_to_graph(
       project_path_header_data(state, header_frame),
@@ -641,6 +675,31 @@ defmodule Quillex.RootScene.Renderizer do
       side_nav_data,
       id: :file_nav,
       translate: content_frame.pin.point
+    )
+  end
+
+  # The tree as it was when another pane took its place, if this is that tree.
+  # Files may have gone since: what was selected must still be there.
+  defp remembered_tree({root, tree}, root) do
+    %{
+      tree
+      | selected_ids: Enum.filter(tree.selected_ids, &File.exists?/1),
+        focused_id: if(tree.focused_id && File.exists?(tree.focused_id), do: tree.focused_id)
+    }
+  end
+
+  defp remembered_tree(_none_or_another, _root), do: %{}
+
+  @doc "The changed files as the sidebar shows them now."
+  def changes_pane_model(state) do
+    theme = changes_pane_theme(state)
+    padding = 2 * theme.padding
+
+    Quillex.GUI.ChangesPaneModel.build(state.vcs,
+      folder: state.file_nav_path || File.cwd!(),
+      # The font is monospaced: every character is 0.6 of its size.
+      columns: trunc((state.file_nav_width - padding) / (theme.small_font_size * 0.6)),
+      now: DateTime.utc_now()
     )
   end
 
@@ -736,18 +795,28 @@ defmodule Quillex.RootScene.Renderizer do
     })
   end
 
+  # Sized as the search pane is, for the same reason: they share the slot.
+  defp changes_pane_theme(state) do
+    search = search_pane_theme(state)
+
+    palette(state)
+    |> Quillex.GUI.Palette.row_pane_theme()
+    |> Map.merge(
+      Map.take(search, [:font, :font_size, :small_font_size, :row_height, :field_height])
+    )
+    |> Map.merge(%{indent: 16, padding: 8})
+  end
+
+  @side_panes [:file_nav, :project_search_pane, :changes_pane]
+
   # Update the sidebar (add/remove/swap) without full rebuild
   defp maybe_update_file_nav(graph, _state, nil) do
-    graph
-    |> Scenic.Graph.delete(:file_nav)
-    |> Scenic.Graph.delete(:file_nav_path_header)
-    |> Scenic.Graph.delete(:project_search_pane)
+    Enum.reduce([:file_nav_path_header | @side_panes], graph, &Scenic.Graph.delete(&2, &1))
   end
 
   defp maybe_update_file_nav(graph, state, %Widgex.Frame{} = frame) do
     wanted = side_pane_id(state)
-    other = if wanted == :file_nav, do: :project_search_pane, else: :file_nav
-    graph = Scenic.Graph.delete(graph, other)
+    graph = Enum.reduce(@side_panes -- [wanted], graph, &Scenic.Graph.delete(&2, &1))
 
     graph =
       if wanted == :file_nav, do: graph, else: Scenic.Graph.delete(graph, :file_nav_path_header)
@@ -929,7 +998,7 @@ defmodule Quillex.RootScene.Renderizer do
 
   # Render top bar (tab bar + icon menu)
   defp render_top_bar(graph, scene, old_state, state, frame) do
-    icon_menu_width = scaled(140, state)
+    icon_menu_width = icon_strip_width(state)
     # "Ln 12, Col 34" label between the tabs and the icon menu (3.6): a
     # CursorPosLabel subscribed to the pane source — updates per keystroke
     # with no involvement from this scene (the store line in miniature).
@@ -1201,25 +1270,190 @@ defmodule Quillex.RootScene.Renderizer do
     end)
   end
 
+  # One cell for each icon, left to right.
+  @menu_ids [:file, :edit, :view, :vcs, :help]
+  @icon_cell 35
+
+  @doc "How much of the top bar the menu icons take, in pixels."
+  def icon_strip_width(state), do: length(@menu_ids) * scaled(@icon_cell, state)
+
+  defp command_item(id) do
+    command = Quillex.Commands.fetch!(id)
+
+    %Item{
+      id: Atom.to_string(id),
+      label: command.label,
+      # Rendered, not stored: the registry spells shortcuts with "Mod", and
+      # what that key is called depends on the keyboard — Quillex.Shortcuts.
+      shortcut: Quillex.Shortcuts.render(command.shortcut),
+      tooltip: command.description
+    }
+  end
+
   @doc """
   Build menus with current toggle states from state.
   """
   def build_menus(%Quillex.RootScene.State{} = state) do
-    alias ScenicWidgets.Menu.Model.{Divider, Item, Select, Slider, Stepper, Toggle}
+    menus = editor_menus(state)
+    {before_help, [help]} = Enum.split(menus, -1)
+    menus = before_help ++ [vcs_menu(state), help]
+    @menu_ids = Enum.map(menus, & &1.id)
+    menus
+  end
 
-    command_item = fn id ->
-      command = Quillex.Commands.fetch!(id)
+  @algorithms [
+    patience: "Patience",
+    histogram: "Histogram",
+    myers: "Myers",
+    minimal: "Minimal"
+  ]
 
-      %Item{
-        id: Atom.to_string(id),
-        label: command.label,
-        # Rendered, not stored: the registry spells shortcuts with "Mod", and
-        # what that key is called depends on the keyboard — Quillex.Shortcuts.
-        shortcut: Quillex.Shortcuts.render(command.shortcut),
-        tooltip: command.description
-      }
-    end
+  @algorithm_tooltips %{
+    patience:
+      "Matches the lines that occur only once first. Moved and rewritten functions stay readable.",
+    histogram: "Like Patience, and copes better with lines that repeat. Usually the fastest.",
+    myers: "The classic method: a small set of changes, though it can pair unrelated braces.",
+    minimal: "Myers, working longer to find the smallest set of changes."
+  }
 
+  @whitespace [
+    all: "Show all changes",
+    eol: "Ignore at line ends",
+    amount: "Ignore amount",
+    ignore: "Ignore all"
+  ]
+
+  @whitespace_tooltips %{
+    all: "Every difference counts, including spaces and tabs.",
+    eol: "Spaces added or removed at the end of a line are not shown as changes.",
+    amount:
+      "A run of spaces counts the same as one space; indentation changes of existing whitespace are hidden.",
+    ignore: "Whitespace is ignored completely, even where it was added or removed inside a line."
+  }
+
+  @doc """
+  The Version Control menu. Built from the store's snapshot alone, so it can be
+  compared with the one on show to tell whether that has to be replaced.
+  """
+  def vcs_menu(%{vcs: vcs} = state) do
+    compare = Quillex.Commands.fetch!(:vcs_compare)
+
+    %{
+      id: :vcs,
+      icon: :vcs,
+      tooltip: "Version control",
+      items:
+        no_repository(vcs, state) ++
+          [
+            %Toggle{
+              id: "vcs_compare",
+              label: compare.label,
+              checked?: vcs.active?,
+              shortcut: Quillex.Shortcuts.render(compare.shortcut),
+              tooltip: compare.description
+            },
+            %Divider{id: "vcs_comparing_divider"},
+            %Section{id: "vcs_comparing", label: "COMPARING"}
+          ] ++
+          base_row(vcs) ++
+          [
+            compare_mode(vcs),
+            %Divider{id: "vcs_how_divider"},
+            %Section{id: "vcs_how", label: "HOW TO COMPARE"},
+            %Select{
+              id: "vcs_algorithm",
+              label: "Method",
+              value: vcs.options.algorithm,
+              options: @algorithms,
+              option_width: scaled(110, state),
+              closed_caret: :left,
+              tooltip: Map.fetch!(@algorithm_tooltips, vcs.options.algorithm)
+            },
+            %Select{
+              id: "vcs_whitespace",
+              label: "Whitespace",
+              value: vcs.options.whitespace,
+              options: @whitespace,
+              option_width: scaled(190, state),
+              closed_caret: :left,
+              tooltip: Map.fetch!(@whitespace_tooltips, vcs.options.whitespace)
+            },
+            %Toggle{
+              id: "vcs_ignore_blank_lines",
+              label: "Ignore blank lines",
+              checked?: vcs.options.ignore_blank_lines,
+              tooltip: "Blank lines added or removed are not shown as changes."
+            },
+            %Toggle{
+              id: "vcs_intraline",
+              label: "Changes within lines",
+              checked?: vcs.options.intraline,
+              tooltip: "Mark which part of a changed line is different."
+            },
+            %Divider{id: "vcs_show_divider"},
+            %Section{id: "vcs_show", label: "SHOW"},
+            %Segmented{
+              id: "vcs_changes_view",
+              label: "Files as",
+              value: vcs.view.layout,
+              options: [list: "List", tree: "Tree"],
+              tooltip: "One row for each file, or the files in their folders."
+            },
+            %Toggle{
+              id: "vcs_include_untracked",
+              label: "Include untracked files",
+              checked?: vcs.options.include_untracked,
+              tooltip: "List files that are not under version control yet."
+            },
+            %Divider{id: "vcs_refresh_divider"},
+            %Item{command_item(:vcs_refresh) | enabled?: vcs.active?}
+          ]
+    }
+  end
+
+  defp no_repository(%{active?: true, availability: :no_repository}, state) do
+    folder = ScenicWidgets.DisplayText.visible(state.file_nav_path)
+    [%Item{id: "vcs_no_repository", label: "No repository found at #{folder}", enabled?: false}]
+  end
+
+  defp no_repository(_vcs, _state), do: []
+
+  # Shown, not chosen, until there is a picker to choose it in.
+  defp base_row(%{active?: true, comparison: %{base: base}}) when base != nil do
+    base = ScenicWidgets.DisplayText.visible(base)
+    [%Item{id: "vcs_base", label: "Base: #{base}", enabled?: false}]
+  end
+
+  defp base_row(_vcs), do: []
+
+  defp compare_mode(vcs) do
+    {enabled?, tooltip} =
+      case vcs do
+        %{active?: false} ->
+          {false, "Turn on Compare Changes first."}
+
+        %{repo: nil} ->
+          {false, "There is no repository to compare in."}
+
+        %{comparison: %{note: {reason, _}}} when reason in [:no_common_ancestor, :shallow] ->
+          {false, "The two share no history that is known here, so they are compared directly."}
+
+        _comparing ->
+          {true,
+           "Since branching: what this branch changed. Directly: how the two differ right now."}
+      end
+
+    %Segmented{
+      id: "vcs_mode",
+      label: "Compare",
+      value: vcs.comparison.mode,
+      options: [since_branching: "Since branching", direct: "Directly"],
+      enabled?: enabled?,
+      tooltip: tooltip
+    }
+  end
+
+  defp editor_menus(state) do
     [
       %{
         id: :file,
@@ -1229,11 +1463,11 @@ defmodule Quillex.RootScene.Renderizer do
           # Open a document, write a document, reconcile with disk, close.
           # Four jobs, four groups — the run of seven undivided rows read as
           # one list in which Save As and Verify File looked equally routine.
-          command_item.(:new),
-          command_item.(:open),
+          command_item(:new),
+          command_item(:open),
           %Divider{id: "file_write_divider"},
-          command_item.(:save),
-          command_item.(:save_as),
+          command_item(:save),
+          command_item(:save_as),
           %Divider{id: "file_disk_divider"},
           %Item{
             id: "verify",
@@ -1246,7 +1480,7 @@ defmodule Quillex.RootScene.Renderizer do
             tooltip: "Discard buffer contents and reread the file from disk."
           },
           %Divider{id: "file_close_divider"},
-          command_item.(:close)
+          command_item(:close)
         ]
       },
       %{
@@ -1254,27 +1488,27 @@ defmodule Quillex.RootScene.Renderizer do
         icon: :edit,
         tooltip: "Editing commands",
         items: [
-          command_item.(:undo),
-          command_item.(:redo),
+          command_item(:undo),
+          command_item(:redo),
           %Divider{id: "edit_clipboard_divider"},
-          command_item.(:cut),
-          command_item.(:copy),
-          command_item.(:paste),
+          command_item(:cut),
+          command_item(:copy),
+          command_item(:paste),
           %Divider{id: "edit_selection_divider"},
-          command_item.(:select_all),
-          command_item.(:delete_line),
+          command_item(:select_all),
+          command_item(:delete_line),
           %Divider{id: "edit_find_divider"},
-          command_item.(:find),
-          command_item.(:find_replace),
-          command_item.(:find_next),
+          command_item(:find),
+          command_item(:find_replace),
+          command_item(:find_next),
           # Searching one buffer and searching the whole project are different
           # jobs on different surfaces; the divider says so.
           %Divider{id: "edit_project_divider"},
-          command_item.(:find_in_project),
-          command_item.(:replace_in_project),
+          command_item(:find_in_project),
+          command_item(:replace_in_project),
           %Divider{id: "edit_navigate_divider"},
-          command_item.(:search_filename),
-          command_item.(:goto_line)
+          command_item(:search_filename),
+          command_item(:goto_line)
         ]
       },
       %{
@@ -1341,8 +1575,8 @@ defmodule Quillex.RootScene.Renderizer do
             # which made "Set Fold Level" look like an afterthought rather than
             # the third member of a group.
             %Divider{id: "view_folding_divider"},
-            %{command_item.(:toggle_fold) | flush_left?: true},
-            %{command_item.(:unfold_all) | flush_left?: true},
+            %{command_item(:toggle_fold) | flush_left?: true},
+            %{command_item(:unfold_all) | flush_left?: true},
             %Select{
               id: "fold_level",
               label: "Set Fold Level",
@@ -1469,7 +1703,7 @@ defmodule Quillex.RootScene.Renderizer do
 
   # The dropdown hangs off the right of the window and extends leftward, so
   # what bounds it is the window — not the icon strip it is anchored to, which
-  # is 140px wide and was truncating every label longer than that.
+  # is narrow and was truncating every label longer than that.
   defp max_dropdown_width(%{frame: nil}), do: nil
   defp max_dropdown_width(state), do: max(state.frame.size.width - 16, 200)
 

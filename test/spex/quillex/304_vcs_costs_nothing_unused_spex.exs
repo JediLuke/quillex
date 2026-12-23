@@ -1,0 +1,68 @@
+defmodule Quillex.VcsCostsNothingUnusedSpex do
+  @moduledoc """
+  For someone who never enters the mode there is one more icon, and nothing
+  else: no git process, no timer, no comparison.
+  """
+  use SexySpex
+
+  import Quillex.TestHelpers.VersionControl
+
+  alias Quillex.Files.WorkingCopySync
+  alias Quillex.RadixCache.VcsStore
+  alias Quillex.TestHelpers.ScratchRepo
+  alias Quillex.VCS.Git.Exec
+  alias ScenicMcp.Probes
+
+  setup_all do
+    {:ok, scratch: start!()}
+  end
+
+  defp idle! do
+    assert Map.take(:sys.get_state(WorkingCopySync), [:root, :signature, :poll]) ==
+             %{root: nil, signature: nil, poll: nil}
+
+    assert :sys.get_state(VcsStore).poll == nil
+    refute VcsStore.get_state().active?
+  end
+
+  spex "Version Control costs nothing until it is used" do
+    scenario "opening, editing, searching and saving in a repository" do
+      given_ "nothing has been started", context do
+        idle!()
+        {:ok, Map.merge(context, %{calls: Exec.call_count(), store: VcsStore.get_state()})}
+      end
+
+      when_ "a file is opened, edited and saved, and the project searched", context do
+        file = ScratchRepo.path(context.scratch, "lib/calc.ex")
+        {:ok, ref} = Quillex.Buffer.open(%{filepath: file})
+        assert wait_until(fn -> root_state().active_buf.uuid == ref.uuid end)
+        settle()
+        {:ok, _} = Quillex.Buffer.dispatch(ref, {:insert, "typed ", :at_cursor})
+        Probes.send_keys("s", ["ctrl"])
+        assert wait_until(fn -> File.read!(file) =~ "typed " end)
+
+        Probes.send_keys("f", ["ctrl", "shift"])
+        assert wait_until(fn -> child_state(:project_search_pane) != nil end)
+        Probes.send_text("line 15")
+        settle()
+        Quillex.RadixCache.ViewStore.close_project_search()
+        Quillex.RadixCache.ViewStore.open_file_nav()
+        assert wait_until(fn -> child_state(:file_nav) != nil end)
+        open_menu()
+        Probes.send_keys("escape", [])
+        settle()
+        {:ok, context}
+      end
+
+      then_ "git was never run, and nothing is waiting to run it", context do
+        # In a suite another spex may have used the mode; alone, this is zero.
+        assert Exec.call_count() == context.calls
+        assert VcsStore.get_state() == context.store
+        idle!()
+        assert root_state().side_mode == :files
+        assert child_state(:changes_pane) == nil
+        {:ok, context}
+      end
+    end
+  end
+end

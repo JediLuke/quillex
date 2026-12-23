@@ -2,6 +2,7 @@ defmodule Quillex.RootScene do
   use Scenic.Scene
   alias Quillex.RootScene
   alias Quillex.GUI.QueryEdit
+  alias Quillex.RadixCache.{VcsStore, ViewStore}
   require Logger
 
   # Layout constants — must stay in sync with qlx_root_scene_renderizer.ex
@@ -10,10 +11,8 @@ defmodule Quillex.RootScene do
   # height, and a copy of it here drifts the moment the bar is restyled —
   # leaving the editor's frame carved for a bar of the wrong size.
 
-  # Icon menu constants — must match ScenicWidgets.IconMenu default theme values
-  # and the icon_menu_width used in qlx_root_scene_renderizer.ex
-  @icon_menu_width 140
-  @dropdown_width 180
+  # The widest dropdown the IconMenu draws (its default dropdown_max_width).
+  @dropdown_max_width 420
 
   @file_nav_collapse_threshold 110
   @file_nav_min_width 160
@@ -94,6 +93,7 @@ defmodule Quillex.RootScene do
     Scenic.PubSub.subscribe(Quillex.RadixCache.Sources.buffers())
     Scenic.PubSub.subscribe(Quillex.RadixCache.Sources.view())
     Scenic.PubSub.subscribe(Quillex.RadixCache.Sources.project_search())
+    Scenic.PubSub.subscribe(Quillex.RadixCache.Sources.vcs())
 
     # Request input types for the root scene:
     # - :viewport  — resize/reshape events
@@ -481,6 +481,23 @@ defmodule Quillex.RootScene do
     end
   end
 
+  # Mod+Shift+G — into Version Control, and out again. The one shortcut of its
+  # that is live outside the mode.
+  defp route_input({:key, {:key_g, 1, mods}}, _context, scene) when is_list(mods) do
+    if :shift in mods and Enum.any?(mods, &(&1 in [:ctrl, :meta, :super])),
+      do: toggle_version_control(scene),
+      else: {:noreply, scene}
+  end
+
+  defp route_input(
+         {:key, {:key_f5, 1, []}},
+         _context,
+         %{assigns: %{state: %{vcs: %{active?: true}}}} = scene
+       ) do
+    VcsStore.refresh()
+    {:noreply, scene}
+  end
+
   # Save As. The TextField binds only a bare Ctrl+S (it comes up as
   # :save_requested), so the shifted chord, which the File menu advertises,
   # has no other entry point.
@@ -704,18 +721,12 @@ defmodule Quillex.RootScene do
     state = scene.assigns.state
 
     scene =
-      if state.file_nav_resize_hide? do
-        # Closed AND announced in one commit. Done as two casts, this
-        # published two snapshots a few milliseconds apart, and each one is a
-        # layout change: the sidebar going away, then the status strip
-        # appearing. Two full chrome rebuilds in the same breath, with the
-        # second delete landing while the first replacement was still
-        # initialising — which is how an IconMenu ended up killed mid-init.
-        Quillex.RadixCache.ViewStore.close_file_nav("File navigator hidden")
+      if state.file_nav_resize_hide? and state.side_mode == :changes do
+        # The list is the mode: shutting it leaves the mode.
+        VcsStore.leave()
         scene
       else
-        Quillex.RadixCache.ViewStore.set_file_nav_width(state.file_nav_width)
-        scene
+        close_or_resize_file_nav(scene, state)
       end
 
     new_state = %{
@@ -732,7 +743,7 @@ defmodule Quillex.RootScene do
       |> assign(state: new_state, graph: graph)
       |> push_graph(graph)
 
-    {:noreply, new_scene}
+    {:noreply, put_changes(new_scene)}
   end
 
   # Scroll is not routed from here. Both scrollable children — the buffer pane
@@ -775,6 +786,20 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
+  # Closed AND announced in one commit. Done as two casts, this published two
+  # snapshots a few milliseconds apart, and each one is a layout change: the
+  # sidebar going away, then the status strip appearing. Two full chrome
+  # rebuilds in the same breath, with the second delete landing while the first
+  # replacement was still initialising — which is how an IconMenu ended up
+  # killed mid-init.
+  defp close_or_resize_file_nav(scene, state) do
+    if state.file_nav_resize_hide?,
+      do: ViewStore.close_file_nav("File navigator hidden"),
+      else: ViewStore.set_file_nav_width(state.file_nav_width)
+
+    scene
+  end
+
   # Go to Line's number and the file finder's query as QueryEdit edits them:
   # the text, the caret, and whether Ctrl+A selected it all (QA B-334, B-348).
   defp goto_line_field(state),
@@ -815,6 +840,11 @@ defmodule Quillex.RootScene do
       Scenic.Scene.put_child(new_scene, :file_nav, {:set_active, active && active.path})
     end
 
+    new_scene =
+      if active_path(new_state) != active_path(scene.assigns.state),
+        do: select_active_change(new_scene),
+        else: new_scene
+
     # An open find bar searches the document under it: after a tab switch or
     # a close it kept the old buffer's count, and typed more into a search
     # of a buffer that had none (QA B-357). The matches are only marked: a
@@ -844,6 +874,10 @@ defmodule Quillex.RootScene do
   def handle_info({{Scenic.PubSub, :data}, {:radix_view, view, _ts}}, scene) do
     old_state = scene.assigns.state
 
+    # What the slot loses to another pane, it gets back with this.
+    old_state = %{old_state | file_nav_memory: remember_file_nav(scene, old_state, view)}
+    scene = assign(scene, state: old_state)
+
     # The side pane can close without being clicked: View ▸ File Navigator,
     # dragging its edge shut. If it held the keyboard, the keyboard goes back
     # to the document; left with the vanished pane, every key went nowhere
@@ -860,8 +894,17 @@ defmodule Quillex.RootScene do
           merged
       end
 
+    entering? = new_state.changes_take_keyboard? and new_state.side_mode == :changes
+
     if new_state.keyboard_owner != old_state.keyboard_owner,
       do: Scenic.Scene.put_child(scene, :buffer_pane, :focus)
+
+    new_state =
+      if entering?,
+        do: %{new_state | keyboard_owner: :side_pane, changes_take_keyboard?: false},
+        else: new_state
+
+    offsets = offsets_to_keep(scene, old_state, new_state)
 
     result =
       if editor_layout_changed?(old_state, new_state) do
@@ -889,7 +932,12 @@ defmodule Quillex.RootScene do
       )
     end
 
-    case result do
+    {:noreply, drawn} = result
+    drawn = drawn |> forget_file_nav() |> put_changes()
+    drawn = if entering?, do: grant_keyboard(drawn, :side_pane), else: drawn
+    if offsets, do: Scenic.Scene.put_child(drawn, :buffer_pane, {:scroll_to, offsets})
+
+    case {:noreply, drawn} do
       {:noreply, new_scene} when old_state.file_nav_revision != new_state.file_nav_revision ->
         if new_state.show_file_nav do
           tree = Quillex.Utils.FileTree.build(new_state.file_nav_path || File.cwd!())
@@ -936,6 +984,21 @@ defmodule Quillex.RootScene do
       {:noreply, assign(scene, search_pane_model: model)}
     else
       {:noreply, scene}
+    end
+  end
+
+  # Version control's snapshots (:radix_vcs): what is compared, and the files
+  # that differ. The mode coming on or going off is seen here, whoever asked
+  # for it, and the sidebar follows; ViewStore remembers what it held.
+  def handle_info({{Scenic.PubSub, :data}, {:radix_vcs, vcs, _ts}}, scene) do
+    old_state = scene.assigns.state
+    scene = assign(scene, state: %{old_state | vcs: vcs})
+    replace_vcs_menu(scene, old_state)
+
+    case {old_state.vcs.active?, vcs.active?} do
+      {false, true} -> {:noreply, enter_version_control(scene)}
+      {true, false} -> {:noreply, leave_version_control(scene)}
+      _unchanged -> {:noreply, scene |> select_if_new(old_state) |> put_changes()}
     end
   end
 
@@ -1024,9 +1087,9 @@ defmodule Quillex.RootScene do
     state = scene.assigns.state
     top = round(@top_bar_height * state.chrome_zoom / 100)
 
-    if state.show_file_nav and not state.show_project_search and
+    if side_pane_open?(state) and state.side_mode != :search and
          (x < 0 or x > state.file_nav_width or y < top) do
-      Scenic.Scene.put_child(scene, :file_nav, :clear_hover)
+      Scenic.Scene.put_child(scene, side_pane_id(state), :clear_hover)
     end
 
     :ok
@@ -1062,7 +1125,8 @@ defmodule Quillex.RootScene do
     # Clicks that are (a) below the top bar AND (b) to the left of the leftmost
     # possible dropdown position are guaranteed to be outside every dropdown.
     # Sending {:close_menu} when the menu is already closed is a harmless no-op.
-    dropdown_safe_threshold_x = frame_width - @icon_menu_width - @dropdown_width
+    dropdown_safe_threshold_x =
+      frame_width - Quillex.RootScene.Renderizer.icon_strip_width(state) - @dropdown_max_width
 
     if click_y > @top_bar_height and click_x < dropdown_safe_threshold_x do
       Scenic.Scene.put_child(scene, :icon_menu, {:close_menu})
@@ -1162,6 +1226,7 @@ defmodule Quillex.RootScene do
     :ok = Scenic.Scene.put_child(scene, :icon_menu, :clear_hover)
     :ok = Scenic.Scene.put_child(scene, :tab_bar, :clear_hover)
     :ok = Scenic.Scene.put_child(scene, :file_nav, :clear_hover)
+    :ok = Scenic.Scene.put_child(scene, :changes_pane, :clear_hover)
     idle_resize_pill_under_modal(scene)
   end
 
@@ -1184,8 +1249,10 @@ defmodule Quillex.RootScene do
   defp icon_menu_point?(_scene, nil), do: false
 
   defp icon_menu_point?(scene, {x, y}) do
-    width = scene.assigns.state.frame.size.width
-    x >= width - @icon_menu_width and x <= width and y >= 0 and y <= @top_bar_height
+    state = scene.assigns.state
+    width = state.frame.size.width
+    strip = Quillex.RootScene.Renderizer.icon_strip_width(state)
+    x >= width - strip and x <= width and y >= 0 and y <= @top_bar_height
   end
 
   # Dispatch a single buffer action to the currently active buffer.
@@ -1402,6 +1469,18 @@ defmodule Quillex.RootScene do
   def handle_cast({:action, [toggle]}, scene)
       when toggle in [:toggle_line_numbers, :toggle_word_wrap, :toggle_file_nav] do
     dispatch_toggle(toggle)
+    {:noreply, scene}
+  end
+
+  def handle_cast({:action, :toggle_version_control}, scene), do: toggle_version_control(scene)
+
+  # Where the picker for the two sides of the comparison will open.
+  def handle_cast({:action, picker}, scene) when picker in [:vcs_pick_base, :vcs_pick_target] do
+    Quillex.RadixCache.ViewStore.show_status(
+      "Choosing what to compare against is not built yet",
+      :info
+    )
+
     {:noreply, scene}
   end
 
@@ -1821,6 +1900,7 @@ defmodule Quillex.RootScene do
     :file_nav_path,
     :file_nav_width,
     :file_nav_revision,
+    :side_mode,
     :show_project_search,
     :syntax_highlighting,
     :theme,
@@ -1845,7 +1925,7 @@ defmodule Quillex.RootScene do
         :text_size,
         :chrome_zoom,
         :show_file_nav,
-        :show_project_search,
+        :side_mode,
         :syntax_highlighting,
         :theme,
         # Changing the command key re-letters the shortcut beside every menu
@@ -1937,6 +2017,35 @@ defmodule Quillex.RootScene do
 
   def handle_event({:menu_value_changed, "syntax_highlighting", _checked?}, _from, scene) do
     Quillex.RadixCache.ViewStore.toggle_syntax_highlighting()
+    {:noreply, scene}
+  end
+
+  # ── Version Control ▸ … Each acts at once, and the menu stays open. ──
+
+  def handle_event({:menu_value_changed, "vcs_compare", _on?}, _from, scene),
+    do: toggle_version_control(scene)
+
+  def handle_event({:menu_value_changed, "vcs_mode", mode}, _from, scene) do
+    VcsStore.set_mode(mode)
+    {:noreply, scene}
+  end
+
+  def handle_event({:menu_value_changed, "vcs_changes_view", layout}, _from, scene) do
+    VcsStore.set_view(:layout, layout)
+    {:noreply, scene}
+  end
+
+  @vcs_options %{
+    "vcs_algorithm" => :algorithm,
+    "vcs_whitespace" => :whitespace,
+    "vcs_ignore_blank_lines" => :ignore_blank_lines,
+    "vcs_intraline" => :intraline,
+    "vcs_include_untracked" => :include_untracked
+  }
+
+  def handle_event({:menu_value_changed, row, value}, _from, scene)
+      when is_map_key(@vcs_options, row) do
+    VcsStore.set_option(@vcs_options[row], value)
     {:noreply, scene}
   end
 
@@ -2032,6 +2141,10 @@ defmodule Quillex.RootScene do
 
       "replace_in_project" ->
         open_project_search(scene, focus: :replace)
+
+      "vcs_refresh" ->
+        VcsStore.refresh()
+        {:noreply, scene}
 
       "file_nav" ->
         Quillex.RadixCache.ViewStore.toggle_file_nav()
@@ -2244,11 +2357,74 @@ defmodule Quillex.RootScene do
   end
 
   def handle_event({:focus_taken, pane}, _from, scene)
-      when pane in [:project_search_pane, :file_nav] do
+      when pane in [:project_search_pane, :file_nav, :changes_pane] do
     {:noreply, grant_keyboard(scene, :side_pane)}
   end
 
   def handle_event({:focus_taken, _other}, _from, scene), do: {:noreply, scene}
+
+  # ── The list of changed files ──
+
+  # Enter or a click: the file, and the keyboard with it. Space: the file, and
+  # the list keeps the keyboard, for going through many.
+  def handle_event({:row_pane, :activate, id}, _from, scene),
+    do: {:noreply, open_change(scene, id, :buffer)}
+
+  def handle_event({:row_pane, :preview, id}, _from, scene),
+    do: {:noreply, open_change(scene, id, :side_pane)}
+
+  def handle_event({:row_pane, :toggle, folder}, _from, scene) do
+    collapsed = VcsStore.get_state().view.collapsed
+
+    collapsed =
+      if MapSet.member?(collapsed, folder),
+        do: MapSet.delete(collapsed, folder),
+        else: MapSet.put(collapsed, folder)
+
+    VcsStore.set_view(:collapsed, collapsed)
+    {:noreply, scene}
+  end
+
+  def handle_event({:row_pane, :filter_changed, text}, _from, scene) do
+    VcsStore.set_view(:filter, text)
+    {:noreply, scene}
+  end
+
+  def handle_event({:row_pane, :header, :base}, _from, scene),
+    do: handle_cast({:action, :vcs_pick_base}, scene)
+
+  def handle_event({:row_pane, :header, :layout}, _from, scene) do
+    layout = if VcsStore.get_state().view.layout == :list, do: :tree, else: :list
+    VcsStore.set_view(:layout, layout)
+    {:noreply, scene}
+  end
+
+  def handle_event({:row_pane, :header, :clear_filter}, _from, scene) do
+    VcsStore.set_view(:filter, "")
+    Scenic.Scene.put_child(scene, :changes_pane, {:set_filter, ""})
+    {:noreply, scene}
+  end
+
+  def handle_event({:row_pane, :header, :error_details}, _from, scene) do
+    with {:error, error} <- scene.assigns.state.vcs.load do
+      {:ok, _ref} =
+        Quillex.Buffer.new(%{
+          name: "git output",
+          data: String.split(error.detail, "\n"),
+          read_only?: true
+        })
+    end
+
+    {:noreply, scene}
+  end
+
+  def handle_event({:row_pane, leave}, _from, scene) when leave in [:close, :escape] do
+    VcsStore.leave()
+    {:noreply, scene}
+  end
+
+  def handle_event({:row_pane, :clipboard_error, operation, reason}, _from, scene),
+    do: clipboard_failed(scene, operation, reason)
 
   def handle_event({:search_pane, :close}, _from, scene) do
     Quillex.RadixCache.ViewStore.close_project_search()
@@ -2537,7 +2713,13 @@ defmodule Quillex.RootScene do
     # The config folder is outside the program: a write it refuses is a
     # message, as a refused buffer save is, not a crash (QA B-329).
     if action == :discard do
-      case Quillex.SettingsFile.save(Quillex.RadixCache.ViewStore.get_state()) do
+      settings =
+        Map.merge(
+          Quillex.RadixCache.ViewStore.get_state(),
+          VcsStore.saved_settings(VcsStore.get_state())
+        )
+
+      case Quillex.SettingsFile.save(settings) do
         {:ok, path} ->
           Quillex.RadixCache.ViewStore.show_status(
             "Saved these settings as default (#{path})",
@@ -3937,7 +4119,8 @@ defmodule Quillex.RootScene do
   # silently drops it.
   defp dropdown_bounds_in_pane(state, bounds) do
     {root_x, root_y} = state.frame.pin.point
-    icon_x = root_x + state.frame.size.width - scaled(@icon_menu_width, state)
+    strip = Quillex.RootScene.Renderizer.icon_strip_width(state)
+    icon_x = root_x + state.frame.size.width - strip
     pane_x = root_x + if(side_pane_open?(state), do: state.file_nav_width, else: 0)
 
     # Find/Replace floats over the pane and does not move it.
@@ -4120,6 +4303,7 @@ defmodule Quillex.RootScene do
         case Quillex.Buffer.save(buf_ref) do
           {:ok, new_buf} ->
             saved(buf_ref)
+            VcsStore.look_again()
             {:noreply, maybe_update_dirty_state(scene, new_buf)}
 
           {:error, :no_path} ->
@@ -4375,7 +4559,9 @@ defmodule Quillex.RootScene do
 
     new_state = %{
       old_state
-      | show_project_search: true,
+      | side_mode: :search,
+        show_project_search: true,
+        file_nav_memory: remember_file_nav(scene, old_state, %{side_mode: :search}),
         project_search_query: seed,
         project_search_focus_field: focus,
         keyboard_owner: :side_pane
@@ -4520,10 +4706,164 @@ defmodule Quillex.RootScene do
     end
   end
 
-  defp side_pane_open?(state), do: state.show_file_nav or state.show_project_search
+  defdelegate side_pane_open?(state), to: Quillex.RootScene.Renderizer
+  defdelegate side_pane_id(state), to: Quillex.RootScene.Renderizer
 
-  defp side_pane_id(%{show_project_search: true}), do: :project_search_pane
-  defp side_pane_id(_state), do: :file_nav
+  # ── Version Control ───────────────────────────────────────────────────────
+
+  # Not from under a dialog, which would be left asking about something else.
+  defp toggle_version_control(scene) do
+    state = scene.assigns.state
+
+    cond do
+      keyboard_overlay_open?(%{state | show_search_bar: false}) -> :ok
+      state.vcs.active? -> VcsStore.leave()
+      true -> VcsStore.enter()
+    end
+
+    {:noreply, scene}
+  end
+
+  # An open menu lies where the list or the editor is about to be redrawn, and
+  # its icons are replaced with the layout: it could not say that it closed.
+  defp close_menu(scene) do
+    Scenic.Scene.put_child(scene, :icon_menu, {:close_menu})
+
+    Scenic.Scene.put_child(
+      scene,
+      :buffer_pane,
+      {:set_overlay_open, pane_overlay(scene.assigns.state)}
+    )
+  end
+
+  defp enter_version_control(scene) do
+    close_menu(scene)
+    ViewStore.open_changes()
+
+    assign(scene, state: %{scene.assigns.state | changes_take_keyboard?: true})
+  end
+
+  defp leave_version_control(scene) do
+    close_menu(scene)
+    ViewStore.close_changes()
+    state = %{scene.assigns.state | changes_take_keyboard?: false}
+    scene |> assign(state: state) |> grant_keyboard(:buffer)
+  end
+
+  # The list changed. The active file is selected if nothing else is, or if it
+  # was not in the list until now: the user has just made it a change.
+  defp select_if_new(%{assigns: %{state: %{vcs: vcs} = state}} = scene, old_state) do
+    unselected? = vcs.selected == nil and vcs.load == :idle
+    new? = active_change(%{state | vcs: old_state.vcs}) == nil
+
+    if unselected? or new?, do: select_active_change(scene), else: scene
+  end
+
+  # The active file's row is the selected one, if it is one of the changes. If
+  # it is not, whatever was selected still is: the list is not where the user
+  # went. Asked when another file comes to the front, and by `select_if_new/2`.
+  defp select_active_change(scene) do
+    state = scene.assigns.state
+
+    if state.vcs.active? do
+      case active_change(state) do
+        nil -> :ok
+        path -> VcsStore.select(path)
+      end
+    end
+
+    scene
+  end
+
+  defp active_path(%{active_buf: nil}), do: nil
+  defp active_path(%{active_buf: buf}), do: buf.path
+
+  # The active file as the list names it, or nil if it is not in the list.
+  defp active_change(%{vcs: %{repo: repo, changes: changes}} = state) do
+    with path when is_binary(path) and repo != nil <- active_path(state),
+         {:ok, relative} <- Quillex.Buffer.PathIdentity.below(path, repo.root),
+         true <- Enum.any?(changes, &(&1.path == relative)) do
+      relative
+    else
+      _not_a_change -> nil
+    end
+  end
+
+  defp open_change(scene, id, keyboard) do
+    vcs = scene.assigns.state.vcs
+
+    case Quillex.GUI.ChangesPaneModel.find(vcs, id) do
+      # Refreshed away between the click and here.
+      nil ->
+        scene
+
+      change ->
+        VcsStore.select(change.path)
+
+        if Quillex.GUI.ChangesPaneModel.openable?(change),
+          do: open_changed_file(scene, Path.join(vcs.repo.root, change.path), keyboard),
+          else: scene
+    end
+  end
+
+  defp open_changed_file(scene, path, keyboard) do
+    case Quillex.API.FileAPI.open(path) do
+      {:ok, _opened} ->
+        if keyboard == :buffer, do: grant_keyboard(scene, :buffer), else: scene
+
+      {:error, reason} ->
+        ViewStore.show_status(to_string(reason), :warning)
+        scene
+    end
+  end
+
+  defp put_changes(%{assigns: %{state: %{side_mode: :changes} = state}} = scene) do
+    model = Quillex.RootScene.Renderizer.changes_pane_model(state)
+    Scenic.Scene.put_child(scene, :changes_pane, {:set_model, model})
+    scene
+  end
+
+  defp put_changes(scene), do: scene
+
+  # New menus shut an open Select under the pointer, so only when they differ.
+  defp replace_vcs_menu(scene, old_state) do
+    alias Quillex.RootScene.Renderizer
+    state = scene.assigns.state
+
+    if Renderizer.vcs_menu(state) != Renderizer.vcs_menu(old_state),
+      do:
+        Scenic.Scene.put_child(scene, :icon_menu, {:update_menus, Renderizer.build_menus(state)})
+  end
+
+  # A sidebar that opens or closes replaces the editor's component, which
+  # starts at the top of a line. Version control promises to move nothing, so
+  # there the new one is put where the old one was, to the pixel. Wrapped text
+  # is laid out anew at another width, and has only its line to go by.
+  defp offsets_to_keep(scene, old_state, new_state) do
+    if :changes in [old_state.side_mode, new_state.side_mode] and not new_state.word_wrap and
+         side_pane_open?(old_state) != side_pane_open?(new_state) do
+      {:ok, [pane]} = Scenic.Scene.fetch_child(scene, :buffer_pane)
+      Map.take(pane.scroll, [:offset_x, :offset_y])
+    end
+  end
+
+  # The navigator is a process, and another pane in its slot ends it. What the
+  # user had opened, selected and scrolled to is kept here for the next one.
+  defp remember_file_nav(scene, %{side_mode: :files, show_file_nav: true} = state, %{
+         side_mode: side_mode
+       })
+       when side_mode != :files do
+    {:ok, [tree]} = Scenic.Scene.fetch_child(scene, :file_nav)
+    {state.file_nav_path || File.cwd!(), tree}
+  end
+
+  defp remember_file_nav(_scene, state, _view), do: state.file_nav_memory
+
+  # Back on screen, or closed by the user: what was kept has served.
+  defp forget_file_nav(%{assigns: %{state: %{side_mode: :files} = state}} = scene),
+    do: assign(scene, state: %{state | file_nav_memory: nil})
+
+  defp forget_file_nav(scene), do: scene
 
   # Hand the keyboard to exactly one pane.
   #
@@ -5136,6 +5476,7 @@ defmodule Quillex.RootScene do
           {:ok, updated_buf} ->
             Logger.info("Successfully saved to: #{file_path}, new name: #{updated_buf.name}")
             saved(buf_ref)
+            VcsStore.look_again()
 
             new_buf_ref = updated_buf.ref
 

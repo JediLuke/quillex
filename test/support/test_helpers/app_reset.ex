@@ -44,6 +44,10 @@ defmodule Quillex.TestHelpers.AppReset do
   """
   def reset_layout! do
     dismiss_overlays()
+    Quillex.RadixCache.VcsStore.leave()
+    Quillex.RadixCache.VcsStore.sync()
+    # What the sidebar held before the mode comes back first, to be closed too.
+    Quillex.RadixCache.ViewStore.close_changes()
     Quillex.RadixCache.ViewStore.close_file_nav()
     Quillex.RadixCache.ViewStore.close_project_search()
     reset_display!()

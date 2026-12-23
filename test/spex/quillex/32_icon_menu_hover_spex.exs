@@ -54,7 +54,7 @@ defmodule Quillex.IconMenuHoverSpex do
 
         {:ok,
          Map.merge(context, %{
-           file_x: width - 140 + 17,
+           file_x: width - 5 * 35 + 17,
            icon_styles: icon_styles(scene.assigns.graph, :file),
            background: background_fill(scene.assigns.graph, :file)
          })}
