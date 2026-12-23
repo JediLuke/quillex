@@ -56,8 +56,16 @@ defmodule Quillex.CtrlWThenCtrlShiftSSpex do
                end),
                "Ctrl+W did not close the active tab"
 
-        refute wait_until(fn -> Query.text_visible?("File name:") end, 15),
-               "a Save As opened for the tab Ctrl+W had just closed"
+        # The editor may have caught up between the two chords. The one that
+        # opens then is for the tab that is left, as it should be.
+        if wait_until(fn -> Query.text_visible?("File name:") end, 15) do
+          %{save_as_buf: %{uuid: saving}} =
+            :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
+
+          assert saving != context.uuid, "a Save As opened for the tab Ctrl+W had just closed"
+          Probes.send_keys("escape", [])
+          assert wait_until(fn -> not Query.text_visible?("File name:") end)
+        end
 
         {:ok, context}
       end
