@@ -7,11 +7,13 @@ defmodule Quillex.RadixCache.DiffStore do
   and, only while a file is selected, the main pane for the text being typed.
   Nothing on the typing path waits for it: it is one more subscriber.
 
-  Publishes four retained sources. `:radix_diff` is the snapshot below, and
+  Publishes five retained sources. `:radix_diff` is the snapshot below, and
   `:radix_diff_shown` its path, state, sides and sizes alone: that one is not
   published again while the user types, so a layout can follow it.
   `:radix_decor_main` and `:radix_decor_base` are each a
   `Quillex.Diff.Decorations.payload/1`, or nil when no diff is on show.
+  `:radix_diff_overview` is `Quillex.Diff.Alignment.overview/1`, or nil, and is
+  published only when it is another one.
 
   ## Snapshot
 
@@ -84,7 +86,7 @@ defmodule Quillex.RadixCache.DiffStore do
   alias Quillex.Buffer.{BufferManager, PathIdentity}
   alias Quillex.BufferSupervisor
   alias Quillex.Diff
-  alias Quillex.Diff.{Collapse, Decorations, Revert}
+  alias Quillex.Diff.{Alignment, Collapse, Decorations, Revert}
   alias Quillex.Files.TextFile
   alias Quillex.RadixCache.{PaneStore, Sources, VcsStore}
   alias Quillex.Structs.BufState
@@ -113,6 +115,12 @@ defmodule Quillex.RadixCache.DiffStore do
 
   @doc "The retained snapshot (instant ETS read)."
   def get_state, do: Scenic.PubSub.get(Sources.diff())
+
+  @doc "Where the changes of the file on show are, or nil: `Quillex.Diff.Alignment.overview/1`."
+  def overview, do: Scenic.PubSub.get(source(:overview))
+
+  @doc "The source that is published on, for whoever would follow it."
+  def source(:overview), do: Sources.overview()
 
   @doc """
   Bring the tab of `path` at the target revision to the front, and open it again
@@ -151,7 +159,8 @@ defmodule Quillex.RadixCache.DiffStore do
           Sources.diff(),
           Sources.diff_shown(),
           Sources.decorations(:main),
-          Sources.decorations(:base)
+          Sources.decorations(:base),
+          Sources.overview()
         ],
         do: Scenic.PubSub.register(source)
 
@@ -159,6 +168,7 @@ defmodule Quillex.RadixCache.DiffStore do
     Scenic.PubSub.publish(Sources.diff(), @initial)
     Scenic.PubSub.publish(Sources.decorations(:main), nil)
     Scenic.PubSub.publish(Sources.decorations(:base), nil)
+    Scenic.PubSub.publish(Sources.overview(), nil)
     Scenic.PubSub.subscribe(Sources.vcs())
 
     {:ok,
@@ -716,7 +726,13 @@ defmodule Quillex.RadixCache.DiffStore do
   # What the two panes are given of the comparison there is.
   defp redraw(%{aligned: aligned} = state) do
     {drawn, state} = if state.collapse?, do: collapsed(state), else: {aligned, state}
-    decorate(state, payload(drawn.left, state.base), payload(drawn.right, state.live))
+
+    decorate(
+      state,
+      payload(drawn.left, state.base),
+      payload(drawn.right, state.live),
+      Alignment.overview(drawn)
+    )
   end
 
   # The caret is never among the lines that are hidden, and where it has been
@@ -860,9 +876,14 @@ defmodule Quillex.RadixCache.DiffStore do
   defp notify_waiters(state), do: state
 
   # Always both, one straight after the other.
-  defp decorate(state, base, main) do
+  # Only what is compared side by side has an overview.
+  defp decorate(state, base, main, overview \\ nil) do
     Scenic.PubSub.publish(Sources.decorations(:base), base)
     Scenic.PubSub.publish(Sources.decorations(:main), main)
+
+    if overview != Scenic.PubSub.get(Sources.overview()),
+      do: Scenic.PubSub.publish(Sources.overview(), overview)
+
     state
   end
 

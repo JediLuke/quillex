@@ -1,7 +1,7 @@
 defmodule Quillex.VcsTypingLatencySpex do
   @moduledoc """
-  Typing in a 5,000-line file with 80 changes, without a comparison and with
-  one on show: what a key costs until the pane has drawn it, and how long the
+  Typing in a 5,000-line file with 80 changes, without a comparison, with one on
+  show, and with its unchanged lines collapsed: what a key costs until the pane has drawn it, and how long the
   marks take to follow. The numbers are printed; the limits asserted are loose,
   for a machine that is busy.
   """
@@ -77,6 +77,12 @@ defmodule Quillex.VcsTypingLatencySpex do
     for _ <- 1..@keys, do: key_ms()
   end
 
+  defp collapse(on?) do
+    VcsStore.set_option(:collapse_unchanged, on?)
+    settle()
+    assert map_size(working().decorations.collapsed) > 70 == on?
+  end
+
   spex "What a comparison costs the typing" do
     scenario "in 5,000 lines" do
       then_ "a key costs what it did, and the marks follow", context do
@@ -87,7 +93,7 @@ defmodule Quillex.VcsTypingLatencySpex do
         type(ref, 2_490)
 
         # In turn, for a machine that gets slower or faster meanwhile.
-        {alone, beside} =
+        runs =
           for line <- [2_500, 2_510, 2_520] do
             alone = type(ref, line)
             enter!()
@@ -95,22 +101,30 @@ defmodule Quillex.VcsTypingLatencySpex do
             await_split!("big.txt")
             assert map_size(working().decorations.ranges) > 70
             beside = type(ref, line + 5)
+            collapse(true)
+            collapsed = type(ref, line + 7)
+            collapse(false)
             leave!()
-            {alone, beside}
+            [alone, beside, collapsed]
           end
-          |> Enum.unzip()
 
-        {alone, beside} = {summary(List.flatten(alone)), summary(List.flatten(beside))}
+        [alone, beside, collapsed] = Enum.zip_with(runs, &summary(List.flatten(&1)))
         enter!()
         await_split!("big.txt")
         marks = summary(for _ <- 1..15, do: marks_ms(ref))
+        collapse(true)
+        collapsed_marks = summary(for _ <- 1..15, do: marks_ms(ref))
 
         IO.puts("LATENCY key alone, ms: #{inspect(alone)}")
         IO.puts("LATENCY key with a comparison, ms: #{inspect(beside)}")
+        IO.puts("LATENCY key with unchanged lines collapsed, ms: #{inspect(collapsed)}")
         IO.puts("LATENCY key to marks, ms: #{inspect(marks)}")
+        IO.puts("LATENCY key to marks, collapsed, ms: #{inspect(collapsed_marks)}")
 
         assert beside.median < alone.median + 25, inspect({alone, beside})
+        assert collapsed.median < alone.median + 25, inspect({alone, collapsed})
         assert marks.median < 500, inspect(marks)
+        assert collapsed_marks.median < 500, inspect(collapsed_marks)
         {:ok, context}
       end
     end

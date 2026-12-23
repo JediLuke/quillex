@@ -26,7 +26,7 @@ defmodule Quillex.GUI.VcsMenuTest do
     assert items["vcs_compare"].checked?
     assert items["vcs_mode"].enabled?
     assert items["vcs_refresh"].enabled?
-    assert items["vcs_base"].label == "Base  main ▸"
+    assert items["vcs_base"].label == "Base  main…"
     assert items["vcs_base"].enabled?
   end
 

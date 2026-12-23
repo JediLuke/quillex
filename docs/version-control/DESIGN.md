@@ -84,8 +84,8 @@ do not appear before it is built: there are no greyed-out promises.
 │ ✓ Compare Changes                        Ctrl+Shift+G │ ①  toggle: enter / leave the mode
 │ ───────────────────────────────────────────────────── │
 │   COMPARING                                            │ ①  section heading
-│   Base            main  (where this branch started) ▸ │ ①  opens the base picker
-│   Target          Working copy                      ▸ │ ①b opens the target picker
+│   Base            main  (where this branch started) … │ ①  opens the base picker
+│   Target          Working copy                      … │ ①b opens the target picker
 │   Compare    [ Since branching | Directly ]           │ ①  segmented: merge-base or direct
 │   Swap Sides                                           │ ①b
 │ ───────────────────────────────────────────────────── │
@@ -123,8 +123,8 @@ do not appear before it is built: there are no greyed-out promises.
 ```
 
 The rows use widget types that already exist (`Item`, `Toggle`, `Select`,
-`Segmented`, `Section`, `Divider`), so no nested submenus are needed. "Base ▸"
-and "Target ▸" open a picker dialog rather than a submenu.
+`Segmented`, `Section`, `Divider`), so no nested submenus are needed. "Base …"
+and "Target …" open a picker dialog rather than a submenu.
 
 **Every option acts at once.** Changing Method or Whitespace while a diff is on
 screen re-runs the comparison and redraws; the menu stays open so the effect can
@@ -338,7 +338,9 @@ Empty states, each a sentence in the list area:
 - **Scrolling** either pane vertically scrolls the other. Horizontal scroll is
   linked too, so long lines stay comparable.
 - **Overview strip:** a narrow column at the far right showing where in the
-  file the changes are, as coloured ticks; clicking jumps there. (Phase 1c.)
+  whole file the changes are, as ticks: green for added, red for removed, amber
+  for changed lines. A click goes to the nearest one, on both sides. It is there
+  only beside two sides.
 - **The divider** between panes can be dragged; double-click resets to half.
 
 ### Narrow window

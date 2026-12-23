@@ -538,6 +538,15 @@ defmodule Quillex.GUI.Palette do
     }
   end
 
+  @doc "The strip that shows where a file's changes are: a `ScenicWidgets.OverviewStrip`."
+  def overview_colors(p) do
+    %{
+      background: p.pane_bg,
+      border: p.pane_border,
+      marks: %{added: p.diff_added, removed: p.diff_removed, changed: p.diff_changed}
+    }
+  end
+
   @doc "The line of words above each side of a comparison, and what covers one that is not there."
   def comparison_theme(p) do
     %{

@@ -28,7 +28,6 @@ defmodule Quillex.VcsCollapseUnchangedSpex do
       end)
 
     ScratchRepo.write(scratch, "story.txt", Enum.join(now, "\n"))
-    on_exit(fn -> VcsStore.set_option(:collapse_unchanged, false) end)
     {:ok, scratch: scratch}
   end
 

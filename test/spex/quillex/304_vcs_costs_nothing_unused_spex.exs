@@ -63,6 +63,30 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
         assert child_state(:changes_pane) == nil
         {:ok, context}
       end
+
+      then_ "the editor is as it was: no row, strip or pane more, and no key taken", context do
+        # As somebody has it who once saved it as the default.
+        VcsStore.set_option(:collapse_unchanged, true)
+        settle()
+        pane = working()
+        assert pane.decorations == nil
+        assert pane.host_keys == []
+        assert rows_of(pane) == length(pane.lines)
+
+        layout = Quillex.RootScene.Renderizer.editor_layout(root_state())
+        assert layout.buffer_pane == layout.editor
+        assert pane.frame.size.width == layout.editor.size.width
+
+        for id <- [:overview, :base_pane, :base_header, :working_header],
+            do: assert(Scenic.Scene.child(root_scene(), id) == {:ok, []}, "#{id}")
+
+        Probes.send_keys("r", ["ctrl", "alt"])
+        settle()
+        assert working().lines == pane.lines
+        refute menu_item(:vcs, "vcs_revert_change").enabled?
+        VcsStore.set_option(:collapse_unchanged, false)
+        {:ok, context}
+      end
     end
   end
 end

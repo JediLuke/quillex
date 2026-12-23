@@ -68,6 +68,21 @@ defmodule Quillex.Diff.Alignment do
     }
   end
 
+  @doc """
+  Where the changes are in the whole of the file, as `ScenicWidgets.OverviewStrip`
+  takes it. The `value` of each is the new side's line to go to.
+  """
+  @spec overview(t()) :: %{rows: non_neg_integer(), marks: [map()]}
+  def overview(%__MODULE__{} = aligned) do
+    marks =
+      [aligned.hunks, aligned.change_rows, aligned.change_starts]
+      |> Enum.zip_with(fn [hunk, {row, rows}, {_old, line}] ->
+        %{row: row, rows: rows, kind: Hunk.kind(hunk), value: line}
+      end)
+
+    %{rows: aligned.rows, marks: marks}
+  end
+
   # Where a hunk is, below `blank` rows that the left side was given before it.
   defp place(%Hunk{old_count: old, new_count: new} = hunk, blank),
     do: {{Hunk.first_old(hunk) + blank, max(old, new)}, blank + max(new - old, 0)}

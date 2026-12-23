@@ -90,6 +90,9 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
         enter!()
         VcsStore.set_base("HEAD")
         await_split!("lib/folds.ex")
+        VcsStore.set_option(:collapse_unchanged, true)
+        settle()
+        assert working().decorations.collapsed != %{}
         assert working().folds == MapSet.new()
         assert working().wrap_mode == :none
         assert level?()
@@ -106,7 +109,9 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
         assert wait_until(fn -> root_state().compare == :off end)
         settle()
         assert child_state(:base_pane) == nil
-        for id <- [:base_header, :working_header], do: assert(child_state(id) == nil)
+
+        for id <- [:base_header, :working_header, :overview],
+            do: assert(Scenic.Scene.child(root_scene(), id) == {:ok, []}, "#{id}")
 
         assert wait_until(fn ->
                  Registry.count(Quillex.BufferRegistry) == context.before.processes

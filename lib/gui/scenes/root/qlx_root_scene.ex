@@ -2500,6 +2500,12 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
+  # The strip beside the scrollbar was clicked: to the change nearest to there.
+  def handle_event({:overview_clicked, :overview, line}, _from, scene) do
+    Scenic.Scene.put_child(scene, :buffer_pane, {:go_to, {line, 1}})
+    {:noreply, grant_keyboard(scene, :buffer)}
+  end
+
   # Lines hidden as unchanged: clicked, or come upon by a caret.
   def handle_event({:collapsed_clicked, pane, line}, _from, scene) do
     DiffStore.show_lines(side(pane), line, :run)

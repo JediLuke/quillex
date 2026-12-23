@@ -8,7 +8,7 @@ defmodule Quillex.VcsRevertChangeSpex do
 
   import Quillex.TestHelpers.VersionControl
 
-  alias Quillex.RadixCache.{DiffStore, VcsStore}
+  alias Quillex.RadixCache.{DiffStore, VcsStore, ViewStore}
   alias Quillex.TestHelpers.ScratchRepo
   alias ScenicMcp.{Probes, Query}
 
@@ -148,6 +148,46 @@ defmodule Quillex.VcsRevertChangeSpex do
 
         assert working().lines == @story
         assert says(:working_header) =~ "No differences"
+        {:ok, context}
+      end
+    end
+
+    # For the eye: the menu it is in, and a change before and after.
+    scenario "what it looks like" do
+      then_ "it is pictured", context do
+        lines = working().lines
+
+        {:ok, _} =
+          Quillex.Buffer.dispatch(root_state().active_buf, [
+            :select_all,
+            {:insert, Enum.join(@now, "\n"), :at_cursor}
+          ])
+
+        assert wait_until(fn -> changes() == 4 end)
+
+        for theme <- [:high_contrast, :alchemical_dark] do
+          ViewStore.set_theme(theme)
+          assert wait_until(fn -> root_state().theme == theme end)
+          at(22)
+          open_menu()
+          settle()
+          Process.sleep(500)
+          Probes.take_screenshot("331_menu_#{theme}")
+          Probes.send_keys("escape", [])
+          settle()
+        end
+
+        revert()
+        Process.sleep(500)
+        Probes.take_screenshot("331_reverted")
+
+        {:ok, _} =
+          Quillex.Buffer.dispatch(root_state().active_buf, [
+            :select_all,
+            {:insert, Enum.join(lines, "\n"), :at_cursor}
+          ])
+
+        assert wait_until(fn -> changes() == 0 end)
         {:ok, context}
       end
     end

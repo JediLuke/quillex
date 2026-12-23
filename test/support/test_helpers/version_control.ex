@@ -26,6 +26,7 @@ defmodule Quillex.TestHelpers.VersionControl do
     ExUnit.Callbacks.on_exit(fn ->
       AppReset.reset!()
       AppReset.reset_project_root!()
+      VcsStore.set_option(:collapse_unchanged, false)
       ScratchRepo.cleanup(scratch)
     end)
 

@@ -46,6 +46,12 @@ defmodule Quillex.Diff.Hunk do
   defp count(""), do: 1
   defp count(digits), do: String.to_integer(digits)
 
+  @doc "What was done to the old text."
+  @spec kind(t()) :: :added | :removed | :changed
+  def kind(%__MODULE__{old_count: 0}), do: :added
+  def kind(%__MODULE__{new_count: 0}), do: :removed
+  def kind(%__MODULE__{}), do: :changed
+
   @doc "The first old line the change covers, or the one it comes before."
   @spec first_old(t()) :: pos_integer()
   def first_old(%__MODULE__{old_start: start, old_count: 0}), do: start + 1

@@ -412,6 +412,12 @@ numbers typing does not change.
 for one change, or why there is none. The edit names the lines it expects to find
 and how many the document has; a buffer that has gone on meanwhile ignores it.
 
+`:radix_diff_overview` (`Sources.overview/0`) has where each change is in the
+whole file and of what kind, in the rows the panes draw, collapsed ones and all.
+It comes of the diff already made, is published only when it is another one, and
+is followed by the strip itself (`ScenicWidgets.OverviewStrip`); RootScene hears
+of a click there and nothing else.
+
 The decoration sources publish `nil` when no diff is on show; a TextField
 with a `nil` decoration draws exactly as it does today.
 

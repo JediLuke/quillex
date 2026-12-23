@@ -29,6 +29,7 @@ defmodule Quillex.RootScene.Renderizer do
 
   # Height of the line above each side of a comparison
   @comparison_header_height 26
+  @overview_width 14
 
   # Height of the transient status notification bar
   @status_bar_height 24
@@ -281,15 +282,24 @@ defmodule Quillex.RootScene.Renderizer do
       status_bar: status_bar,
       editor: editor
     }
-    |> Map.merge(editor_sides(state.compare, editor, scaled(@comparison_header_height, state)))
+    |> Map.merge(
+      editor_sides(
+        state.compare,
+        editor,
+        scaled(@comparison_header_height, state),
+        scaled(@overview_width, state)
+      )
+    )
   end
 
-  @no_sides %{base_pane: nil, base_header: nil, working_header: nil, cover: nil}
+  @no_sides %{base_pane: nil, base_header: nil, working_header: nil, overview: nil, cover: nil}
 
-  defp editor_sides(:off, editor, _header), do: Map.put(@no_sides, :buffer_pane, editor)
+  defp editor_sides(:off, editor, _header, _strip), do: Map.put(@no_sides, :buffer_pane, editor)
 
-  defp editor_sides(compare, editor, header) do
-    half = div(trunc(editor.size.width), 2)
+  # The two sides are equally wide, whatever stands beside them.
+  defp editor_sides(compare, editor, header, strip) do
+    strip = if compare == :both, do: strip, else: 0
+    half = div(trunc(editor.size.width) - strip, 2)
     [headers, panes] = Widgex.Frame.v_split(editor, px: header)
     [base_header, working_header] = Widgex.Frame.h_split(headers, px: half)
     [base_pane, buffer_pane] = Widgex.Frame.h_split(panes, px: half)
@@ -299,13 +309,22 @@ defmodule Quillex.RootScene.Renderizer do
       buffer_pane: buffer_pane,
       base_header: base_header,
       working_header: working_header,
+      overview: nil,
       cover: nil
     }
 
     case compare do
-      :both -> sides
-      :base_only -> %{sides | cover: buffer_pane}
-      {:message, _} -> Map.merge(@no_sides, %{buffer_pane: buffer_pane, cover: editor})
+      :both ->
+        [buffer_pane, overview] =
+          Widgex.Frame.h_split(buffer_pane, px: buffer_pane.size.width - strip)
+
+        %{sides | buffer_pane: buffer_pane, overview: overview}
+
+      :base_only ->
+        %{sides | cover: buffer_pane}
+
+      {:message, _} ->
+        Map.merge(@no_sides, %{buffer_pane: buffer_pane, cover: editor})
     end
   end
 
@@ -461,7 +480,35 @@ defmodule Quillex.RootScene.Renderizer do
     |> render_side_header(scene, :base_header, :base, state, layout.base_header)
     |> render_side_header(scene, :working_header, :working, state, layout.working_header)
     |> render_base_pane(scene, old_state, state, layout.base_pane)
+    |> render_overview(scene, state, layout.overview)
     |> render_cover(state, layout.cover)
+  end
+
+  defp render_overview(graph, _scene, _state, nil), do: Scenic.Graph.delete(graph, :overview)
+
+  # It follows the comparison by itself.
+  defp render_overview(graph, scene, state, frame) do
+    data = %{
+      frame: frame,
+      row_height: Quillex.GUI.Theme.editor_font(state.text_size).size,
+      colors: Quillex.GUI.Palette.overview_colors(palette(state))
+    }
+
+    if Scenic.Graph.get(graph, :overview) == [] do
+      data = Map.put(data, :source, Quillex.RadixCache.Sources.overview())
+
+      Scenic.Graph.add_to(
+        graph,
+        @comparison_layer,
+        &ScenicWidgets.OverviewStrip.add_to_graph(&1, data,
+          id: :overview,
+          translate: frame.pin.point
+        )
+      )
+    else
+      Scenic.Scene.put_child(scene, :overview, {:update, data})
+      move_component(graph, :overview, frame)
+    end
   end
 
   defp render_side_header(graph, _scene, id, _side, _state, nil),
@@ -1720,12 +1767,12 @@ defmodule Quillex.RootScene.Renderizer do
     [
       %Item{
         id: "vcs_target",
-        label: "Target  #{Quillex.GUI.ChangesPaneModel.target_name(target)} ▸",
+        label: "Target  #{Quillex.GUI.ChangesPaneModel.target_name(target)}…",
         tooltip: "Choose a branch, tag or commit to see the changes in, or the working copy."
       },
       %Item{
         id: "vcs_base",
-        label: "Base  #{base} ▸",
+        label: "Base  #{base}…",
         tooltip: "Choose another branch, tag or commit to compare against."
       },
       %Item{

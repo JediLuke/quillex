@@ -73,6 +73,19 @@ defmodule Quillex.Diff.AlignmentTest do
     assert length(aligned.hunks) == 1
   end
 
+  test "the overview has each change where it is drawn, by its kind" do
+    aligned = Alignment.build([hunk(2, 1, 2, 1), hunk(3, 0, 4, 2), hunk(5, 2, 6, 0)], 8, 8)
+
+    assert Alignment.overview(aligned) == %{
+             rows: 10,
+             marks: [
+               %{row: 2, rows: 1, kind: :changed, value: 2},
+               %{row: 4, rows: 2, kind: :added, value: 4},
+               %{row: 7, rows: 2, kind: :removed, value: 7}
+             ]
+           }
+  end
+
   test "hunks that do not account for the lengths are refused" do
     assert_raise ArgumentError, fn -> Alignment.build([], 3, 4) end
     assert_raise ArgumentError, fn -> Alignment.build([hunk(2, 1, 3, 1)], 5, 5) end
