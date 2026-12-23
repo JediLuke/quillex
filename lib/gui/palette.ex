@@ -547,6 +547,18 @@ defmodule Quillex.GUI.Palette do
     }
   end
 
+  @doc "The buttons between the sides of a comparison: a `ScenicWidgets.MarginActions`."
+  def margin_colors(p) do
+    %{
+      background: p.pane_bg,
+      border: p.pane_border,
+      button: p.pane_bg,
+      hover: p.pane_hover_bg,
+      text: p.pane_fg,
+      marks: %{added: p.diff_added_bg, removed: p.diff_removed_bg, changed: p.diff_changed_bg}
+    }
+  end
+
   @doc "The line of words above each side of a comparison, and what covers one that is not there."
   def comparison_theme(p) do
     %{

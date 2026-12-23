@@ -1139,9 +1139,11 @@ defmodule Quillex.RootScene do
     old_state = scene.assigns.state
     state = %{old_state | diff: shown}
 
-    # The pane is told whether it can be typed in, and the menu what can be done.
+    # The pane is told whether it can be typed in, the menu what can be done, and
+    # there are other buttons between the sides, or none.
     scene =
-      if Renderizer.working_copy?(state) != Renderizer.working_copy?(old_state) do
+      if Renderizer.working_copy?(state) != Renderizer.working_copy?(old_state) or
+           Renderizer.margin_actions(state) != Renderizer.margin_actions(old_state) do
         scene = render_snapshot(scene, state)
         replace_menus(scene, old_state)
         scene
@@ -2560,11 +2562,13 @@ defmodule Quillex.RootScene do
   # a scroll costs this scene.
   def handle_event({:scrolled, :buffer_pane, offsets}, _from, scene) do
     Scenic.Scene.put_child(scene, :base_pane, {:scroll_to, offsets})
+    Scenic.Scene.put_child(scene, :margin_actions, {:scroll_to, offsets})
     {:noreply, scene}
   end
 
   def handle_event({:scrolled, :base_pane, offsets}, _from, scene) do
     Scenic.Scene.put_child(scene, :buffer_pane, {:scroll_to, offsets})
+    Scenic.Scene.put_child(scene, :margin_actions, {:scroll_to, offsets})
     {:noreply, scene}
   end
 
@@ -2573,6 +2577,10 @@ defmodule Quillex.RootScene do
     Scenic.Scene.put_child(scene, :buffer_pane, {:go_to, {line, 1}})
     {:noreply, grant_keyboard(scene, :buffer)}
   end
+
+  # A button between the two sides: about the change at that line of the right one.
+  def handle_event({:margin_action, :margin_actions, action, line}, _from, scene),
+    do: {:noreply, act_on(scene, action, {:line, :right, line})}
 
   # Lines hidden as unchanged: clicked, or come upon by a caret.
   def handle_event({:collapsed_clicked, pane, line}, _from, scene) do
@@ -5427,10 +5435,28 @@ defmodule Quillex.RootScene do
   end
 
   defp staging(scene, action, :ready) do
-    %{keyboard_owner: owner, vcs: vcs, diff: diff} = scene.assigns.state
-    {side, pane} = if owner == :base_pane, do: {:left, :base}, else: {:right, :main}
+    {side, pane} =
+      if scene.assigns.state.keyboard_owner == :base_pane,
+        do: {:left, :base},
+        else: {:right, :main}
 
-    case DiffStore.part(Staging.pick(side, Scenic.PubSub.get!(PaneStore.source(pane)))) do
+    act_on(scene, action, Staging.pick(side, Scenic.PubSub.get!(PaneStore.source(pane))))
+  end
+
+  # There are no lines to point at: a binary file, or one that is gone.
+  defp staging(scene, action, _no_text) do
+    %{vcs: vcs, diff: diff} = scene.assigns.state
+
+    case listed(vcs, diff) do
+      nil -> say(scene, Staging.no_part(:no_change, action))
+      change -> act(scene, action, {:files, [change]}, nil)
+    end
+  end
+
+  defp act_on(scene, action, pick) do
+    %{vcs: vcs, diff: diff} = scene.assigns.state
+
+    case DiffStore.part(pick) do
       {:ok, part, lines} ->
         act(scene, action, {:part, part}, lines)
 
@@ -5444,16 +5470,6 @@ defmodule Quillex.RootScene do
 
       :comparing ->
         say(scene, Staging.no_part(:comparing, action))
-    end
-  end
-
-  # There are no lines to point at: a binary file, or one that is gone.
-  defp staging(scene, action, _no_text) do
-    %{vcs: vcs, diff: diff} = scene.assigns.state
-
-    case listed(vcs, diff) do
-      nil -> say(scene, Staging.no_part(:no_change, action))
-      change -> act(scene, action, {:files, [change]}, nil)
     end
   end
 

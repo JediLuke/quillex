@@ -979,7 +979,7 @@ defmodule Quillex.RadixCache.VcsStore do
     counted = Enum.reject(changes, &is_nil(&1.added))
 
     %{
-      files: length(changes),
+      files: changes |> Enum.uniq_by(& &1.path) |> length(),
       added: Enum.sum_by(counted, & &1.added),
       removed: Enum.sum_by(counted, & &1.removed)
     }

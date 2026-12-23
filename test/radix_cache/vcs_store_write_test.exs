@@ -69,6 +69,8 @@ defmodule Quillex.RadixCache.VcsStoreWriteTest do
     VcsStore.refresh()
     assert {:staged, "a.txt"} in listed(settled())
     assert {:unstaged, "a.txt"} in listed(settled())
+    # It is one file for all that.
+    assert settled().totals.files == 3
 
     VcsStore.set_base("main")
     view = settled()

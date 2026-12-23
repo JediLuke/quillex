@@ -30,6 +30,8 @@ defmodule Quillex.RootScene.Renderizer do
   # Height of the line above each side of a comparison
   @comparison_header_height 26
   @overview_width 14
+  # Of the buttons between the two sides: one or two, the strip is as wide.
+  @margin_width 44
 
   # Height of the transient status notification bar
   @status_bar_height 24
@@ -287,19 +289,28 @@ defmodule Quillex.RootScene.Renderizer do
         state.compare,
         editor,
         scaled(@comparison_header_height, state),
-        scaled(@overview_width, state)
+        scaled(@overview_width, state),
+        if(margin_actions(state) == [], do: 0, else: scaled(@margin_width, state))
       )
     )
   end
 
-  @no_sides %{base_pane: nil, base_header: nil, working_header: nil, overview: nil, cover: nil}
+  @no_sides %{
+    base_pane: nil,
+    base_header: nil,
+    working_header: nil,
+    margin: nil,
+    overview: nil,
+    cover: nil
+  }
 
-  defp editor_sides(:off, editor, _header, _strip), do: Map.put(@no_sides, :buffer_pane, editor)
+  defp editor_sides(:off, editor, _header, _strip, _margin),
+    do: Map.put(@no_sides, :buffer_pane, editor)
 
-  # The two sides are equally wide, whatever stands beside them.
-  defp editor_sides(compare, editor, header, strip) do
+  # The two sides are equally wide, whatever stands beside them or between.
+  defp editor_sides(compare, editor, header, strip, margin) do
     strip = if compare == :both, do: strip, else: 0
-    half = div(trunc(editor.size.width) - strip, 2)
+    half = div(trunc(editor.size.width) - strip - margin, 2)
     [headers, panes] = Widgex.Frame.v_split(editor, px: header)
     [base_header, working_header] = Widgex.Frame.h_split(headers, px: half)
     [base_pane, buffer_pane] = Widgex.Frame.h_split(panes, px: half)
@@ -309,6 +320,7 @@ defmodule Quillex.RootScene.Renderizer do
       buffer_pane: buffer_pane,
       base_header: base_header,
       working_header: working_header,
+      margin: nil,
       overview: nil,
       cover: nil
     }
@@ -318,7 +330,12 @@ defmodule Quillex.RootScene.Renderizer do
         [buffer_pane, overview] =
           Widgex.Frame.h_split(buffer_pane, px: buffer_pane.size.width - strip)
 
-        %{sides | buffer_pane: buffer_pane, overview: overview}
+        {margin, buffer_pane} =
+          if margin == 0,
+            do: {nil, buffer_pane},
+            else: buffer_pane |> Widgex.Frame.h_split(px: margin) |> List.to_tuple()
+
+        %{sides | buffer_pane: buffer_pane, margin: margin, overview: overview}
 
       :base_only ->
         %{sides | cover: buffer_pane}
@@ -484,8 +501,51 @@ defmodule Quillex.RootScene.Renderizer do
     |> render_side_header(scene, :base_header, :base, state, layout.base_header)
     |> render_side_header(scene, :working_header, :working, state, layout.working_header)
     |> render_base_pane(scene, old_state, state, layout.base_pane)
+    |> render_margin(scene, state, layout.margin)
     |> render_overview(scene, state, layout.overview)
     |> render_cover(state, layout.cover)
+  end
+
+  @doc """
+  What can be done with a change of the file on show, by the buttons between the
+  two sides. None but where it can be staged.
+  """
+  def margin_actions(%{compare: :both, diff: %{area: :unstaged}}),
+    do: [%{id: :stage, label: "+"}, %{id: :discard, label: "↺"}]
+
+  def margin_actions(%{compare: :both, diff: %{area: :staged}}),
+    do: [%{id: :unstage, label: "−"}]
+
+  def margin_actions(_state), do: []
+
+  defp render_margin(graph, _scene, _state, nil), do: Scenic.Graph.delete(graph, :margin_actions)
+
+  # It follows the comparison by itself, and is told of scrolling by the scene.
+  defp render_margin(graph, scene, state, frame) do
+    data = %{
+      frame: frame,
+      row_height: Quillex.GUI.Theme.editor_font(state.text_size).size,
+      top: ScenicWidgets.TextField.Renderer.rows_top(),
+      font: Quillex.GUI.Theme.editor_font(state.text_size).name,
+      actions: margin_actions(state),
+      colors: Quillex.GUI.Palette.margin_colors(palette(state))
+    }
+
+    if Scenic.Graph.get(graph, :margin_actions) == [] do
+      data = Map.put(data, :source, Quillex.RadixCache.Sources.overview())
+
+      Scenic.Graph.add_to(
+        graph,
+        @comparison_layer,
+        &ScenicWidgets.MarginActions.add_to_graph(&1, data,
+          id: :margin_actions,
+          translate: frame.pin.point
+        )
+      )
+    else
+      Scenic.Scene.put_child(scene, :margin_actions, {:update, data})
+      move_component(graph, :margin_actions, frame)
+    end
   end
 
   defp render_overview(graph, _scene, _state, nil), do: Scenic.Graph.delete(graph, :overview)
@@ -1769,7 +1829,9 @@ defmodule Quillex.RootScene.Renderizer do
   # Offered where there can be something to do; what a caret is on is looked at
   # when the command is given.
   defp staging_rows(vcs) do
-    any? = fn area -> vcs.staging != nil and Enum.any?(vcs.changes, &(&1.area == area)) end
+    any? = fn area ->
+      vcs.active? and vcs.staging != nil and Enum.any?(vcs.changes, &(&1.area == area))
+    end
 
     [
       %Item{command_item(:vcs_stage) | enabled?: any?.(:unstaged)},
