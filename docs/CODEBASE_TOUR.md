@@ -130,7 +130,7 @@ are minted in exactly one place — `Quillex.RadixCache.Sources`, 21 lines.
 | `PaneStore` | `:radix_pane_main` | *which* document the main pane shows |
 | `ViewStore` | `:radix_view` | settings, theme, file-nav, status message |
 | `ProjectSearchStore` | `:radix_project_search` | project search: query, scope, results, dismissals |
-| `HighlightStore` | `:radix_highlights` | token spans for the pane's document |
+| `HighlightStore` (one per pane) | `:radix_highlights` | token spans for the pane's document |
 
 **`PaneStore` (`lib/gui/radix_cache/pane_store.ex`) is the most
 conceptually interesting module in the repo.** It is an indirection layer:

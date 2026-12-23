@@ -449,7 +449,8 @@ runs:
 | A key, with one on show | 16.1 to 16.3 ms | 20.2 to 20.9 |
 | Enter to the blank row in the base | 80 to 86 ms | 85 to 98 |
 
-So it is 3 to 4 ms, not 2, and most of it is garbage collection in the editor
+So it is 3 to 4 ms when the spex runs by itself. After the other vcs spex, in the
+same process, it was 1.0 to 1.5 ms (13.6 to 14.0 against 12.5 to 12.7). Most of it is garbage collection in the editor
 pane's process: 4.2 ms a key against 2.4, with twice the full collections. It is not the
 word marks (the same with them off), nor `DiffStore` (the same with it asleep),
 nor the drawing (0.2 ms, by the widget's own performance test). A larger minimum
@@ -475,6 +476,22 @@ heap for the pane would probably buy it back with memory; that was not tried.
   remembered per branch, Staged and recent commits in the picker.
 - All of part 2's "Missing", less base highlighting, the target picker, marks
   within a line and "has moved N commits".
+
+**How it was tested first.** Spex 320 to 325 were run and seen to fail before their
+code was there. 320, 322 and 324 then had mistakes of their own to mend; 324 also
+found the empty document above. The contrast test failed first; the gap beside
+"vs" was seen in a picture and its test written with the repair, as was the
+store's test for the emptied list, after spex 324 had failed for it.
+
+**Regressions.** All 22 vcs spex files three times in a row; 300 to 319 with 31, 32,
+33, 47, 145 and 246 three times in a row; the whole suite once, 444 of 450. Red
+there: 60, 61, 156 and 173, as before, and two scenarios of 09, which saves
+`test_save_as.txt` in the folder it is started from and found one left by an
+earlier run. `mix test` has its three known failures, the widget library its six.
+
+**Not tested:** macOS; a real mouse and a person's typing; Alchemical Light and
+the two Solarized themes by eye; a real repository whose base is hundreds of
+commits ahead (the count has a unit test, the notice a scratch repository).
 
 **Known limits gone:** the first, second and fourth of part 2, and in part 1 the
 one about word wrap.
