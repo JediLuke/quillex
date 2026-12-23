@@ -1,0 +1,19 @@
+diff -ru a/lib/buffers/core/editing.ex b/lib/buffers/core/editing.ex
+--- a/lib/buffers/core/editing.ex	2026-10-17 04:36:09.988727218 +0800
++++ b/lib/buffers/core/editing.ex	2026-10-17 04:36:09.988946927 +0800
+@@ -252,7 +252,14 @@
+       # Single line - use regular insert_text
+       [single_line] ->
+         updated_buf = insert_text(buf, {line, col}, single_line)
+-        final_col = col + String.length(single_line)
++
++        # Counted on the joined text: a codepoint that joins the grapheme
++        # before it (a skin tone, a flag's second half, a ZWJ, a combining
++        # accent) adds no column. GLFW types an emoji picker's sequence one
++        # codepoint at a time, so `col + length` put the caret one grapheme
++        # past where the text ended (QA B-177).
++        {left_text, _right} = String.split_at(Enum.at(buf.data, line - 1), col - 1)
++        final_col = String.length(left_text <> single_line) + 1
+         {updated_buf, {line, final_col}}
+ 
+       # Multiple lines

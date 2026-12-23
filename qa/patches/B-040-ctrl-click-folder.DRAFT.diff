@@ -1,0 +1,78 @@
+diff -ru a/lib/components/side_nav/side_nav.ex b/lib/components/side_nav/side_nav.ex
+--- a/lib/components/side_nav/side_nav.ex	2026-10-17 04:26:37.853912411 +0800
++++ b/lib/components/side_nav/side_nav.ex	2026-10-17 04:26:37.854682696 +0800
+@@ -648,14 +648,13 @@
+     # If it's a group with children, toggle expansion instead of navigating
+     if item && Item.get_type(item) == :group do
+       Logger.debug("   📂 Group item - toggling expansion")
+-      new_state = state |> State.select(item_id, mods) |> State.toggle_expanded(item_id)
+-      new_state = %{new_state | focused: true}
++      new_state = %{State.click_group(state, item_id, mods) | focused: true}
+ 
+       # Send expand/collapse event to parent (informational only)
+-      if MapSet.member?(new_state.expanded, item_id) do
+-        send_parent_event(scene, {:sidebar, :expand, item_id})
+-      else
+-        send_parent_event(scene, {:sidebar, :collapse, item_id})
++      case {MapSet.member?(state.expanded, item_id), MapSet.member?(new_state.expanded, item_id)} do
++        {false, true} -> send_parent_event(scene, {:sidebar, :expand, item_id})
++        {true, false} -> send_parent_event(scene, {:sidebar, :collapse, item_id})
++        _unchanged -> :ok
+       end
+ 
+       graph = Renderizer.update_render(scene.assigns.graph, state, new_state)
+diff -ru a/lib/components/side_nav/state.ex b/lib/components/side_nav/state.ex
+--- a/lib/components/side_nav/state.ex	2026-10-17 04:26:37.853782662 +0800
++++ b/lib/components/side_nav/state.ex	2026-10-17 04:26:37.854143599 +0800
+@@ -472,6 +472,20 @@
+     %{state | focused_id: item_id}
+   end
+ 
++  @doc """
++  A press on a folder row. A plain press selects the folder and opens or
++  closes it; with Ctrl or Shift held it only changes the selection, as in
++  Sublime and VS Code, so a folder added to a selection keeps its selected
++  children in view (B-040).
++  """
++  def click_group(%__MODULE__{} = state, item_id, mods) do
++    selected = select(state, item_id, mods)
++
++    if Enum.any?(normalize_mods(mods), &(&1 in [:ctrl, :shift])),
++      do: selected,
++      else: toggle_expanded(selected, item_id)
++  end
++
+   @doc "Apply conventional plain, Ctrl-toggle, or Shift-range selection."
+   def select(%__MODULE__{} = state, item_id, mods \\ []) do
+     mods = normalize_mods(mods)
+diff -ru a/test/components/side_nav_state_test.exs b/test/components/side_nav_state_test.exs
+--- a/test/components/side_nav_state_test.exs	2026-10-17 04:27:38.394518665 +0800
++++ b/test/components/side_nav_state_test.exs	2026-10-17 04:27:38.394701094 +0800
+@@ -168,4 +168,27 @@
+     assert updated.active_id == "renamed.txt"
+     assert updated.expanded == state.expanded
+   end
++
++  test "Ctrl or Shift on a folder row changes the selection only; a plain press opens it" do
++    # B-040: Ctrl+click on an open folder also collapsed it, hiding the
++    # children the user had just selected.
++    children = for i <- 1..2, do: %Item{id: "dir/f#{i}", title: "f#{i}", type: :page}
++    dir = %Item{id: "dir", title: "dir", type: :group, children: children}
++    state = State.new(%{frame: Frame.new(pin: {0, 0}, size: {200, 200}), tree: [dir]})
++
++    open = State.click_group(state, "dir", [])
++    assert MapSet.member?(open.expanded, "dir")
++
++    picked = State.select(open, "dir/f1")
++    ctrl = State.click_group(picked, "dir", [:ctrl])
++    assert MapSet.member?(ctrl.expanded, "dir")
++    assert ctrl.selected_ids == MapSet.new(["dir", "dir/f1"])
++
++    assert MapSet.member?(State.click_group(picked, "dir", [:key_left_control]).expanded, "dir")
++    assert MapSet.member?(State.click_group(picked, "dir", [:shift]).expanded, "dir")
++
++    closed = State.click_group(ctrl, "dir", [])
++    refute MapSet.member?(closed.expanded, "dir")
++    assert closed.selected_ids == MapSet.new(["dir"])
++  end
+ end

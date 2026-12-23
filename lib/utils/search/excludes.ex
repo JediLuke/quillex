@@ -99,10 +99,14 @@ defmodule Quillex.Search.Excludes do
 
   # A bare directory name has to catch the directory AND its contents: the
   # walk prunes on the directory, but a match reported inside one has to be
-  # rejected too.
+  # rejected too, at whatever depth the directory was (QA B-268). A trailing
+  # `/` says "only a directory": a file of that name is kept (QA B-276).
   defp expand(pattern) do
-    pattern = String.trim_trailing(pattern, "/")
-    [pattern, pattern <> "/**"]
+    case {String.trim_trailing(pattern, "/"), String.ends_with?(pattern, "/")} do
+      {"", _} -> []
+      {base, true} -> Glob.directory_only(base)
+      {base, false} -> Glob.and_contents(base)
+    end
   end
 
   defp seed(file) do

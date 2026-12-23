@@ -1,0 +1,88 @@
+--- lib/buffers/core/search.ex	2026-10-19 04:47:29.438697164 +0800
++++ lib/buffers/core/search.ex	2026-10-19 05:01:25.503219168 +0800
+@@ -108,7 +108,10 @@
+     case Enum.at(buf.search_matches, buf.search_current_index) do
+       {line, col, matched} = match ->
+         text = replacer(buf.data, buf.search_query, buf.search_opts, replacement).(match)
+-        replaced = replace_at(Quillex.Buffer.Core.History.push(buf), line, col, matched, text)
++        replaced =
++          Quillex.Buffer.Core.History.push(buf)
++          |> replace_at(line, col, matched, text)
++          |> drop_rewritten_selection()
+ 
+         # Land on the next match AFTER the text we just wrote. Keeping the same
+         # index is wrong when the replacement itself still matches (a
+@@ -135,7 +138,9 @@
+     pushed = Quillex.Buffer.Core.History.push(buf)
+     updated = %{pushed | data: splice_lines(buf.data, replacements), dirty?: true}
+ 
+-    refresh(updated, buf.search_query, buf.search_opts, 0)
++    updated
++    |> drop_rewritten_selection()
++    |> refresh(buf.search_query, buf.search_opts, 0)
+   end
+ 
+   @doc """
+@@ -163,6 +168,7 @@
+     pushed = Quillex.Buffer.Core.History.push(buf)
+ 
+     %{pushed | data: splice_lines(buf.data, replacements), dirty?: true}
++    |> drop_rewritten_selection()
+     |> resync(buf)
+   end
+ 
+@@ -419,6 +425,13 @@
+     end
+   end
+ 
++  # A replace rewrote the text: a selection kept from before spans other
++  # characters now (`foo` selected, replaced by `x`: the selection covers
++  # `x b`), so the next key deleted text nobody selected. The caret is put
++  # back inside its line, which can now end before it (QA B-374).
++  defp drop_rewritten_selection(%BufState{cursor: c} = buf),
++    do: Navigation.move_cursor(%{buf | selection: nil}, {c.line, c.col})
++
+   # The caret goes to the match, so a selection made before it no longer has
+   # the caret at its end: left in place, the next key replaced it, on a line
+   # the view had scrolled away from (QA B-373). A selection that IS the match
+--- test/buffers/search_test.exs	2026-10-19 04:45:52.886892890 +0800
++++ test/buffers/search_test.exs	2026-10-19 05:01:25.503395997 +0800
+@@ -177,6 +177,38 @@
+     end
+   end
+ 
++  # QA B-374: `foo` selected and replaced by `x`: the selection stayed on
++  # {1,1}..{1,4}, now over `x b`, and the next key deleted ` b`.
++  describe "a replace and the selection" do
++    test "Replace of the last match drops the selection it rewrote" do
++      selection = %{start: {1, 1}, end: {1, 4}}
++      b = %{buf(["foo bar"]) | selection: selection} |> Search.set_at("foo", [], {1, 1})
++      assert b.selection == selection
++
++      b = Search.replace(b, "x")
++      assert b.data == ["x bar"]
++      assert b.selection == nil
++    end
++
++    test "Replace All that leaves no match drops the selection, the caret stays in its line" do
++      b = buf(["foofoofoo"]) |> Search.set("foo")
++      b = %{b | cursor: %{b.cursor | line: 1, col: 7}, selection: %{start: {1, 7}, end: {1, 10}}}
++
++      b = Search.replace_all(b, "x")
++      assert b.data == ["xxx"]
++      assert b.selection == nil
++      assert {b.cursor.line, b.cursor.col} == {1, 4}
++    end
++
++    test "the project pane's replace into an open buffer drops the selection too" do
++      b = %{buf(["foo bar"]) | selection: %{start: {1, 1}, end: {1, 4}}}
++
++      b = Search.replace_matches(b, [{1, 1, "foo"}], "x")
++      assert b.data == ["x bar"]
++      assert b.selection == nil
++    end
++  end
++
+   # QA B-133: F3 after a click went to the match after the LAST one visited,
+   # not the next one after the caret (line 2 from a caret on line 3).
+   describe "next/1 and previous/1 start from the cursor" do

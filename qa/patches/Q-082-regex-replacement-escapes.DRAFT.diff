@@ -1,0 +1,12 @@
+--- a/lib/buffers/core/search.ex
++++ b/lib/buffers/core/search.ex
+@@ -263,6 +263,9 @@
+   # multibyte UTF-8 character is ever an ASCII byte.
+   defp render("", _captures, acc), do: acc |> Enum.reverse() |> IO.iodata_to_binary()
+   defp render("$$" <> rest, captures, acc), do: render(rest, captures, ["$" | acc])
++  defp render("\\\\" <> rest, captures, acc), do: render(rest, captures, ["\\" | acc])
++  defp render("\\n" <> rest, captures, acc), do: render(rest, captures, ["\n" | acc])
++  defp render("\\t" <> rest, captures, acc), do: render(rest, captures, ["\t" | acc])
+ 
+   defp render(<<sigil, digit, rest::binary>>, captures, acc)
+        when sigil in [?$, ?\\] and digit in ?0..?9,

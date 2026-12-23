@@ -1,0 +1,8 @@
+
+  # B-326: a word wider than the row is cut between graphemes; a tab after
+  # it hangs off its last row too. Cut along with it, a tab that did not fit
+  # started the next row and pushed that row's text a tab stop in.
+  test "the tab after an oversized word hangs off the word's last row" do
+    assert Wrapping.word("abcdefghij\tk", 5, &tabbed/1) == ["abcde", "fghij\t", "k"]
+    assert Wrapping.word("abcdefg\t\tk", 5, &tabbed/1) == ["abcde", "fg\t\t", "k"]
+  end

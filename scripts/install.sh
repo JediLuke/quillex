@@ -3,7 +3,7 @@
 #
 # This is the CONTRIBUTOR path: it assumes you want to hack on Quillex, and it
 # needs Elixir, a C toolchain and OpenGL headers. It is not how you would hand
-# the editor to someone who just wants to edit a file — see DISTRIBUTION.md.
+# the editor to someone who just wants to edit a file — see docs/DISTRIBUTION.md.
 #
 #   scripts/install.sh            walk through it, asking before anything
 #   scripts/install.sh --yes      assume yes (CI, or you've read it already)
@@ -82,7 +82,7 @@ note "$(elixir --version | tr '\n' ' ' | sed 's/  */ /g')"
 # ── 2. System libraries ─────────────────────────────────────────────────────
 # Scenic renders through a C program that links GLFW and GLEW. Without their
 # development headers the driver won't build; without the runtime libraries it
-# won't start. See DISTRIBUTION.md §1.
+# won't start. See docs/DISTRIBUTION.md §1.
 bold "2. Checking system libraries (GLFW, GLEW)"
 
 have_libs() { pkg-config --exists glfw3 glew 2> /dev/null; }

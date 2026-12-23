@@ -59,10 +59,40 @@ defmodule Quillex.DemoSpex do
   alias ScenicMcp.Probes
   alias Quillex.TestHelpers.AppReset
   alias Quillex.TestHelpers.SemanticHelpers
-  alias Quillex.GUI.Palette
   import Quillex.TestHelpers.Integration, only: [ensure_editor_focused: 0, buffer_pane_frame: 0]
 
   @demo_dir "/tmp/quillex_demo"
+
+  # Quillex's default theme, and every theme in View → Theme's order with the
+  # editor background it paints. Written out rather than read from the app's
+  # palette, so the act checks the colours against what each theme is meant
+  # to be rather than against the app itself.
+  @default_theme :alchemical_dark
+  @editor_backgrounds [
+    alchemical_dark: {123, 104, 238},
+    alchemical_light: {238, 234, 252},
+    solarized_dark: {0, 43, 54},
+    solarized_light: {253, 246, 227},
+    high_contrast: {0, 0, 0},
+    typewriter: {255, 255, 255}
+  ]
+
+  # The headings Help → Keyboard Shortcuts groups its lines under.
+  @reference_sections [
+    "File",
+    "Editing",
+    "Finding",
+    "Moving around",
+    "Selecting",
+    "Folding",
+    "Interface"
+  ]
+
+  # Every key this tour presses, spelled the way the reference spells it on a
+  # Control keyboard. Shift+End is one of the "Shift+Move" family.
+  @toured_shortcuts ~w(Ctrl+Z Ctrl+Shift+Z Ctrl+D Tab Shift+Tab Ctrl+A Ctrl+C Ctrl+V
+                       Home End Shift+Move Ctrl+Home Ctrl+End PageUp PageDown Ctrl+G
+                       Ctrl+F F3 Ctrl+Shift+F Escape)
 
   # ── Pacing ────────────────────────────────────────────────────────────────
 
@@ -126,6 +156,14 @@ defmodule Quillex.DemoSpex do
       System.monotonic_time(:millisecond) >= deadline -> false
       true -> Process.sleep(30) && do_wait(predicate, deadline)
     end
+  end
+
+  # The project search pane's status line says "N of M" or "no matches" once a
+  # search has finished, and "typing…" or "searching…" while one is pending or
+  # running. So the results on screen answer the query in the box exactly when
+  # it says one of the first two.
+  defp project_search_finished? do
+    Enum.any?(ScenicMcp.Query.rendered_text_list(), &(&1 =~ ~r/^(\d+ of \d+|no matches)$/))
   end
 
   # ── Driving the editor ────────────────────────────────────────────────────
@@ -292,6 +330,67 @@ defmodule Quillex.DemoSpex do
     buf
   end
 
+  # What the editor actually draws for kernel.ex, read off the script Scenic
+  # renders: each run of text with the face and colour it is drawn in, and a
+  # :line for each stroke, in drawing order. The editor's is the script that
+  # draws `defmodule` and `greet` as runs of their own.
+  defp drawn_code do
+    {:ok, %{script_table: table}} = ScenicMcp.Tools.viewport_state()
+
+    [drawn] =
+      for {_id, ops, _owner} <- :ets.tab2list(table),
+          is_list(ops),
+          drawn <- [drawing(ops)],
+          List.keymember?(drawn, "defmodule", 0) and List.keymember?(drawn, "greet", 0),
+          do: drawn
+
+    drawn
+  end
+
+  # Follows the script's own saving and restoring of its drawing state.
+  defp drawing(ops) do
+    {drawn, _state, _saved} =
+      Enum.reduce(ops, {[], %{}, []}, fn
+        :push_state, {drawn, state, saved} -> {drawn, state, [state | saved]}
+        :pop_state, {drawn, _state, [state | saved]} -> {drawn, state, saved}
+        :pop_push_state, {drawn, _state, [state | _] = saved} -> {drawn, state, saved}
+        {:font, font}, {drawn, state, saved} -> {drawn, Map.put(state, :font, font), saved}
+        {:fill_color, fill}, {drawn, state, saved} -> {drawn, Map.put(state, :fill, fill), saved}
+        {:draw_text, text}, {drawn, state, saved} -> {[{text, state} | drawn], state, saved}
+        {:draw_text, text, _}, {drawn, state, saved} -> {[{text, state} | drawn], state, saved}
+        {:draw_line, _}, {drawn, state, saved} -> {[:line | drawn], state, saved}
+        _op, acc -> acc
+      end)
+
+    Enum.reverse(drawn)
+  end
+
+  defp face_of(drawn, text) do
+    {^text, %{font: font}} = List.keyfind(drawn, text, 0)
+    font
+  end
+
+  # Scripts name a font by its asset hash.
+  defp face(font_alias) do
+    {:ok, hash} = Scenic.Assets.Static.to_hash(font_alias)
+    hash
+  end
+
+  # Help → Keyboard Shortcuts as it is drawn: the lines of the dialog's own
+  # script, the one that opens with its title and closes with its button. nil
+  # until the dialog is on screen.
+  defp reference_lines do
+    {:ok, %{script_table: table}} = ScenicMcp.Tools.viewport_state()
+
+    found =
+      for {_name, ops, _owner} <- :ets.tab2list(table),
+          is_list(ops),
+          ["Keyboard Shortcuts" | drawn] <- [for({:draw_text, text} <- ops, do: text)],
+          do: Enum.drop(drawn, -1)
+
+    List.first(found)
+  end
+
   # ── Setup ─────────────────────────────────────────────────────────────────
 
   setup_all do
@@ -331,7 +430,7 @@ defmodule Quillex.DemoSpex do
     Process.sleep(300)
 
     on_exit(fn ->
-      Quillex.RadixCache.ViewStore.set_theme(Palette.default())
+      Quillex.RadixCache.ViewStore.set_theme(@default_theme)
       Quillex.RadixCache.ViewStore.set_file_nav_path(File.cwd!())
       Process.sleep(200)
       File.rm_rf!(@demo_dir)
@@ -839,8 +938,9 @@ defmodule Quillex.DemoSpex do
         beat(700)
         refute buffer_named("kernel.ex").dirty?, "kernel.ex should still be clean here"
 
+        # Nobody tells the editor to look: it polls open files every half
+        # second, and the wait below outlasts that many times over.
         File.write!(path, File.read!(path) <> "\n# changed on disk by someone else\n")
-        Quillex.Files.ExternalFileSync.poll_now()
 
         assert wait_until(fn -> text() =~ "changed on disk by someone else" end, 8_000),
                "an external edit to a clean buffer should be picked up"
@@ -869,7 +969,6 @@ defmodule Quillex.DemoSpex do
                "notes.txt should still hold the unsaved edit from a moment ago"
 
         File.write!(path, File.read!(path) <> "\nand someone edited this one too\n")
-        Quillex.Files.ExternalFileSync.poll_now()
 
         assert wait_until(
                  fn ->
@@ -954,10 +1053,11 @@ defmodule Quillex.DemoSpex do
 
         type("hello")
 
-        # Typing schedules one debounced search per character; await_idle is
-        # the only moment the results are known to belong to the whole query
-        # rather than a prefix of it.
-        :ok = Quillex.RadixCache.ProjectSearchStore.await_idle()
+        # Typing schedules one debounced search per character; the status line
+        # giving a count again is the only moment the results are known to
+        # belong to the whole query rather than a prefix of it.
+        assert wait_until(&project_search_finished?/0, 10_000),
+               "the project search never finished"
 
         assert wait_until(fn ->
                  match?(%{status: {:done, _, _, _}}, root_state().project_search)
@@ -991,11 +1091,13 @@ defmodule Quillex.DemoSpex do
           "not thirty."
         ])
 
-        # Read the results AFTER the narration, and after the store settles.
+        # Read the results AFTER the narration, and after the search settles.
         # Narration types into a buffer, and the pane is live for open buffers,
         # so a match id captured beforehand can be stale by the time it is
         # clicked.
-        :ok = Quillex.RadixCache.ProjectSearchStore.await_idle()
+        assert wait_until(&project_search_finished?/0, 10_000),
+               "the project search never settled after the narration"
+
         %{files: files} = root_state().project_search
 
         found = Enum.find(files, fn {p, _} -> Path.basename(p) == "kernel.ex" end)
@@ -1046,7 +1148,9 @@ defmodule Quillex.DemoSpex do
           "rather than an act of faith."
         ])
 
-        :ok = Quillex.RadixCache.ProjectSearchStore.await_idle()
+        assert wait_until(&project_search_finished?/0, 10_000),
+               "the project search never settled after the narration"
+
         %{files: files} = root_state().project_search
         {path, [match | _]} = Enum.find(files, fn {p, _} -> Path.basename(p) == "notes.txt" end)
 
@@ -1159,15 +1263,34 @@ defmodule Quillex.DemoSpex do
       end
 
       then_ "highlighting marks the classes by weight and slant, never colour", context do
-        styles = Quillex.GUI.Theme.highlight_styles()
+        drawn = drawn_code()
+        # The comment the clean-buffer act appended to kernel.ex on disk.
+        comment = "# changed on disk by someone else"
 
-        assert styles.keyword.font == :ibm_plex_mono_bold
-        assert styles.definition.font == :ibm_plex_mono_semibold
-        assert styles.comment.font == :ibm_plex_mono_light_italic
-        assert styles.string.underline
+        assert face_of(drawn, "defmodule") == face(:ibm_plex_mono_bold), "keywords in bold"
+        assert face_of(drawn, "greet") == face(:ibm_plex_mono_semibold), "names in semibold"
 
-        refute Enum.any?(Map.values(styles), &Map.has_key?(&1, :fill)),
-               "structural highlighting must not reach for colour"
+        assert face_of(drawn, comment) == face(:ibm_plex_mono_light_italic),
+               "comments in light italic"
+
+        # A string's underline is the stroke drawn straight after it.
+        strings = for {{"\"" <> _, _}, index} <- Enum.with_index(drawn), do: index
+        assert strings != [], "kernel.ex has strings on screen"
+
+        for index <- strings do
+          assert Enum.at(drawn, index + 1) == :line,
+                 "#{inspect(elem(Enum.at(drawn, index), 0))} should be underlined"
+        end
+
+        fills =
+          for {text, %{fill: fill}} <- drawn,
+              text in ["defmodule", "greet", "(name) ", comment] or
+                String.starts_with?(text, "\""),
+              uniq: true,
+              do: fill
+
+        assert length(fills) == 1,
+               "structural highlighting must not reach for colour: #{inspect(fills)}"
 
         assert child_state(:buffer_pane).highlight_styles != %{},
                "the pane should be highlighting"
@@ -1485,13 +1608,13 @@ defmodule Quillex.DemoSpex do
         assert wait_until(fn -> root_state().show_file_nav end)
         beat(1_000)
 
-        for {id, _label} <- Palette.themes() do
+        for {id, editor_bg} <- @editor_backgrounds do
           Quillex.RadixCache.ViewStore.set_theme(id)
 
           assert wait_until(fn -> root_state().theme == id end)
 
           assert wait_until(fn ->
-                   child_state(:buffer_pane).colors.background == Palette.get(id).editor_bg
+                   child_state(:buffer_pane).colors.background == editor_bg
                  end),
                  "#{id} never reached the editor"
 
@@ -1499,13 +1622,13 @@ defmodule Quillex.DemoSpex do
           Probes.take_screenshot("60_demo_18_theme_#{id}")
         end
 
-        Quillex.RadixCache.ViewStore.set_theme(Palette.default())
-        assert wait_until(fn -> root_state().theme == Palette.default() end)
+        Quillex.RadixCache.ViewStore.set_theme(@default_theme)
+        assert wait_until(fn -> root_state().theme == @default_theme end)
 
-        palette = Palette.get(Palette.default())
-        assert child_state(:tab_bar).theme.background == palette.chrome_bg
-        assert child_state(:icon_menu).theme.background == palette.chrome_bg
-        assert child_state(:file_nav).theme.background == palette.pane_bg
+        # The default theme's chrome (tab bar, menubar) and sidebar colours.
+        assert child_state(:tab_bar).theme.background == {45, 45, 45}
+        assert child_state(:icon_menu).theme.background == {45, 45, 45}
+        assert child_state(:file_nav).theme.background == {35, 37, 47}
         dwell(2_500)
         {:ok, context}
       end
@@ -1554,23 +1677,29 @@ defmodule Quillex.DemoSpex do
         {:ok, context}
       end
 
-      then_ "it lists every registered shortcut, grouped", context do
-        lines = Quillex.Commands.shortcut_lines()
+      then_ "it lists the shortcuts, grouped, and every key this tour pressed is there",
+            context do
+        lines = reference_lines()
+        assert lines, "Help → Keyboard Shortcuts is not on screen"
 
-        for section <- Quillex.Commands.sections() do
+        for section <- @reference_sections do
           assert section in lines
         end
 
-        registered = Quillex.Commands.all() |> Enum.reject(&is_nil(&1.shortcut))
-        assert length(registered) >= 30
+        entries = Enum.filter(lines, &String.starts_with?(&1, "  "))
+        assert length(entries) >= 30
 
-        # The registry spells a binding "Mod+N"; the reference spells it the way
-        # the current primary modifier does — "Ctrl+N" here, "Cmd+N" on a Mac.
-        for command <- registered do
-          rendered = Quillex.Shortcuts.render(command.shortcut)
+        # The registry spells a binding "Mod+Z"; the reference must spell it the
+        # way the current primary modifier does, "Ctrl+Z" here. Whole shortcuts,
+        # not substrings: "Tab" is inside "Shift+Tab".
+        listed =
+          MapSet.new(entries, fn line ->
+            line |> String.trim_leading() |> String.split(~r/\s{2,}/) |> hd()
+          end)
 
-          assert Enum.any?(lines, &String.contains?(&1, rendered)),
-                 "#{command.id} (#{rendered}) is registered but does not reach the reference"
+        for shortcut <- @toured_shortcuts do
+          assert MapSet.member?(listed, shortcut),
+                 "the tour pressed #{shortcut}, but the reference does not list it"
         end
 
         key("escape")

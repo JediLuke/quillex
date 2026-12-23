@@ -1,0 +1,35 @@
+diff -ru a/lib/components/text_field/text_field.ex b/lib/components/text_field/text_field.ex
+--- a/scenic-widget-contrib/lib/components/text_field/text_field.ex	2026-10-17 06:10:15.925510416 +0800
++++ b/scenic-widget-contrib/lib/components/text_field/text_field.ex	2026-10-17 06:10:15.925935754 +0800
+@@ -1214,9 +1214,21 @@
+             ),
+           else: MapSet.new(incoming_folds)
+ 
+-      new_state = %{new_state | folds: new_folds}
+       cursor_or_content_changed? = cursor != state.cursor or buf_state.data != state.lines
+ 
++      # An edit or a jump that leaves the caret on a line a fold hides (Enter
++      # at the end of a folded header puts the new line inside the fold) opens
++      # that fold, as typing at a fold does in Sublime: the caret is never
++      # hidden (QA B-185). Only on a change: a fold-to-level that covers a
++      # resting caret stays folded until the caret moves.
++      revealed_folds =
++        if cursor_or_content_changed? and not buffer_switched?,
++          do: ScenicWidgets.TextField.Folding.expand_to_line(buf_state.data, new_folds, elem(cursor, 0)),
++          else: new_folds
++
++      revealed? = revealed_folds != new_folds
++      new_state = %{new_state | folds: revealed_folds}
++
+       # Update scroll content size when lines change (critical for horizontal scrolling)
+       # This ensures the scroll state knows the actual content dimensions
+       new_state =
+@@ -1307,7 +1319,7 @@
+           true -> State.ensure_cursor_visible(new_state)
+         end
+ 
+-      if folds_follow_edit?, do: maybe_persist_view(state, new_state)
++      if folds_follow_edit? or revealed?, do: maybe_persist_view(state, new_state)
+       update_scene(scene, state, new_state)
+     else
+       {:noreply, scene}

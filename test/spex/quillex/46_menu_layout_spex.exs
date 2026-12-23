@@ -20,6 +20,16 @@ defmodule Quillex.MenuLayoutSpex do
   alias ScenicMcp.Probes
   alias Quillex.TestHelpers.AppReset
 
+  # The six themes, in the order View → Theme should list them.
+  @themes [
+    {:alchemical_dark, "Alchemical Wedding (Dark)"},
+    {:alchemical_light, "Alchemical Wedding (Light)"},
+    {:solarized_dark, "Solarized Dark"},
+    {:solarized_light, "Solarized Light"},
+    {:high_contrast, "High Contrast"},
+    {:typewriter, "Typewriter"}
+  ]
+
   defp root_state, do: :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
 
   defp icon_menu_state do
@@ -113,12 +123,13 @@ defmodule Quillex.MenuLayoutSpex do
         fold_level = Enum.find(menu.items, &match?(%{id: "fold_level"}, &1))
 
         assert %ScenicWidgets.Menu.Model.Select{} = theme
-        assert theme.options == Quillex.GUI.Palette.themes()
+        assert theme.options == @themes
         assert map_size(theme.swatches) == length(theme.options)
         assert theme.closed_caret == :left
         assert theme.options_full_width?
         assert %ScenicWidgets.Menu.Model.Select{} = command
-        assert command.options == Quillex.Shortcuts.choices()
+        # The two keyboards a person can say they have, as the menu offers them.
+        assert command.options == [{:ctrl, "Control (Ctrl)"}, {:meta, "Command (Cmd)"}]
         assert command.closed_caret == :left
         assert String.contains?(command.tooltip, "Mac")
         assert fold_level.closed_caret == :left

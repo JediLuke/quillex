@@ -1,0 +1,67 @@
+B-134 fix, HELD (shift 20261016-201501): lands only together with or after B-136.
+Alone it makes mouse Replace dead after a document click: the click on the bar's
+Replace icon also clicks the document (B-136), the caret jumps to the row under
+the icon, no match starts there, so every press only "goes to the next match".
+
+1. lib/buffers/core/search.ex: replace `def replace(%BufState{} = buf, replacement)`
+   (the clause after the `search_matches: []` one) with:
+
+  # The match replaced is the one the CURSOR sits on, not the last one visited
+  # (QA B-134, like F3 in B-133). With the cursor on no match it goes to the
+  # next one and edits nothing, so the user sees what the next press rewrites.
+  def replace(%BufState{} = buf, replacement) when is_binary(replacement) do
+    at = {buf.cursor.line, buf.cursor.col}
+
+    case Enum.find(buf.search_matches, fn {l, c, _} -> {l, c} == at end) do
+      {line, col, matched} = match ->
+        text = replacer(buf.data, buf.search_query, buf.search_opts, replacement).(match)
+        replaced = replace_at(Quillex.Buffer.Core.History.push(buf), line, col, matched, text)
+
+        # Land on the next match AFTER the text we just wrote. Keeping the same
+        # index is wrong when the replacement itself still matches (a
+        # case-insensitive "the" → "THE"): Enter would replace the same spot
+        # forever. Wraps to the first match when nothing follows.
+        found = matches(replaced.data, buf.search_query, buf.search_opts)
+        after_replacement = {line, col + String.length(text)}
+        next = Enum.find_index(found, fn {l, c, _} -> {l, c} >= after_replacement end) || 0
+        apply_matches(replaced, found, next)
+
+      nil ->
+        next(buf)
+    end
+  end
+
+
+2. test/buffers/search_test.exs: append inside `describe "replace/2"` (after
+   "is a single undo step"); both are red on the current code:
+
+    # QA B-134: the match replaced is the one at the CARET, not the last one
+    # visited. With the caret off every match, Replace first goes to the next
+    # match after it and changes nothing, so the user sees what the next press
+    # rewrites (Sublime).
+    test "with the caret moved off the current match, goes to the next match and edits nothing" do
+      b =
+        buf(["foo one", "foo two", "foo three", "foo four"])
+        |> Search.set("foo")
+        |> Quillex.Buffer.Core.Navigation.move_cursor({3, 8})
+        |> Search.replace("BAR")
+
+      assert b.data == ["foo one", "foo two", "foo three", "foo four"]
+      assert {b.cursor.line, b.cursor.col} == {4, 1}
+      assert b.search_current_index == 3
+      assert b.undo_stack == []
+    end
+
+    test "replaces the match the caret sits on, whatever match was visited last" do
+      b =
+        buf(["foo one", "foo two", "foo three"])
+        |> Search.set("foo")
+        |> Quillex.Buffer.Core.Navigation.move_cursor({3, 1})
+        |> Search.replace("BAR")
+
+      assert b.data == ["foo one", "foo two", "BAR three"]
+      # nothing follows: wrap to the first match
+      assert {b.cursor.line, b.cursor.col} == {1, 1}
+    end
+  end
+

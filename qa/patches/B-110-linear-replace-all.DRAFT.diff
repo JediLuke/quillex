@@ -1,0 +1,128 @@
+diff -ru a/lib/buffers/core/search.ex b/lib/buffers/core/search.ex
+--- a/lib/buffers/core/search.ex	2026-10-16 11:50:38.911640857 +0800
++++ b/lib/buffers/core/search.ex	2026-10-16 11:50:38.911833206 +0800
+@@ -87,14 +87,9 @@
+ 
+     # Every replacement text is worked out against the untouched lines before
+     # any splice: a lookahead must see the original text after its match.
+-    updated =
+-      buf.search_matches
+-      |> Enum.map(&{&1, text_for.(&1)})
+-      |> Enum.reverse()
+-      |> Enum.reduce(Quillex.Buffer.Core.History.push(buf), fn {{line, col, matched}, text},
+-                                                               acc ->
+-        replace_at(acc, line, col, matched, text)
+-      end)
++    replacements = Enum.map(buf.search_matches, &{&1, text_for.(&1)})
++    pushed = Quillex.Buffer.Core.History.push(buf)
++    updated = %{pushed | data: splice_lines(buf.data, replacements), dirty?: true}
+ 
+     refresh(updated, buf.search_query, buf.search_opts, 0)
+   end
+@@ -120,17 +115,37 @@
+       when is_list(occurrences) and is_binary(replacement) do
+     text_for = replacer(buf.data, query, opts, replacement)
+ 
+-    occurrences
+-    |> Enum.sort()
+-    |> Enum.map(&{&1, text_for.(&1)})
+-    |> Enum.reverse()
+-    |> Enum.reduce(Quillex.Buffer.Core.History.push(buf), fn {{line, col, matched}, text}, acc ->
+-      replace_at(acc, line, col, matched, text)
+-    end)
++    replacements = Enum.map(occurrences, &{&1, text_for.(&1)})
++    pushed = Quillex.Buffer.Core.History.push(buf)
++
++    %{pushed | data: splice_lines(buf.data, replacements), dirty?: true}
+     |> resync(buf)
+   end
+ 
+   @doc """
++  `lines` with each `{{line, col, matched}, text}` replacement spliced in,
++  in one pass over the document. A line's matches go in last-to-first, so
++  its earlier columns stay valid. Walking and copying the list once per
++  match made Replace All quadratic on a big file (QA B-110).
++  """
++  def splice_lines(lines, replacements) do
++    by_line = Enum.group_by(replacements, fn {{line, _col, _matched}, _text} -> line end)
++
++    lines
++    |> Enum.with_index(1)
++    |> Enum.map(fn {text, line} ->
++      by_line
++      |> Map.get(line, [])
++      |> Enum.sort_by(fn {{_line, col, _matched}, _text} -> col end, :desc)
++      |> Enum.reduce(text, fn {{_line, col, matched}, new_text}, acc ->
++        before = String.slice(acc, 0, col - 1)
++        after_match = String.slice(acc, (col - 1 + String.length(matched))..-1//1)
++        before <> new_text <> after_match
++      end)
++    end)
++  end
++
++  @doc """
+   What replaces a match: a function of a `{line, col, matched}` match in
+   `lines`.
+ 
+@@ -143,6 +158,8 @@
+   def replacer(lines, query, opts, replacement) when is_binary(replacement) do
+     if Keyword.get(opts, :regex, false) do
+       {:ok, regex} = compile(query, opts)
++      # A tuple: each match looks up its line in constant time (QA B-110).
++      lines = List.to_tuple(lines)
+       fn match -> expand(lines, match, regex, replacement) end
+     else
+       fn _match -> replacement end
+@@ -181,7 +198,7 @@
+   # around the match to match at all. It must find the very match the search
+   # found there, or the lines are not the ones it was found in.
+   defp expand(lines, {line, col, matched}, regex, template) do
+-    text = Enum.at(lines, line - 1)
++    text = elem(lines, line - 1)
+     at = byte_size(String.slice(text, 0, col - 1))
+     length = byte_size(matched)
+ 
+diff -ru a/lib/utils/search/project.ex b/lib/utils/search/project.ex
+--- a/lib/utils/search/project.ex	2026-10-16 11:50:38.911725316 +0800
++++ b/lib/utils/search/project.ex	2026-10-16 11:50:38.911926225 +0800
+@@ -324,18 +324,7 @@
+   defp write_spliced(path, lines, occurrences, replacement, {query, opts}, acc) do
+     text_for = Search.replacer(lines, query, opts, replacement)
+ 
+-    new_lines =
+-      occurrences
+-      |> Enum.sort()
+-      |> Enum.map(&{&1, text_for.(&1)})
+-      |> Enum.reverse()
+-      |> Enum.reduce(lines, fn {{line, col, matched}, new_text}, acc_lines ->
+-        List.update_at(acc_lines, line - 1, fn text ->
+-          before = String.slice(text, 0, col - 1)
+-          after_match = String.slice(text, (col - 1 + String.length(matched))..-1//1)
+-          before <> new_text <> after_match
+-        end)
+-      end)
++    new_lines = Search.splice_lines(lines, Enum.map(occurrences, &{&1, text_for.(&1)}))
+ 
+     File.write!(path, Enum.join(new_lines, "\n"))
+     %{acc | files: acc.files + 1, matches: acc.matches + length(occurrences)}
+@@ -378,18 +367,8 @@
+     else
+       text_for = Search.replacer(lines, query, opts, replacement)
+ 
+-      # Right-to-left so earlier columns stay valid, exactly as the buffer does.
+-      new_lines =
+-        matches
+-        |> Enum.map(&{&1, text_for.(&1)})
+-        |> Enum.reverse()
+-        |> Enum.reduce(lines, fn {{line, col, matched}, new_text}, acc_lines ->
+-          List.update_at(acc_lines, line - 1, fn text ->
+-            before = String.slice(text, 0, col - 1)
+-            after_match = String.slice(text, (col - 1 + String.length(matched))..-1//1)
+-            before <> new_text <> after_match
+-          end)
+-        end)
++      # Spliced exactly as the buffer does.
++      new_lines = Search.splice_lines(lines, Enum.map(matches, &{&1, text_for.(&1)}))
+ 
+       File.write!(path, Enum.join(new_lines, "\n"))
+       %{acc | files: acc.files + 1, matches: acc.matches + length(matches)}

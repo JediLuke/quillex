@@ -63,7 +63,7 @@ defmodule Quillex.PageNavigationSpex do
       Process.sleep(400)
 
       if ScenicMcp.Query.text_visible?("Unsaved Changes") do
-        Probes.send_keys("d", [])
+        Probes.click_element("unsaved_prompt_btn_discard")
         Process.sleep(400)
       end
 
@@ -558,5 +558,81 @@ defmodule Quillex.PageNavigationSpex do
         :ok
       end
     end
+  end
+
+  # ===========================================================================
+  # Shift+Page Up / Shift+Page Down extend the selection (QA B-176)
+  # ===========================================================================
+
+  # Help's "Extend Selection: Shift+Move" covers the page keys too, as in
+  # Sublime, VS Code and gedit. Both used to move the caret and drop the
+  # selection.
+  spex "Page Navigation - Shift+Page Up / Shift+Page Down extend the selection",
+    description: "A screenful is selected from the caret, as Shift+Down selects a line",
+    tags: [:page_navigation, :selection, :cursor_movement] do
+    scenario "Shift+Page Down from line 1 selects a page down", _context do
+      given_ "the buffer has 60 lines and the caret at line 1", context do
+        reset_to_empty_single_buffer()
+        type_n_lines(60)
+        goto_doc_start()
+        {:ok, _} = wait_for_cursor({1, 1})
+        {:ok, context}
+      end
+
+      when_ "we press Shift+Page Down", context do
+        Quillex.TestHelpers.RealKeys.shift(:key_pagedown)
+        {:ok, context}
+      end
+
+      then_ "the selection runs from {1, 1} to the caret, a page down" do
+        {:ok, {line, _} = pos} =
+          wait_for_cursor_satisfying(fn
+            {line, _} -> line > 1
+            _ -> false
+          end)
+
+        assert line > 1
+
+        assert active_selection() == %{start: {1, 1}, end: pos},
+               "Shift+Page Down left the selection #{inspect(active_selection())}"
+
+        :ok
+      end
+    end
+
+    scenario "Shift+Page Up from the last line selects a page up", _context do
+      given_ "the buffer has 60 lines and the caret at the end", context do
+        reset_to_empty_single_buffer()
+        type_n_lines(60)
+        goto_doc_end()
+        {:ok, _} = wait_for_cursor({60, 8})
+        {:ok, context}
+      end
+
+      when_ "we press Shift+Page Up", context do
+        Quillex.TestHelpers.RealKeys.shift(:key_pageup)
+        {:ok, context}
+      end
+
+      then_ "the selection runs from {60, 8} back to the caret, a page up" do
+        {:ok, {line, _} = pos} =
+          wait_for_cursor_satisfying(fn
+            {line, _} -> line < 60
+            _ -> false
+          end)
+
+        assert line < 60
+
+        assert active_selection() == %{start: {60, 8}, end: pos},
+               "Shift+Page Up left the selection #{inspect(active_selection())}"
+
+        :ok
+      end
+    end
+  end
+
+  defp active_selection do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+    snapshot.selection
   end
 end

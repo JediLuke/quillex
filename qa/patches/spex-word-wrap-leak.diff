@@ -1,0 +1,29 @@
+# Ready patch (shift 20261017-025501, NOT applied: found at the end of the full run).
+# Spex 40 turns Word Wrap ON (`unless pane_state().wrap_mode == :word, do: click View ▸ Word Wrap`,
+# :44 and :88) and never turns it off; AppReset.reset_display!/0 resets zoom, text size, the
+# modifier, search options and Action Feedback, but not Word Wrap. Every later file then runs
+# wrapped: in the shift-76 full run spex 119 scenario 3 (the loop's, B-164) failed with
+# "selection {1,59}..{1,1} stayed near column 1", view content_width 1952 = viewport (the
+# 400-word line wrapped: nothing to scroll). Spex 23's {3,3} failure may be the same leak.
+# Callers checked: 04 (setup_all), 40, 46, 60, 114 reset BEFORE they toggle; 44 is idempotent
+# (`ensure_word_wrap`); 55 toggles in pairs; 114's on_exit toggles back blind (fine from off).
+--- a/test/support/test_helpers/app_reset.ex
++++ b/test/support/test_helpers/app_reset.ex
+@@ reset_display!/0 doc
+   And the find bar's Match Case and Regex, which outlive the bar: left on,
+   the next file's plain find matches a pattern.
++
++  And Word Wrap, off by default. A spex that turns it on and never off left
++  every later file wrapped: a long line that should scroll sideways wrapped
++  instead, and a drag past the view's left edge had nothing to scroll.
+   """
+@@ reset_display!/0 body, after the Action Feedback toggle
+     unless Quillex.RadixCache.ViewStore.get_state().show_action_feedback,
+       do: Quillex.RadixCache.ViewStore.toggle_action_feedback()
++
++    if Quillex.RadixCache.ViewStore.get_state().word_wrap,
++      do: Quillex.RadixCache.ViewStore.toggle_word_wrap()
+ 
+     :ok
+# Verify: qa format FILE; qa compile; qa test; qa spex 40 119 (random order: run until 40 runs
+# first, or run `qa spex 40 119` twice) and 04, 44, 114, 55. Then checkpoint ALONE.

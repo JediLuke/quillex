@@ -1,0 +1,17 @@
+# Spex honesty, shift 20261016-221501 (full run 221522): spex 136 failed in the full run ONLY because
+# spex 128 left its token "qbx77250tok" in the project search query (the pane's query survives
+# AppReset.reset!), so typing "needle" made "qbx77250tokneedle": "no matches". Select the query first,
+# as spex 137 does. NOT applied (it would have shared B-147's checkpoint). Run 136 alone + after 128.
+--- a/test/spex/quillex/136_search_pane_keeps_keyboard_spex.exs
++++ b/test/spex/quillex/136_search_pane_keeps_keyboard_spex.exs
+@@ -38,6 +38,10 @@
+         Probes.send_keys("f", [:ctrl, :shift])
+         Process.sleep(800)
+         Probes.click_element("search_pane_field_query")
+         Process.sleep(300)
++        # An earlier spex may have left its own query here (it survives a
++        # reset): select it so the typing replaces it.
++        Probes.send_keys("a", [:ctrl])
++        Process.sleep(300)
+         Probes.send_text("needle")
+

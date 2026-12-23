@@ -122,9 +122,9 @@ defmodule Quillex.Buffer do
   def save(buf_ref) do
     with {:ok, snapshot} <- fetch(buf_ref),
          path when is_binary(path) <- snapshot.ref.path,
-         content = Enum.join(snapshot.lines, "\n"),
-         :ok <- File.write(path, content),
-         {:ok, updated} <- dispatch(buf_ref, :mark_clean) do
+         content = Quillex.Files.TextFile.join(snapshot.lines, snapshot.line_ending),
+         :ok <- Quillex.Files.TextFile.write(path, content),
+         {:ok, updated} <- dispatch(buf_ref, {:mark_clean, snapshot.lines}) do
       {:ok, updated}
     else
       nil -> {:error, :no_path}
@@ -137,18 +137,30 @@ defmodule Quillex.Buffer do
   def save_as(buf_ref, path) when is_binary(path) do
     path = Quillex.Buffer.PathIdentity.canonical(path)
 
-    case Enum.find(list(), &(&1.path == path and &1.uuid != buf_ref.uuid)) do
-      nil ->
+    case open_elsewhere?(buf_ref, path) do
+      false ->
         with {:ok, snapshot} <- fetch(buf_ref),
-             content = Enum.join(snapshot.lines, "\n"),
-             :ok <- File.write(path, content),
-             {:ok, updated} <- dispatch(buf_ref, [{:set_file_path, path}, :mark_clean]) do
+             content = Quillex.Files.TextFile.join(snapshot.lines, snapshot.line_ending),
+             :ok <- Quillex.Files.TextFile.write(path, content),
+             {:ok, updated} <-
+               dispatch(buf_ref, [{:set_file_path, path}, {:mark_clean, snapshot.lines}]) do
           {:ok, updated}
         end
 
-      _existing ->
+      true ->
         {:error, :path_already_open}
     end
+  end
+
+  @doc "Whether `path` is the file of an open buffer other than `buf_ref`."
+  def open_elsewhere?(buf_ref, path) when is_binary(path) do
+    path = Quillex.Buffer.PathIdentity.canonical(path)
+
+    Enum.any?(
+      list(),
+      &(is_binary(&1.path) and &1.uuid != buf_ref.uuid and
+          Quillex.Buffer.PathIdentity.same_file?(&1.path, path))
+    )
   end
 
   @doc "Reload a file-backed buffer from disk without performing I/O in the reducer."
@@ -156,8 +168,9 @@ defmodule Quillex.Buffer do
     with {:ok, snapshot} <- fetch(buf_ref),
          path when is_binary(path) <- snapshot.ref.path,
          {:ok, content} <- Quillex.Files.TextFile.read(path),
-         lines = String.split(content, "\n"),
-         {:ok, updated} <- dispatch(buf_ref, {:reload_from_disk, lines}) do
+         {lines, ending} = Quillex.Files.TextFile.split(content),
+         {:ok, updated} <-
+           dispatch(buf_ref, [{:reload_from_disk, lines}, {:set_line_ending, ending}]) do
       {:ok, updated}
     else
       nil -> {:error, :no_path}
@@ -167,8 +180,11 @@ defmodule Quillex.Buffer do
   end
 
   @doc false
-  def reload_if_clean(buf_ref, lines) when is_list(lines) do
-    Quillex.Buffer.BufferManager.call_buffer(buf_ref, {:reload_from_disk_if_clean, lines})
+  def reload_if_clean(buf_ref, lines, ending) when is_list(lines) do
+    Quillex.Buffer.BufferManager.call_buffer(
+      buf_ref,
+      {:reload_from_disk_if_clean, lines, ending}
+    )
     |> case do
       {:ok, state} -> {:ok, Snapshot.from_internal(state)}
       {:error, reason} -> {:error, reason}

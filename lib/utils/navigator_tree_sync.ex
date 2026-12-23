@@ -49,13 +49,24 @@ defmodule Quillex.Files.NavigatorTreeSync do
   @impl GenServer
   def handle_info({{Scenic.PubSub, :data}, {:radix_view, view, _timestamp}}, state) do
     path = view.file_nav_path || File.cwd!()
-    visible? = view.show_file_nav
+    # The project pane's scope tree is this tree too, rooted at the same path
+    # (QA B-278).
+    visible? = view.show_file_nav or view.show_project_search
 
     state =
-      if path != state.path or visible? != state.visible? do
-        %{state | path: path, visible?: visible?, signature: signature(visible?, path)}
-      else
-        state
+      cond do
+        path != state.path ->
+          %{state | path: path, visible?: visible?, signature: signature(visible?, path)}
+
+        # Shown again over the same root: the signature kept from before it was
+        # hidden is compared, so a change made while nothing showed the tree is
+        # still a change. A fresh baseline here reopened the project pane on
+        # its old scope walk (QA B-296).
+        visible? and not state.visible? ->
+          inspect_tree(%{state | visible?: true})
+
+        true ->
+          %{state | visible?: visible?}
       end
 
     {:noreply, state}

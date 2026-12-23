@@ -1,0 +1,16 @@
+--- a/lib/components/file_picker/reducer.ex
++++ b/lib/components/file_picker/reducer.ex
+@@ -97,6 +97,13 @@
+     end
+   end
+ 
++  # A held Up / Down repeats (key_state 2), as in every list (QA B-222).
++  # Enter, Backspace and Esc act on the press only: a held Enter must not
++  # open a file inside the folder its press just entered.
++  def process_input(%State{mode: :open} = state, {:key, {key, 2, mods}})
++      when key in [:key_up, :key_down],
++      do: process_input(state, {:key, {key, 1, mods}})
++
+   def process_input(%State{} = state, {:key, _}), do: :noop
+ 
+   @doc """

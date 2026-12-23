@@ -1,0 +1,19 @@
+# B-144 READY (shift 20261016-213501): applied and checked BY HAND on :78 (a 120% zoom re-creates the
+# find bar's field: '…789|' with the caret shown), then put back. NOT yet: a spex, qa test, contrib
+# text_field tests. Contrib only, one hunk (line numbers as of contrib 4e565ca); apply by hand or
+# `patch -p1` in ../scenic-widget-contrib. It touches every :direct field that passes `initial_cursor`
+# (find bar query/replace, the Save As name box, tree rename?): run 87, 12, 86, 122, 33, 137 after.
+--- a/lib/components/text_field/text_field.ex
++++ b/lib/components/text_field/text_field.ex
+@@ -234,3 +234,10 @@
+     state = Renderer.prepare_display_cache(state)
+ 
++    # A field created with its caret placed (a find bar re-created after a
++    # zoom, its caret after the query) shows that caret: a long query was
++    # drawn from its start, the caret out of sight past the end (QA B-144).
++    state =
++      if state.input_mode == :direct and Map.has_key?(data, :initial_cursor),
++        do: State.ensure_cursor_visible(state),
++        else: state
++
+     # Render initial graph

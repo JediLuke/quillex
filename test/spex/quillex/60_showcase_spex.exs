@@ -24,7 +24,6 @@ defmodule Quillex.ShowcaseSpex do
 
   alias ScenicMcp.Probes
   alias Quillex.TestHelpers.AppReset
-  alias Quillex.GUI.Palette
   alias Quillex.RadixCache.ViewStore
   import Quillex.TestHelpers.Integration, only: [ensure_editor_focused: 0]
 
@@ -34,6 +33,9 @@ defmodule Quillex.ShowcaseSpex do
   # room can read it. Same numbers the README gif uses.
   @text_size 24
   @chrome_zoom 150
+
+  # Quillex's default theme: the tour starts in it and leaves it behind.
+  @default_theme :alchemical_dark
 
   # ── Pacing ────────────────────────────────────────────────────────────────
   #
@@ -81,6 +83,14 @@ defmodule Quillex.ShowcaseSpex do
       System.monotonic_time(:millisecond) >= deadline -> false
       true -> Process.sleep(30) && do_wait(predicate, deadline)
     end
+  end
+
+  # The project search pane's status line says "N of M" or "no matches" once a
+  # search has finished, and "typing…" or "searching…" while one is pending or
+  # running. So the results on screen answer the query in the box exactly when
+  # it says one of the first two.
+  defp project_search_finished? do
+    Enum.any?(ScenicMcp.Query.rendered_text_list(), &(&1 =~ ~r/^(\d+ of \d+|no matches)$/))
   end
 
   # ── Driving the editor ────────────────────────────────────────────────────
@@ -202,7 +212,7 @@ defmodule Quillex.ShowcaseSpex do
       "defmodule Demo.MixProject do\n  use Mix.Project\nend\n"
     )
 
-    ViewStore.set_theme(Palette.default())
+    ViewStore.set_theme(@default_theme)
     ViewStore.set_text_size(@text_size)
     ViewStore.set_chrome_zoom(@chrome_zoom)
     ViewStore.set_file_nav_path(@demo_dir)
@@ -210,7 +220,7 @@ defmodule Quillex.ShowcaseSpex do
     Process.sleep(800)
 
     on_exit(fn ->
-      ViewStore.set_theme(Palette.default())
+      ViewStore.set_theme(@default_theme)
       ViewStore.set_text_size(14)
       ViewStore.set_chrome_zoom(100)
       ViewStore.set_file_nav_path(File.cwd!())
@@ -292,7 +302,9 @@ defmodule Quillex.ShowcaseSpex do
         assert wait_until(fn -> root_state().show_project_search end)
         dwell(400)
         type("hello")
-        :ok = Quillex.RadixCache.ProjectSearchStore.await_idle()
+
+        assert wait_until(&project_search_finished?/0, 10_000),
+               "the project search never showed its results"
 
         assert wait_until(fn ->
                  match?(%{status: {:done, _, _, _}}, root_state().project_search)
@@ -380,8 +392,8 @@ defmodule Quillex.ShowcaseSpex do
         end
 
         close_menus()
-        ViewStore.set_theme(Palette.default())
-        assert wait_until(fn -> root_state().theme == Palette.default() end)
+        ViewStore.set_theme(@default_theme)
+        assert wait_until(fn -> root_state().theme == @default_theme end)
         dwell(1_800)
         {:ok, context}
       end

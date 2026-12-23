@@ -1,0 +1,22 @@
+--- a/lib/gui/search_pane_model.ex
++++ b/lib/gui/search_pane_model.ex
+@@ -272,12 +272,17 @@
+     match_idx = max(col - 1 - lead_dropped, 0)
+ 
+     if String.length(trimmed) <= @max_excerpt_chars do
+-      {trimmed, match_idx}
++      {shown(trimmed), match_idx}
+     else
+       start = max(match_idx - @lead_context, 0)
+       piece = String.slice(trimmed, start, @max_excerpt_chars)
+       ellipsis = if start > 0, do: "…", else: ""
+-      {ellipsis <> piece <> "…", match_idx - start + String.length(ellipsis)}
++      {ellipsis <> shown(piece) <> "…", match_idx - start + String.length(ellipsis)}
+     end
+   end
++
++  # A tab is one grapheme, as the match offsets count it, but the pane's font
++  # has no glyph for it: sent raw it was drawn as a box (QA B-264). One space
++  # keeps every offset, and so the highlight, where it was.
++  defp shown(text), do: String.replace(text, "\t", " ")
+ end

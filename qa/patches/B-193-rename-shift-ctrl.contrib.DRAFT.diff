@@ -1,0 +1,146 @@
+--- a/lib/components/side_nav/reducer.ex
++++ b/lib/components/side_nav/reducer.ex
+@@ -461,6 +461,32 @@
+   def rename_caret_end(%State{rename_value: value} = state),
+     do: %{state | rename_caret: String.length(value), rename_anchor: nil}
+ 
++  @doc """
++  Move the caret by `motion` (`:left`, `:right`, `:home`, `:end`, `:word_left`
++  or `:word_right`), dropping any selection. A word move steps from the caret.
++  """
++  def rename_move(%State{} = state, :left), do: rename_caret_left(state)
++  def rename_move(%State{} = state, :right), do: rename_caret_right(state)
++  def rename_move(%State{} = state, :home), do: rename_caret_home(state)
++  def rename_move(%State{} = state, :end), do: rename_caret_end(state)
++
++  def rename_move(%State{} = state, motion) when motion in [:word_left, :word_right],
++    do: %{state | rename_caret: rename_target(state, motion), rename_anchor: nil}
++
++  @doc """
++  Move the caret by `motion` and select what it passed over (Shift held).
++  The selection keeps the end it started from; with none, it starts at the
++  caret. Moving back onto the anchor leaves nothing selected.
++  """
++  def rename_select_to(%State{rename_caret: caret} = state, motion) do
++    anchor = if is_rename_selection(state), do: state.rename_anchor, else: caret
++    target = rename_target(state, motion)
++
++    # An anchor left on the caret would come back as a selection as soon as
++    # Backspace moved the caret off it.
++    %{state | rename_anchor: if(target == anchor, do: nil, else: anchor), rename_caret: target}
++  end
++
+   @doc "The selected grapheme range `{start, end}`, or nil when nothing is selected."
+   def rename_selection(%State{} = state) when is_rename_selection(state),
+     do: {rename_selection_start(state), rename_selection_end(state)}
+@@ -475,6 +501,44 @@
+ 
+   def rename_selected_text(%State{}), do: nil
+ 
++  defp rename_target(%State{rename_caret: caret}, :left), do: max(caret - 1, 0)
++
++  defp rename_target(%State{rename_value: value, rename_caret: caret}, :right),
++    do: min(caret + 1, String.length(value))
++
++  defp rename_target(%State{}, :home), do: 0
++  defp rename_target(%State{rename_value: value}, :end), do: String.length(value)
++
++  # Words are the one-line TextField's (find, replace, Save As): skip a run of
++  # spaces, then a run of anything else, so every one-line field steps alike.
++  defp rename_target(%State{rename_value: value, rename_caret: caret}, :word_left) do
++    graphemes = String.graphemes(value)
++
++    caret
++    |> rename_skip_left(graphemes, &(&1 == " "))
++    |> rename_skip_left(graphemes, &(&1 != " "))
++  end
++
++  defp rename_target(%State{rename_value: value, rename_caret: caret}, :word_right) do
++    graphemes = String.graphemes(value)
++
++    caret
++    |> rename_skip_right(graphemes, &(&1 != " "))
++    |> rename_skip_right(graphemes, &(&1 == " "))
++  end
++
++  defp rename_skip_left(caret, graphemes, condition) do
++    if caret > 0 and condition.(Enum.at(graphemes, caret - 1)),
++      do: rename_skip_left(caret - 1, graphemes, condition),
++      else: caret
++  end
++
++  defp rename_skip_right(caret, graphemes, condition) do
++    if caret < length(graphemes) and condition.(Enum.at(graphemes, caret)),
++      do: rename_skip_right(caret + 1, graphemes, condition),
++      else: caret
++  end
++
+   defp split_rename(value, caret) do
+     {String.slice(value, 0, caret), String.slice(value, caret..-1//1)}
+   end
+--- a/lib/components/side_nav/side_nav.ex
++++ b/lib/components/side_nav/side_nav.ex
+@@ -937,40 +937,20 @@
+     update_rename(scene, &Reducer.rename_delete/1)
+   end
+ 
++  # ← / → / Home / End edit the name as in any one-line field (QA B-193):
++  # Shift selects what the caret passes over, Ctrl steps a word. Home and End
++  # already reach the ends of a one-line name, so Ctrl changes nothing there.
+   def handle_input(
+-        {:key, {:key_left, 1, _}},
++        {:key, {key, 1, mods}},
+         _context,
+         %{assigns: %{state: %State{renaming_id: id}}} = scene
+       )
+-      when not is_nil(id) do
+-    update_rename(scene, &Reducer.rename_caret_left/1)
+-  end
+-
+-  def handle_input(
+-        {:key, {:key_right, 1, _}},
+-        _context,
+-        %{assigns: %{state: %State{renaming_id: id}}} = scene
+-      )
+-      when not is_nil(id) do
+-    update_rename(scene, &Reducer.rename_caret_right/1)
+-  end
+-
+-  def handle_input(
+-        {:key, {:key_home, 1, _}},
+-        _context,
+-        %{assigns: %{state: %State{renaming_id: id}}} = scene
+-      )
+-      when not is_nil(id) do
+-    update_rename(scene, &Reducer.rename_caret_home/1)
+-  end
++      when key in [:key_left, :key_right, :key_home, :key_end] and not is_nil(id) do
++    motion = rename_motion(key, :ctrl in mods)
+ 
+-  def handle_input(
+-        {:key, {:key_end, 1, _}},
+-        _context,
+-        %{assigns: %{state: %State{renaming_id: id}}} = scene
+-      )
+-      when not is_nil(id) do
+-    update_rename(scene, &Reducer.rename_caret_end/1)
++    if :shift in mods,
++      do: update_rename(scene, &Reducer.rename_select_to(&1, motion)),
++      else: update_rename(scene, &Reducer.rename_move(&1, motion))
+   end
+ 
+   def handle_input(
+@@ -1290,6 +1270,13 @@
+     {:noreply, scene |> assign(state: new_state, graph: graph) |> push_graph(graph)}
+   end
+ 
++  defp rename_motion(:key_left, true), do: :word_left
++  defp rename_motion(:key_right, true), do: :word_right
++  defp rename_motion(:key_left, false), do: :left
++  defp rename_motion(:key_right, false), do: :right
++  defp rename_motion(:key_home, _ctrl), do: :home
++  defp rename_motion(:key_end, _ctrl), do: :end
++
+   defp update_rename(scene, edit_fn) do
+     state = scene.assigns.state
+     new_state = edit_fn.(state)

@@ -1,0 +1,109 @@
+# Compiler warnings develop already has, as `count kind file what`, written
+# by the dev loop's gate (~/workbench/quillex-loop/hooks/gate). A branch fails
+# the gate if it adds a warning that isn't here; a branch that removes some
+# lowers the count (or deletes the line) in the same commit. Never add a line
+# to get a branch green.
+#
+# Luke, 2026-10-16: boundary warnings are a bug ("the idea of boundary is that
+# tests should not reach behind the curtain"), and the compile should fail on
+# any warning at all. When this list is empty the gate compiles with
+# --warnings-as-errors.
+#
+# boundary FILE MODULE   a spex (or helper) names a module its boundary does
+#                        not export: rewrite it to go through what Quillex and
+#                        Quillex.TestHelpers export. Exporting more is not the
+#                        fix (Luke rejected that, PR #41).
+# warning FILE MESSAGE   any other warning (numbers masked as N)
+#
+# 2026-11-21, measured at develop's first commits: 289 boundary, 41 other.
+4 boundary test/spex/quillex/12_replace_spex.exs Quillex.TestHelpers.Integration
+2 boundary test/spex/quillex/13_menu_close_outside_click_spex.exs Quillex.TestHelpers.Integration
+4 boundary test/spex/quillex/27_side_nav_scroll_spex.exs Quillex.Utils.SideNavThemes
+2 boundary test/spex/quillex/33_file_nav_operations_spex.exs Quillex.Buffer.BufferManager
+1 boundary test/spex/quillex/33_file_nav_operations_spex.exs Quillex.Files.NavigatorTreeSync
+4 boundary test/spex/quillex/34_tab_bar_scroll_scope_spex.exs Quillex.Buffer.BufferManager
+1 boundary test/spex/quillex/36_buffer_view_restore_spex.exs Quillex.RadixCache.PaneStore
+2 boundary test/spex/quillex/38_tab_reorder_spex.exs Quillex.Buffer.BufferManager
+1 boundary test/spex/quillex/40_view_guides_zoom_unindent_spex.exs Quillex.RadixCache.PaneStore
+1 boundary test/spex/quillex/41_project_search_spex.exs Quillex.GUI.SearchPaneModel
+14 boundary test/spex/quillex/41_project_search_spex.exs Quillex.RadixCache.ProjectSearchStore
+1 boundary test/spex/quillex/41_project_search_spex.exs Quillex.SettingsFile
+1 boundary test/spex/quillex/42_syntax_highlighting_spex.exs Quillex.Buffer.BufferManager
+3 boundary test/spex/quillex/43_goto_line_spex.exs Quillex.TestHelpers.Integration
+4 boundary test/spex/quillex/44_wrapped_cursor_spex.exs Quillex.TestHelpers.Integration
+7 boundary test/spex/quillex/45_themes_spex.exs Quillex.GUI.Palette
+1 boundary test/spex/quillex/46_menu_layout_spex.exs Quillex.GUI.Palette
+1 boundary test/spex/quillex/46_menu_layout_spex.exs Quillex.Shortcuts
+6 boundary test/spex/quillex/47_discoverability_spex.exs Quillex.Commands
+1 boundary test/spex/quillex/47_discoverability_spex.exs Quillex.Shortcuts
+2 boundary test/spex/quillex/48_keyboard_ownership_spex.exs Quillex.TestHelpers.Integration
+6 boundary test/spex/quillex/49_saved_settings_spex.exs Quillex.SettingsFile
+1 boundary test/spex/quillex/49_saved_settings_spex.exs Quillex.TestHelpers.Integration
+10 boundary test/spex/quillex/50_boot_and_typing_spex.exs Quillex.TestHelpers.Integration
+17 boundary test/spex/quillex/51_open_files_spex.exs Quillex.TestHelpers.Integration
+5 boundary test/spex/quillex/52_find_bar_spex.exs Quillex.TestHelpers.Integration
+31 boundary test/spex/quillex/52_tabs_spex.exs Quillex.TestHelpers.Integration
+2 boundary test/spex/quillex/53_command_key_spex.exs Quillex.Commands
+1 boundary test/spex/quillex/53_command_key_spex.exs Quillex.RootScene.Renderizer
+1 boundary test/spex/quillex/53_command_key_spex.exs Quillex.SettingsFile
+2 boundary test/spex/quillex/53_command_key_spex.exs Quillex.TestHelpers.Integration
+14 boundary test/spex/quillex/53_find_integration_spex.exs Quillex.TestHelpers.Integration
+32 boundary test/spex/quillex/54_undo_and_save_spex.exs Quillex.TestHelpers.Integration
+14 boundary test/spex/quillex/55_scrolling_spex.exs Quillex.TestHelpers.Integration
+28 boundary test/spex/quillex/56_selection_and_mouse_spex.exs Quillex.TestHelpers.Integration
+6 boundary test/spex/quillex/57_search_pane_virtualisation_spex.exs Quillex.RadixCache.ProjectSearchStore
+3 boundary test/spex/quillex/60_demo_spex.exs Quillex.Commands
+2 boundary test/spex/quillex/60_demo_spex.exs Quillex.Files.ExternalFileSync
+6 boundary test/spex/quillex/60_demo_spex.exs Quillex.GUI.Palette
+1 boundary test/spex/quillex/60_demo_spex.exs Quillex.GUI.Theme
+3 boundary test/spex/quillex/60_demo_spex.exs Quillex.RadixCache.ProjectSearchStore
+3 boundary test/spex/quillex/60_demo_spex.exs Quillex.TestHelpers.Integration
+4 boundary test/spex/quillex/61_readme_gif_spex.exs Quillex.GUI.Palette
+1 boundary test/spex/quillex/61_readme_gif_spex.exs Quillex.RadixCache.ProjectSearchStore
+3 boundary test/spex/quillex/61_readme_gif_spex.exs Quillex.TestHelpers.Integration
+1 boundary test/spex/quillex/61_search_streaming_spex.exs Quillex.Search.Backend.Elixir
+1 boundary test/spex/quillex/64_search_pane_chrome_spex.exs Quillex.GUI.Palette
+1 boundary test/spex/quillex/64_search_pane_chrome_spex.exs Quillex.RadixCache.ProjectSearchStore
+1 boundary test/spex/quillex/64_search_pane_chrome_spex.exs Quillex.Utils.SideNavThemes
+1 boundary test/spex/quillex/66_search_from_selection_spex.exs Quillex.Buffer.Core.Selection
+2 boundary test/spex/quillex/66_search_from_selection_spex.exs Quillex.Buffer.Process
+3 boundary test/spex/quillex/66_search_from_selection_spex.exs Quillex.RadixCache.ProjectSearchStore
+1 boundary test/spex/quillex/68_dropdown_manners_spex.exs Quillex.RadixCache.ProjectSearchStore
+1 boundary test/spex/quillex/69_escape_clears_selection_spex.exs Quillex.Buffer.Process
+1 boundary test/spex/quillex/69_search_filename_spex.exs Quillex.GUI.SearchPaneModel
+11 boundary test/spex/quillex/69_search_filename_spex.exs Quillex.RadixCache.ProjectSearchStore
+2 boundary test/spex/quillex/69_search_filename_spex.exs Quillex.TestHelpers.Integration
+4 boundary test/spex/quillex/69_tab_context_menu_spex.exs Quillex.TestHelpers.Integration
+1 warning lib/buffers/buf_proc/buffer_process.ex clauses with the same name and arity (number of arguments) should be grouped together, "def handle_call/N" was previously defined (lib/buffe
+1 warning lib/buffers/buf_proc/buffer_reducer.ex clauses with the same name and arity (number of arguments) should be grouped together, "def process/N" was previously defined (lib/buffers/b
+1 warning lib/gui/radix_cache/view_store.ex redefining @doc attribute previously set at line N
+1 warning lib/gui/scenes/root/qlx_root_scene.ex clauses with the same name and arity (number of arguments) should be grouped together, "def handle_cast/N" was previously defined (lib/gui/s
+5 warning lib/gui/scenes/root/qlx_root_scene.ex clauses with the same name and arity (number of arguments) should be grouped together, "def handle_event/N" was previously defined (lib/gui/
+2 warning lib/gui/scenes/root/qlx_root_scene.ex clauses with the same name and arity (number of arguments) should be grouped together, "def handle_info/N" was previously defined (lib/gui/s
+4 warning lib/gui/scenes/root/qlx_root_scene.ex clauses with the same name and arity (number of arguments) should be grouped together, "defp route_input/N" was previously defined (lib/gui/
+1 warning lib/gui/scenes/root/qlx_root_scene_renderizer.ex defp search_popup_width/N is private, @doc attribute is always discarded for private functions/macros/types
+1 warning test/spex/quillex/09_file_operations_spex.exs function click_cancel_button/N is unused
+1 warning test/spex/quillex/09_file_operations_spex.exs function click_save_button/N is unused
+1 warning test/spex/quillex/09_file_operations_spex.exs function create_new_buffer/N is unused
+1 warning test/spex/quillex/168_tree_held_arrows_spex.exs the following clause is redundant:
+1 warning test/spex/quillex/168_tree_held_arrows_spex.exs this clause for open_paths/N cannot match because a previous clause at line N always matches
+1 warning test/spex/quillex/27_side_nav_scroll_spex.exs function child_count/N is unused
+1 warning test/spex/quillex/41_project_search_spex.exs function drawn_header_height/N is unused
+1 warning test/spex/quillex/43_goto_line_spex.exs module attribute @spinoza was set but never used
+1 warning test/spex/quillex/43_goto_line_spex.exs unused alias SemanticHelpers
+1 warning test/spex/quillex/50_boot_and_typing_spex.exs unused alias SemanticHelpers
+1 warning test/spex/quillex/51_find_options_spex.exs function field_pid/N is unused
+1 warning test/spex/quillex/51_open_files_spex.exs unused alias Probes
+1 warning test/spex/quillex/51_open_files_spex.exs unused alias SemanticHelpers
+1 warning test/spex/quillex/52_find_bar_spex.exs variable "bottom" is unused (if the variable is not meant to be used, prefix it with an underscore)
+1 warning test/spex/quillex/52_tabs_spex.exs unused alias SemanticHelpers
+1 warning test/spex/quillex/53_find_integration_spex.exs unused alias SemanticHelpers
+1 warning test/spex/quillex/54_undo_and_save_spex.exs unused alias SemanticHelpers
+1 warning test/spex/quillex/59_search_loading_state_spex.exs function drawn_text/N is unused
+1 warning test/spex/quillex/61_search_streaming_spex.exs function drawn_text/N is unused
+1 warning test/spex/quillex/64_search_pane_chrome_spex.exs function lines_anywhere/N is unused
+1 warning test/spex/quillex/67_menu_fits_any_window_spex.exs default values for the optional arguments in the private function wait_until/N are never used
+1 warning test/spex/quillex/68_dropdown_manners_spex.exs function panel_centre/N is unused
+1 warning test/support/test_helpers/app_reset.ex unused require Logger
+1 warning test/support/test_helpers/integration.ex clauses with the same name and arity (number of arguments) should be grouped together, "def ensure_editor_focused/N" was previously defined 
+1 warning test/support/test_helpers/integration.ex the following clause cannot match because the previous clauses already matched all possible values:

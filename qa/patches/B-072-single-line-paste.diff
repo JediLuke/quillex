@@ -1,0 +1,27 @@
+--- a/lib/components/text_field/reducer.ex
++++ b/lib/components/text_field/reducer.ex
+@@ -546,7 +546,7 @@
+     state_with_undo = State.push_undo(state)
+     # Delete selection if any, then insert text
+     state_after_delete = delete_selection(state_with_undo)
+-    new_state = insert_text_at_cursor(state_after_delete, text)
++    new_state = insert_text_at_cursor(state_after_delete, fit_to_mode(state, text))
+     {:event, {:text_changed, state.id, State.get_text(new_state)}, new_state}
+   end
+ 
+@@ -1884,6 +1884,15 @@
+     end
+   end
+ 
++  # A one-line field (a query, a file name) has nowhere to put a line break:
++  # a pasted one drew the lines on top of each other and went into the value,
++  # so Save As wrote a file whose name held a newline. Each break becomes a
++  # space, which the field can show and the user can fix.
++  defp fit_to_mode(%State{mode: :single_line}, text),
++    do: String.replace(text, ~r/\r\n|\r|\n/, " ")
++
++  defp fit_to_mode(%State{}, text), do: text
++
+   # ===== SCROLL HELPERS =====
+ 
+   @doc """

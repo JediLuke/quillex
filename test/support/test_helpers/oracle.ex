@@ -7,9 +7,17 @@ defmodule Quillex.TestHelpers.Oracle do
   implementation bug cannot make both sides of a conformance assertion pass.
   """
 
-  defstruct lines: [""], line: 1, col: 1
+  # `goal` is the column Up and Down aim for: the caret keeps wanting it
+  # across shorter lines, and any other action forgets it (nil = "where the
+  # caret is").
+  defstruct lines: [""], line: 1, col: 1, goal: nil
 
-  @type t :: %__MODULE__{lines: [String.t()], line: pos_integer(), col: pos_integer()}
+  @type t :: %__MODULE__{
+          lines: [String.t()],
+          line: pos_integer(),
+          col: pos_integer(),
+          goal: pos_integer() | nil
+        }
 
   @doc "A fresh empty document, as File → New produces."
   @spec new_document() :: t()
@@ -18,8 +26,15 @@ defmodule Quillex.TestHelpers.Oracle do
   @doc "Apply the semantic action vocabulary used by the conformance spex."
   @spec apply_actions(t(), list()) :: t()
   def apply_actions(%__MODULE__{} = document, actions) when is_list(actions) do
-    Enum.reduce(actions, document, &apply_action(&2, &1))
+    Enum.reduce(actions, document, fn action, doc ->
+      doc |> apply_action(action) |> forget_goal(action)
+    end)
   end
+
+  defp forget_goal(document, {:move_cursor, vertical, _count}) when vertical in [:up, :down],
+    do: document
+
+  defp forget_goal(document, _action), do: %{document | goal: nil}
 
   @doc "The complete document text."
   def text(%__MODULE__{lines: lines}), do: Enum.join(lines, "\n")
@@ -121,20 +136,31 @@ defmodule Quillex.TestHelpers.Oracle do
   defp apply_action(document, {:move_cursor, :line_end}),
     do: %{document | col: String.length(current_line(document)) + 1}
 
-  defp apply_action(document, {:move_cursor, :left, count}),
-    do: %{document | col: max(1, document.col - count)}
-
-  defp apply_action(document, {:move_cursor, :right, count}),
-    do: %{document | col: min(String.length(current_line(document)) + 1, document.col + count)}
-
-  defp apply_action(document, {:move_cursor, :up, count}) do
-    line = max(1, document.line - count)
-    %{document | line: line, col: min(document.col, line_length(document, line) + 1)}
+  # Left at column 1 and Right at a line's end cross the line break, as the
+  # editor has since QA B-068 (the spex sends one step at a time).
+  defp apply_action(document, {:move_cursor, :left, count}) do
+    if document.col == 1 and document.line > 1,
+      do: %{document | line: document.line - 1, col: line_length(document, document.line - 1) + 1},
+      else: %{document | col: max(1, document.col - count)}
   end
 
-  defp apply_action(document, {:move_cursor, :down, count}) do
-    line = min(length(document.lines), document.line + count)
-    %{document | line: line, col: min(document.col, line_length(document, line) + 1)}
+  defp apply_action(document, {:move_cursor, :right, count}) do
+    end_col = String.length(current_line(document)) + 1
+
+    if document.col >= end_col and document.line < length(document.lines),
+      do: %{document | line: document.line + 1, col: 1},
+      else: %{document | col: min(end_col, document.col + count)}
+  end
+
+  defp apply_action(document, {:move_cursor, :up, count}),
+    do: move_to_line(document, max(1, document.line - count))
+
+  defp apply_action(document, {:move_cursor, :down, count}),
+    do: move_to_line(document, min(length(document.lines), document.line + count))
+
+  defp move_to_line(document, line) do
+    goal = document.goal || document.col
+    %{document | line: line, col: min(goal, line_length(document, line) + 1), goal: goal}
   end
 
   defp current_line(document), do: Enum.at(document.lines, document.line - 1)

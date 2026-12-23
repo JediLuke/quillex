@@ -1,0 +1,81 @@
+--- a/lib/components/text_field/renderer.ex	2026-10-17 23:47:01.629629745 +0800
++++ b/lib/components/text_field/renderer.ex	2026-10-17 23:48:06.135465979 +0800
+@@ -1139,33 +1139,67 @@
+     |> Enum.group_by(fn {{line, _col, _text}, _idx} -> line end)
+     |> Enum.reduce(graph, fn {line, line_matches}, acc_graph ->
+       {first_row, segments} = Map.fetch!(runs, line)
+-      starts = segment_source_starts(segments, Enum.at(state.lines, line - 1, ""))
++      source_text = Enum.at(state.lines, line - 1, "")
++      {segments, _summary} = split_fold_summary(state, line, segments)
+ 
+-      Enum.reduce(line_matches, acc_graph, fn {{_line, col, match_text}, idx}, g ->
+-        {row_offset, x} = locate_in_segments(starts, col, state)
+-        row = first_row + row_offset
++      rows =
++        segments
++        |> segment_source_starts(source_text)
++        |> with_hanging_spaces(String.length(source_text))
++        |> Enum.with_index(first_row)
+ 
+-        if row < first or row > last do
+-          g
+-        else
+-          color = if idx == current_idx, do: current_match_color, else: match_color
++      Enum.reduce(line_matches, acc_graph, fn {{_line, col, match_text}, idx}, g ->
++        color = if idx == current_idx, do: current_match_color, else: match_color
+ 
++        rows
++        |> match_pieces(col - 1, String.length(match_text), first, last, state)
++        |> Enum.with_index()
++        |> Enum.reduce(g, fn {{x, width, row}, piece}, g ->
+           Primitives.rect(
+             g,
+-            {max(1, State.string_width(state, match_text)), line_height},
++            {max(1, width), line_height},
+             fill: color,
+             # Search paint belongs behind the glyph body, not against the
+             # row's cap line. The font baseline leaves a little more air
+             # below than above, so compensate visually rather than drawing a
+             # mathematically centred block that reads too high.
+             translate: {x_offset + x, (row - 1) * line_height + @multiline_row_y_offset + 2},
+-            id: {:search_match, idx}
++            # A match's first piece keeps the match's own id.
++            id: if(piece == 0, do: {:search_match, idx}, else: {:search_match, idx, piece})
+           )
+-        end
++        end)
+       end)
+     end)
+   end
+ 
++  # {x, width, display_row} for each row of the window a match covers. A match
++  # the wrap breaks is painted row by row, like a selection, spaces hanging at
++  # the break included: one rect of the whole match's width ran off the end
++  # of its first row and left the rest of it, on the next row, unlit (QA
++  # B-260). An empty match (a regex like `^`) is a sliver at its column.
++  defp match_pieces([{_, first_row} | _] = rows, from, 0, first, last, state) do
++    starts = Enum.map(rows, fn {{segment, seg_start, _hang}, _row} -> {segment, seg_start} end)
++    {row_offset, x} = locate_in_segments(starts, from + 1, state)
++    row = first_row + row_offset
++    if row >= first and row <= last, do: [{x, 1, row}], else: []
++  end
++
++  defp match_pieces(rows, from, length, first, last, state) do
++    for {{segment, seg_start, hang}, row} <- rows,
++        row >= first and row <= last,
++        a = max(seg_start, from),
++        b = min(seg_start + String.length(segment) + hang, from + length),
++        a < b do
++      if b > seg_start + String.length(segment) do
++        lead = width_before_display_col(state, segment, a - seg_start + 1)
++        {lead, width_before_display_col(state, segment, b - seg_start + 1) - lead, row}
++      else
++        {State.string_width(state, String.slice(segment, 0, a - seg_start)),
++         State.string_width(state, String.slice(segment, a - seg_start, b - a)), row}
++      end
++    end
++  end
++
+   # Source lines with at least one display row inside first..last, as
+   # %{source_line => {first_display_row, [segment_text]}}. Walks the projection
+   # once, in step with its mapping, and stops after the run that covers `last`.

@@ -1,0 +1,124 @@
+diff -ru a/lib/buffers/buffer_utils.ex b/lib/buffers/buffer_utils.ex
+--- a/lib/buffers/buffer_utils.ex	2026-10-17 04:33:56.770668079 +0800
++++ b/lib/buffers/buffer_utils.ex	2026-10-17 04:33:56.771138726 +0800
+@@ -1,4 +1,11 @@
+ defmodule Quillex.Buffer.Utils do
++  # A line break is a word boundary, and one that can be crossed: Ctrl+Left
++  # at column 1 goes to the end of the line above, Ctrl+Right at a line's end
++  # to the start of the line below. Both used to stop dead there (QA B-175).
++  def prev_word_coords(%{cursor: %{line: l, col: 1}} = buf_state) when l > 1 do
++    {l - 1, String.length(Enum.at(buf_state.data, l - 2)) + 1}
++  end
++
+   def prev_word_coords(%{cursor: c} = buf_state) do
+     line = Enum.at(buf_state.data, c.line - 1)
+     new_col = find_prev_word_start(line, c.col)
+@@ -7,8 +14,10 @@
+ 
+   def next_word_coords(%{cursor: c} = buf_state) do
+     line = Enum.at(buf_state.data, c.line - 1, "")
+-    new_col = find_next_word_start(line, c.col)
+-    {c.line, new_col}
++
++    if c.col > String.length(line) and c.line < length(buf_state.data),
++      do: {c.line + 1, 1},
++      else: {c.line, find_next_word_start(line, c.col)}
+   end
+ 
+   defp find_next_word_start(line, col) do
+diff -ru a/lib/buffers/buf_proc/buffer_reducer.ex b/lib/buffers/buf_proc/buffer_reducer.ex
+--- a/lib/buffers/buf_proc/buffer_reducer.ex	2026-10-17 04:33:56.770819708 +0800
++++ b/lib/buffers/buf_proc/buffer_reducer.ex	2026-10-17 04:33:56.771278435 +0800
+@@ -533,14 +533,16 @@
+     |> Selection.delete_selected_text()
+   end
+ 
++  # At a line's edge the "word" is the line break, so the lines join, as
++  # Backspace and Delete join them there (QA B-175).
+   def process(%BufState{} = buf, {:delete, :prev_word}) do
+     {line, target_col} = Quillex.Buffer.Utils.prev_word_coords(buf)
+     c = buf.cursor
+ 
+-    if target_col == c.col do
+-      buf
+-    else
+-      delete_span(buf, line, target_col, c.col)
++    cond do
++      line != c.line -> process(buf, {:delete, :before_cursor})
++      target_col == c.col -> buf
++      true -> delete_span(buf, line, target_col, c.col)
+     end
+   end
+ 
+@@ -548,10 +550,10 @@
+     {line, target_col} = Quillex.Buffer.Utils.next_word_coords(buf)
+     c = buf.cursor
+ 
+-    if target_col == c.col do
+-      buf
+-    else
+-      delete_span(buf, line, c.col, target_col)
++    cond do
++      line != c.line -> process(buf, {:delete, :at_cursor})
++      target_col == c.col -> buf
++      true -> delete_span(buf, line, c.col, target_col)
+     end
+   end
+ 
+diff -ru a/test/buffers/buffer_utils_test.exs b/test/buffers/buffer_utils_test.exs
+--- a/test/buffers/buffer_utils_test.exs	2026-10-17 04:33:56.770930277 +0800
++++ b/test/buffers/buffer_utils_test.exs	2026-10-17 04:33:56.771358344 +0800
+@@ -164,6 +164,27 @@
+     end
+   end
+ 
++  # ─── line breaks ──────────────────────────────────────────────────────────
++
++  describe "word moves cross a line break (QA B-175)" do
++    test "prev word from column 1 goes to the end of the line above" do
++      assert {1, 4} == Utils.prev_word_coords(buf(["foo", "bar"], 2, 1))
++    end
++
++    test "prev word from column 1 under an empty line goes to that line" do
++      assert {1, 1} == Utils.prev_word_coords(buf(["", "bar"], 2, 1))
++    end
++
++    test "next word from a line's end goes to the start of the line below" do
++      assert {2, 1} == Utils.next_word_coords(buf(["foo", "bar"], 1, 4))
++    end
++
++    test "the buffer's first and last positions still stay put" do
++      assert {1, 1} == Utils.prev_word_coords(buf(["foo", "bar"], 1, 1))
++      assert {2, 4} == Utils.next_word_coords(buf(["foo", "bar"], 2, 4))
++    end
++  end
++
+   # ─── round-trip symmetry ──────────────────────────────────────────────────
+ 
+   describe "next/prev word round-trip" do
+diff -ru a/test/reducers/buffer_reducer_cursor_selection_test.exs b/test/reducers/buffer_reducer_cursor_selection_test.exs
+--- a/test/reducers/buffer_reducer_cursor_selection_test.exs	2026-10-17 04:33:56.771013806 +0800
++++ b/test/reducers/buffer_reducer_cursor_selection_test.exs	2026-10-17 04:33:56.771418764 +0800
+@@ -249,6 +249,22 @@
+       assert result.cursor.col == 7
+     end
+ 
++    test "Ctrl+Backspace at column 1 and Ctrl+Delete at a line's end join the lines (B-175)" do
++      two = %BufState{data: ["foo", "bar"], cursor: Cursor.new(2, 1), selection: nil}
++
++      back = Quillex.Buffer.Process.Reducer.process(two, {:delete, :prev_word})
++      assert back.data == ["foobar"]
++      assert {back.cursor.line, back.cursor.col} == {1, 4}
++
++      ahead =
++        Quillex.Buffer.Process.Reducer.process(%{two | cursor: Cursor.new(1, 4)}, {:delete, :next_word})
++
++      assert ahead.data == ["foobar"]
++      assert {ahead.cursor.line, ahead.cursor.col} == {1, 4}
++
++      assert Quillex.Buffer.Process.Reducer.process(back, :undo).data == ["foo", "bar"]
++    end
++
+     test "and undo brings the word back" do
+       before = line("hello brave world", 12)
+ 

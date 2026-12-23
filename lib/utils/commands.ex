@@ -64,6 +64,8 @@ defmodule Quillex.Commands do
       id: :redo,
       label: "Redo",
       shortcut: "Mod+Shift+Z",
+      # Further bindings, listed on their own lines in the shortcut reference.
+      also: ["Mod+Y"],
       menu: :edit,
       description: "Reapply the most recently undone action."
     },
@@ -136,6 +138,14 @@ defmodule Quillex.Commands do
       shortcut: "F3",
       menu: :edit,
       description: "Move to the next search match."
+    },
+    %{
+      id: :replace_all,
+      label: "Replace All",
+      shortcut: "Mod+Alt+Enter",
+      menu: nil,
+      section: "Finding",
+      description: "In the find bar's replace row: replace every match."
     },
     %{
       id: :search_filename,
@@ -370,9 +380,10 @@ defmodule Quillex.Commands do
     |> Enum.sort_by(fn {section, _} -> Enum.find_index(@sections, &(&1 == section)) end)
     |> Enum.flat_map(fn {section, commands} ->
       [section] ++
-        Enum.map(commands, fn command ->
-          shortcut = Quillex.Shortcuts.render(command.shortcut)
-          "  #{String.pad_trailing(shortcut, 16)}#{command.label}"
+        Enum.flat_map(commands, fn command ->
+          for shortcut <- [command.shortcut | Map.get(command, :also, [])] do
+            "  #{String.pad_trailing(Quillex.Shortcuts.render(shortcut), 16)}#{command.label}"
+          end
         end)
     end)
   end

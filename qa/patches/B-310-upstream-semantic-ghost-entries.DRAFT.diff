@@ -1,0 +1,23 @@
+--- a/lib/scenic/view_port.ex
++++ b/lib/scenic/view_port.ex
+@@ -1611,6 +1611,20 @@
+   # Compile and store semantic elements (Phase 1)
+   # Store pre-compiled semantic entries into ETS tables (synchronous, from SSM compiler)
+   defp store_semantic_entries(viewport, scene_name, entries) do
++    # A push REPLACES the scene's entries: an id the new graph no longer
++    # emits (removed, or hidden: the SSM compiler skips hidden primitives)
++    # must not keep its last row. Without this a hidden caret kept its old
++    # position and a collapsed folder's rows stayed "present" (QA B-310).
++    live = MapSet.new(entries, & &1.id)
++
++    viewport.semantic_table
++    |> :ets.select([{{{scene_name, :"$1"}, :_}, [], [:"$1"]}])
++    |> Enum.reject(&MapSet.member?(live, &1))
++    |> Enum.each(fn id ->
++      :ets.delete(viewport.semantic_table, {scene_name, id})
++      :ets.match_delete(viewport.semantic_index, {id, {scene_name, id}})
++    end)
++
+     Enum.each(entries, fn entry ->
+       key = {scene_name, entry.id}
+       :ets.insert(viewport.semantic_table, {key, entry})

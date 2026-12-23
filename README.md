@@ -4,7 +4,7 @@ A simple text editor (basically a [Gedit](https://wiki.gnome.org/Apps/Gedit) clo
 
 Quillex is also a reference implementation of a state architecture for Scenic
 apps — redux-style stores on retained PubSub, with a hard frontend/backend
-line. See **[ARCHITECTURE.md](ARCHITECTURE.md)** for the diagrams.
+line. See **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** for the diagrams.
 
 ![QuillEx demo](assets/demo.gif)
 
@@ -104,7 +104,7 @@ that don't. Without it, sibling directories are ignored entirely.
 Remember to commit, push and re-pin the fork before releasing: a revision that
 only exists on your machine builds fine for you and for nobody else.
 
-See [DISTRIBUTION.md](DISTRIBUTION.md) for how end users will eventually get
+See [DISTRIBUTION.md](docs/DISTRIBUTION.md) for how end users will eventually get
 Quillex without building it at all.
 
 ## The `qlx` command
@@ -220,7 +220,7 @@ on a framebuffer device by itself.
 checked out beside `quillex/`, not inside it.
 
 **Packaging Quillex for other people** — what it needs at runtime, and why
-it isn't a single binary — is in [DISTRIBUTION.md](DISTRIBUTION.md).
+it isn't a single binary — is in [DISTRIBUTION.md](docs/DISTRIBUTION.md).
 
 ## License
 

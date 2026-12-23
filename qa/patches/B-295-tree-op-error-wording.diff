@@ -1,0 +1,17 @@
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ -4945,5 +4945,14 @@
+   defp format_nav_error({:move_failed, source, _target, posix}) when is_atom(posix),
+     do: "could not move #{Path.basename(source)}: #{:file.format_error(posix)}"
+ 
++  defp format_nav_error({:rename_failed, source, _destination, posix}) when is_atom(posix),
++    do: "could not rename #{Path.basename(source)}: #{:file.format_error(posix)}"
++
++  defp format_nav_error({:delete_failed, path, posix}) when is_atom(posix),
++    do: "could not delete #{Path.basename(path)}: #{:file.format_error(posix)}"
++
++  defp format_nav_error(:empty_name), do: "the name is empty"
++  defp format_nav_error(:invalid_name), do: "a name cannot be . or .. or hold a / or \\"
++
+   defp format_nav_error(reason), do: inspect(reason)
+ end

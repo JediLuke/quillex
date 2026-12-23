@@ -16,6 +16,8 @@ defmodule Quillex.ViewportResizeSpex do
   alias ScenicMcp.Query
   alias Quillex.TestHelpers.ViewportResizer
   alias Quillex.TestHelpers.Perf
+  alias Quillex.TestHelpers.RealKeys
+  alias Quillex.TestHelpers.SemanticHelpers
 
   @shrunk_size {1400, 900}
 
@@ -36,6 +38,46 @@ defmodule Quillex.ViewportResizeSpex do
     else
       Process.sleep(20)
       wait_for_size(size, attempts - 1)
+    end
+  end
+
+  # The editor pane, as the screen describes it, reaching the viewport's
+  # right and bottom edges: the reshape has been laid out, not merely sent
+  # (QA B-369). Returns the last frame seen, so a failing assert shows it.
+  defp wait_for_pane_fit({w, h}, deadline \\ System.monotonic_time(:millisecond) + 3_000) do
+    frame = SemanticHelpers.get_buffer_frame()
+
+    cond do
+      fits?(frame, {w, h}) ->
+        frame
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        frame
+
+      true ->
+        Process.sleep(50)
+        wait_for_pane_fit({w, h}, deadline)
+    end
+  end
+
+  defp fits?(%{x: x, width: fw, y: y, height: fh}, {w, h}), do: x + fw == w and y + fh == h
+  defp fits?(_frame, _size), do: false
+
+  # Polls up to 1.5 s for the active buffer to hold `expected`; returns the
+  # lines it last saw, so a failing assert shows them.
+  defp wait_for_lines(expected, deadline \\ System.monotonic_time(:millisecond) + 1_500) do
+    {:ok, snapshot} = Quillex.Buffer.fetch(Quillex.Buffer.active())
+
+    cond do
+      snapshot.lines == expected ->
+        snapshot.lines
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        snapshot.lines
+
+      true ->
+        Process.sleep(50)
+        wait_for_lines(expected, deadline)
     end
   end
 
@@ -80,20 +122,30 @@ defmodule Quillex.ViewportResizeSpex do
       "A viewport reshape rebuilds every pane at the new geometry while preserving text, cursor and focus",
     tags: [:phase_21, :resize, :reflow] do
     scenario "Content and editing survive a shrink" do
-      given_ "text has been typed into the editor", context do
+      given_ "text has been typed into a fresh buffer", context do
         Probes.send_keys("escape", [])
         Process.sleep(200)
+        # A buffer of its own: typed into whatever was active, the text could
+        # already have been there, and every check below would pass unseen.
+        RealKeys.letter("n", [:ctrl])
+        assert wait_for_lines([""]) == [""], "Ctrl+N did not give an empty buffer"
 
         Probes.send_text("resize probe alpha")
-        Process.sleep(400)
+
+        assert wait_for_lines(["resize probe alpha"]) == ["resize probe alpha"],
+               "typed setup text never reached the buffer"
+
         assert Query.text_visible?("resize probe alpha"), "typed setup text never appeared"
         {:ok, context}
       end
 
       when_ "the viewport is reshaped smaller", context do
-        {w, h} = @shrunk_size
-        ViewportResizer.resize(w, h)
-        Process.sleep(600)
+        ViewportResizer.resize(elem(@shrunk_size, 0), elem(@shrunk_size, 1))
+        frame = wait_for_pane_fit(@shrunk_size)
+
+        assert fits?(frame, @shrunk_size),
+               "the editor pane never laid out at #{inspect(@shrunk_size)}: #{inspect(frame)}"
+
         {:ok, context}
       end
 
@@ -102,10 +154,11 @@ defmodule Quillex.ViewportResizeSpex do
                "buffer content vanished after reshape — pane not recreated with restore keys?"
 
         Probes.send_text(" beta")
-        Process.sleep(300)
 
-        assert Query.text_visible?("beta"),
+        assert wait_for_lines(["resize probe alpha beta"]) == ["resize probe alpha beta"],
                "typing after reshape failed — editor lost focus or cursor during recreation"
+
+        assert Query.text_visible?("resize probe alpha beta"), "the typed text is not drawn"
 
         Quillex.TestHelpers.Invariants.assert_invariants!()
         {:ok, context}
@@ -114,6 +167,9 @@ defmodule Quillex.ViewportResizeSpex do
 
     scenario "The top bar is functional at the new size" do
       given_ "the viewport is at the shrunk size", context do
+        assert fits?(SemanticHelpers.get_buffer_frame(), @shrunk_size),
+               "the editor pane is not at the shrunk size"
+
         {:ok, context}
       end
 
@@ -142,12 +198,19 @@ defmodule Quillex.ViewportResizeSpex do
       when_ "the viewport is reshaped back to the boot size", context do
         {w, h} = context.boot
         ViewportResizer.resize(w, h)
-        Process.sleep(600)
+        frame = wait_for_pane_fit(context.boot)
+
+        assert fits?(frame, context.boot),
+               "the editor pane never laid out at #{inspect(context.boot)}: #{inspect(frame)}"
+
         {:ok, context}
       end
 
       then_ "the editor is intact for subsequent spex", context do
-        assert Query.text_visible?("resize probe alpha")
+        assert wait_for_lines(["resize probe alpha beta"]) == ["resize probe alpha beta"],
+               "the buffer changed across the two reshapes"
+
+        assert Query.text_visible?("resize probe alpha beta")
         Quillex.TestHelpers.Invariants.assert_invariants!()
         {:ok, context}
       end

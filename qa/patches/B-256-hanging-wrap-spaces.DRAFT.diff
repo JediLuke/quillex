@@ -1,0 +1,235 @@
+--- a/lib/components/text_field/renderer.ex
++++ b/lib/components/text_field/renderer.ex
+@@ -492,10 +492,10 @@
+   defp cursor_guide_position(state, padding, line_height) do
+     {display_line, display_col} = source_to_display_cursor(state, state.cursor)
+     display_text = Enum.at(wrap_lines(state), display_line - 1, "")
+-    before = String.slice(display_text, 0, max(0, display_col - 1))
+ 
+     {
+-      padding + State.string_width(state, before) - state.scroll.offset_x,
++      padding + width_before_display_col(state, display_text, display_col) -
++        state.scroll.offset_x,
+       (display_line - 1) * line_height + @multiline_row_y_offset - state.scroll.offset_y
+     }
+   end
+@@ -921,10 +921,9 @@
+     # Get the text before cursor to calculate accurate position
+     display_lines = wrap_lines(state)
+     current_line = Enum.at(display_lines, display_line - 1, "")
+-    text_before_cursor = String.slice(current_line, 0, max(0, display_col - 1))
+ 
+     # Calculate cursor X position
+-    cursor_x = x_offset + State.string_width(state, text_before_cursor)
++    cursor_x = x_offset + width_before_display_col(state, current_line, display_col)
+ 
+     # For single-line mode, center cursor vertically (text uses text_base: :middle)
+     # For multi-line, use standard line-based positioning
+@@ -1046,17 +1045,26 @@
+ 
+       segments
+       |> segment_source_starts(source_text)
++      |> with_hanging_spaces(String.length(source_text))
+       |> Enum.with_index(first_row)
+-      |> Enum.reduce(acc_graph, fn {{segment, seg_start}, row}, g ->
++      |> Enum.reduce(acc_graph, fn {{segment, seg_start, hang}, row}, g ->
+         seg_len = String.length(segment)
+         a = max(seg_start, from)
+-        b = min(seg_start + seg_len, to)
++        # The spaces swallowed at the break hang off this row (QA B-256): a
++        # selection holding only them used to paint nothing at all.
++        b = min(seg_start + seg_len + hang, to)
+         # A blank line inside the selection still shows a sliver.
+         covered? = b > a or (seg_len == 0 and to > from)
+ 
+         if covered? and row >= first and row <= last do
+-          lead = State.string_width(state, String.slice(segment, 0, a - seg_start))
+-          width = max(1, State.string_width(state, String.slice(segment, a - seg_start, b - a)))
++          {lead, width} =
++            if b > seg_start + seg_len do
++              lead = width_before_display_col(state, segment, a - seg_start + 1)
++              {lead, max(1, width_before_display_col(state, segment, b - seg_start + 1) - lead)}
++            else
++              {State.string_width(state, String.slice(segment, 0, a - seg_start)),
++               max(1, State.string_width(state, String.slice(segment, a - seg_start, b - a)))}
++            end
+ 
+           Primitives.rect(
+             g,
+@@ -1743,9 +1751,7 @@
+ 
+     display_lines = wrap_lines(new_state)
+     current_line = Enum.at(display_lines, display_line - 1, "")
+-    text_before_cursor = String.slice(current_line, 0, max(0, display_col - 1))
+-
+-    cursor_x = x_offset + State.string_width(new_state, text_before_cursor)
++    cursor_x = x_offset + width_before_display_col(new_state, current_line, display_col)
+ 
+     # For single-line mode, center cursor vertically (text uses text_base: :middle)
+     # For multi-line, use standard line-based positioning
+@@ -1982,6 +1988,32 @@
+     scroll.viewport_width - 40
+   end
+ 
++  # How far into a display row a caret at `display_col` sits. A column past
++  # the row's text is among the spaces word wrap swallowed at the row's break
++  # (QA B-256): they hang off the row's end, measured as spaces, and stop at
++  # the wrap width so a long run of them cannot carry the caret out of the
++  # pane (wrapped text never scrolls sideways).
++  defp width_before_display_col(%State{} = state, display_text, display_col) do
++    hang = display_col - 1 - String.length(display_text)
++
++    if hang > 0 and state.wrap_mode != :none do
++      padded = State.string_width(state, display_text <> String.duplicate(" ", hang))
++      min(padded, max(content_area_width(state), State.string_width(state, display_text)))
++    else
++      State.string_width(state, String.slice(display_text, 0, max(0, display_col - 1)))
++    end
++  end
++
++  # [{segment, source_start, hang}]: `hang` counts the spaces word wrap
++  # swallowed after each segment (before the next one, or at the line's end).
++  defp with_hanging_spaces(starts, source_length) do
++    ends = Enum.map(Enum.drop(starts, 1), &elem(&1, 1)) ++ [source_length]
++
++    Enum.zip_with(starts, ends, fn {segment, start}, next ->
++      {segment, start, max(next - start - String.length(segment), 0)}
++    end)
++  end
++
+   defp build_display_projection(%State{} = state) do
+     {lines, mapping, _memo} = build_display_projection_with_memo(state)
+     {lines, mapping}
+@@ -2209,13 +2241,16 @@
+       String.graphemes(source_text),
+       1,
+       0,
+-      false
++      nil
+     )
+   end
+ 
+-  defp find_cursor_in_wrapped_lines([], source_col, _source, line_num, chars_consumed, _) do
+-    # Cursor is past all content - place at end of last line
+-    {max(1, line_num - 1), max(1, source_col - chars_consumed)}
++  # Past every row: the spaces wrap swallowed at the END of the line (QA
++  # B-256). They hang off the last row, so the caret is measured from that
++  # row's start. Measured from the row's end, as it was, a space typed right
++  # at the wrap point drew the caret at column 2 of the row.
++  defp find_cursor_in_wrapped_lines([], source_col, _source, line_num, _consumed, previous_start) do
++    {max(1, line_num - 1), max(1, source_col - (previous_start || 0))}
+   end
+ 
+   defp find_cursor_in_wrapped_lines(
+@@ -2224,14 +2259,14 @@
+          source,
+          line_num,
+          chars_consumed,
+-         had_previous_line
++         previous_start
+        ) do
+     line_length = String.length(line)
+ 
+     # Account for the space that was consumed at wrap boundary
+     # (when transitioning from a previous line to this one via word wrap)
+     space_adjustment =
+-      if had_previous_line do
++      if previous_start do
+         source
+         |> Enum.drop(chars_consumed)
+         |> Enum.take_while(&(&1 == " "))
+@@ -2260,9 +2295,15 @@
+           source,
+           line_num + 1,
+           source_chars_after,
+-          true
++          source_start
+         )
+ 
++      # Between two of the spaces swallowed at this row's break (QA B-256):
++      # they hang off the end of the previous row, so every caret step among
++      # them moves. This row's column 1 drew two columns in the same place.
++      previous_start != nil ->
++        {line_num - 1, source_col - previous_start}
++
+       # Cursor is before this line (shouldn't happen normally)
+       true ->
+         {line_num, 1}
+--- /dev/null
++++ b/test/components/text_field_wrap_hanging_spaces_test.exs
+@@ -0,0 +1,75 @@
++defmodule ScenicWidgets.TextField.WrapHangingSpacesTest do
++  # QA B-256: word wrap swallows the spaces at a break. A caret among them
++  # (between two of them, or after one typed right at the wrap point) must
++  # still move on screen: the spaces hang off the end of the row above.
++  use ExUnit.Case, async: true
++  alias ScenicWidgets.TextField.{Renderer, State}
++  alias Scenic.Graph
++  alias Widgex.Frame
++
++  defp wrapped_state(text) do
++    State.new(%{
++      id: :editor,
++      frame: Frame.new(%{pin: {0, 0}, size: {500, 300}}),
++      initial_text: text,
++      wrap_mode: :word,
++      font: %{
++        name: :ibm_plex_mono,
++        size: 16,
++        path: Path.expand("../../assets/fonts/IBMPlexMono-Regular.ttf", __DIR__)
++      }
++    })
++    |> Map.put(:focused, true)
++    |> Renderer.prepare_display_cache()
++  end
++
++  # How many a's fill one wrapped row at this width.
++  defp row_columns do
++    wrapped_state(String.duplicate("a", 400)) |> Renderer.display_row_text(1) |> String.length()
++  end
++
++  defp caret_x(state) do
++    [caret] = Graph.get(Renderer.initial_render(Graph.build(), state), :cursor)
++    {x, _y} = Scenic.Primitive.get_transform(caret, :translate)
++    x
++  end
++
++  test "a caret between two spaces swallowed at a break hangs past the row's end" do
++    cols = row_columns()
++    state = wrapped_state(String.duplicate("a", cols) <> "  def")
++
++    assert Renderer.display_row_text(state, 1) == String.duplicate("a", cols)
++    assert Renderer.display_row_text(state, 2) == "def"
++
++    assert Renderer.source_to_display_cursor(state, {1, cols + 1}) == {1, cols + 1}
++    assert Renderer.source_to_display_cursor(state, {1, cols + 2}) == {1, cols + 2}
++    assert Renderer.source_to_display_cursor(state, {1, cols + 3}) == {2, 1}
++    assert Renderer.display_to_source_cursor(state, {1, cols + 2}) == {1, cols + 2}
++
++    xs = for col <- (cols + 1)..(cols + 3), do: caret_x(%{state | cursor: {1, col}})
++    assert xs == Enum.uniq(xs), "two caret steps drew in the same place: #{inspect(xs)}"
++  end
++
++  test "a caret after a space typed at the wrap point stays at that row's end" do
++    cols = row_columns()
++    state = wrapped_state(String.duplicate("b", 3) <> " " <> String.duplicate("a", cols) <> " ")
++
++    assert Renderer.display_row_text(state, 2) == String.duplicate("a", cols)
++    assert Renderer.source_to_display_cursor(state, {1, cols + 6}) == {2, cols + 2}
++
++    at_end = caret_x(%{state | cursor: {1, cols + 5}})
++    after_space = caret_x(%{state | cursor: {1, cols + 6}})
++    assert after_space > at_end, "the caret after the space went back to x #{after_space}"
++  end
++
++  test "a selection holding only the swallowed spaces is painted" do
++    cols = row_columns()
++
++    state =
++      wrapped_state(String.duplicate("a", cols) <> "  def")
++      |> Map.put(:selection, %{start: {1, cols + 1}, end: {1, cols + 3}})
++
++    graph = Renderer.initial_render(Graph.build(), state)
++    assert Graph.get(graph, {:selection_highlight, 1}) != []
++  end
++end

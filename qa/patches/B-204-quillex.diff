@@ -1,0 +1,65 @@
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ -9,10 +9,6 @@
+   # height, and a copy of it here drifts the moment the bar is restyled —
+   # leaving the editor's frame carved for a bar of the wrong size.
+ 
+-  # Line height of the buffer pane text (must match BufferPane font_size).
+-  # Used to estimate the visible page size for Page Up / Page Down navigation.
+-  @line_height 24
+-
+   # Icon menu constants — must match ScenicWidgets.IconMenu default theme values
+   # and the icon_menu_width used in qlx_root_scene_renderizer.ex
+   @icon_menu_width 140
+@@ -504,29 +500,10 @@
+     end
+   end
+ 
+-  # Handle Page Up — move cursor up by roughly one screen-height of lines.
+-  # Page size is estimated from the viewport frame height minus the top bar,
+-  # divided by the buffer line height. Matches GEdit behaviour: cursor jumps
+-  # upward by a page, clamping at line 1. Clears any active selection; with
+-  # Shift held it extends the selection by the page instead, as Shift+Up
+-  # does by a line (QA B-176).
+-  defp route_input({:key, {:key_pageup, 1, mods}}, _context, scene) do
+-    page_size = compute_page_size(scene)
+-
+-    if :shift in mods,
+-      do: dispatch_to_active_buffer(scene, {:select_text, :up, page_size}),
+-      else: dispatch_to_active_buffer(scene, {:move_cursor, {:page_up, page_size}})
+-  end
+-
+-  # Handle Page Down — move cursor down by roughly one screen-height of lines.
+-  # Same page size logic as Page Up; clamps at the last line of the document.
+-  defp route_input({:key, {:key_pagedown, 1, mods}}, _context, scene) do
+-    page_size = compute_page_size(scene)
+-
+-    if :shift in mods,
+-      do: dispatch_to_active_buffer(scene, {:select_text, :down, page_size}),
+-      else: dispatch_to_active_buffer(scene, {:move_cursor, {:page_down, page_size}})
+-  end
++  # Page Up / Page Down are not routed here: they belong to the TextField,
++  # which alone knows how many rows a page is once word wrap or a fold is in
++  # effect (QA B-204). It sends the store the same moves Up/Down do, so the
++  # find bar, the tree and dialogs keep them out of the document the same way.
+ 
+   # Escape with nothing else to put away clears the selection.
+   #
+@@ -895,17 +872,7 @@
+   # to the BufferPane (TextField) for an immediate UI update.  Also updates
+   # the dirty indicator in the tab bar.  When no buffer is active (e.g. during
+   # startup) the call is silently ignored and the scene is returned unchanged.
+-  # Compute how many lines fit in the visible buffer area.
+-  # Uses the current viewport frame height, subtracts the top bar, and divides
+-  # by the buffer line height. Falls back to 20 if the frame is not yet set.
+   # The very last position in the active document.
+-  defp compute_page_size(scene) do
+-    case scene.assigns.state.frame do
+-      nil -> 20
+-      frame -> max(1, div(trunc(frame.size.height) - @top_bar_height, @line_height))
+-    end
+-  end
+-
+   defp dispatch_to_active_buffer(scene, action) do
+     state = scene.assigns.state
+ 

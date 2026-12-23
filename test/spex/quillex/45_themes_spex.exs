@@ -13,7 +13,61 @@ defmodule Quillex.ThemesSpex do
 
   alias ScenicMcp.Probes
   alias Quillex.TestHelpers.AppReset
-  alias Quillex.GUI.Palette
+
+  # The six themes, in the order View → Theme lists them.
+  @themes [
+    {:alchemical_dark, "Alchemical Wedding (Dark)"},
+    {:alchemical_light, "Alchemical Wedding (Light)"},
+    {:solarized_dark, "Solarized Dark"},
+    {:solarized_light, "Solarized Light"},
+    {:high_contrast, "High Contrast"},
+    {:typewriter, "Typewriter"}
+  ]
+
+  @default_theme :alchemical_dark
+
+  # What each theme paints: the editor, the chrome (tab bar and menubar), the
+  # line/column label, and the sidebar panes. Written out here rather than
+  # read from the app's palette, so the spex checks the app against what a
+  # theme is meant to look like rather than against itself.
+  @colours %{
+    alchemical_dark: %{
+      editor_bg: {123, 104, 238},
+      chrome_bg: {45, 45, 45},
+      chrome_selected_bg: {30, 30, 30},
+      pane_bg: {35, 37, 47}
+    },
+    alchemical_light: %{
+      editor_bg: {238, 234, 252},
+      chrome_bg: {236, 233, 245},
+      chrome_selected_bg: {250, 249, 255},
+      pane_bg: {244, 242, 252}
+    },
+    solarized_dark: %{
+      editor_bg: {0, 43, 54},
+      chrome_bg: {7, 54, 66},
+      chrome_selected_bg: {0, 43, 54},
+      pane_bg: {0, 36, 46}
+    },
+    solarized_light: %{
+      editor_bg: {253, 246, 227},
+      chrome_bg: {238, 232, 213},
+      chrome_selected_bg: {253, 246, 227},
+      pane_bg: {245, 239, 220}
+    },
+    high_contrast: %{
+      editor_bg: {0, 0, 0},
+      chrome_bg: {0, 0, 0},
+      chrome_selected_bg: {40, 40, 40},
+      pane_bg: {0, 0, 0}
+    },
+    typewriter: %{
+      editor_bg: {255, 255, 255},
+      chrome_bg: {245, 245, 245},
+      chrome_selected_bg: {220, 220, 220},
+      pane_bg: {250, 250, 250}
+    }
+  }
 
   defp root_state, do: :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
 
@@ -49,7 +103,7 @@ defmodule Quillex.ThemesSpex do
     Probes.click(pin_x + theme_bounds.x + 12, pin_y + theme_bounds.y + 12)
     Process.sleep(150)
 
-    index = Enum.find_index(Palette.themes(), fn {theme_id, _} -> theme_id == id end)
+    index = Enum.find_index(@themes, fn {theme_id, _} -> theme_id == id end)
     scroll_theme_option_into_view(index)
     menu = icon_menu_state()
     theme_bounds = menu.dropdown_bounds.view.items["theme"]
@@ -124,7 +178,7 @@ defmodule Quillex.ThemesSpex do
 
     :ok = Quillex.Buffer.activate(buf)
     Process.sleep(400)
-    on_exit(fn -> Quillex.RadixCache.ViewStore.set_theme(Palette.default()) end)
+    on_exit(fn -> Quillex.RadixCache.ViewStore.set_theme(@default_theme) end)
     {:ok, buf: buf}
   end
 
@@ -140,9 +194,9 @@ defmodule Quillex.ThemesSpex do
       end
 
       then_ "each theme repaints the buffer, the tabs, the menubar and the sidebar", context do
-        for {id, label} <- Palette.themes() do
+        for {id, label} <- @themes do
           :ok = choose_theme(id)
-          palette = Palette.get(id)
+          palette = Map.fetch!(@colours, id)
 
           assert child_state(:buffer_pane).colors.background == palette.editor_bg,
                  "#{label} did not reach the editor"
@@ -171,7 +225,7 @@ defmodule Quillex.ThemesSpex do
         Process.sleep(500)
         assert root_state().show_project_search
 
-        palette = Palette.get(:solarized_light)
+        palette = Map.fetch!(@colours, :solarized_light)
 
         assert wait_until(fn ->
                  child_state(:project_search_pane).theme.background == palette.pane_bg
@@ -185,7 +239,7 @@ defmodule Quillex.ThemesSpex do
       end
 
       then_ "the default theme is exactly what Quillex looked like before themes", context do
-        :ok = choose_theme(Palette.default())
+        :ok = choose_theme(@default_theme)
         colors = child_state(:buffer_pane).colors
 
         # Medium slate blue behind the text, white on top of it — the values
@@ -216,7 +270,7 @@ defmodule Quillex.ThemesSpex do
       end
 
       then_ "every surface is still High Contrast", context do
-        palette = Palette.get(:high_contrast)
+        palette = Map.fetch!(@colours, :high_contrast)
 
         assert wait_until(fn ->
                  child_state(:buffer_pane).colors.background == palette.editor_bg

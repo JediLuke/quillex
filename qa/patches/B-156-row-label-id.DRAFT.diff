@@ -1,0 +1,34 @@
+B-156 DRAFT (shift 20261017-010501, not applied, not compiled): give each tree row's
+text PRIMITIVE its own id, so Scenic's SSM compiler stops registering a second,
+compiled `item_text_<path>` entry (component-local, text-baseline bounds, ~15 px low)
+that overwrites SideNav's manual window-coords entry after every push_graph that is not
+followed by register_semantic_elements/2 (the context-menu path among them).
+The semantic id `item_text_<path>` stays as it is (registered only by side_nav.ex:1372);
+only the primitive's id (used by update_render's Graph.modify) changes.
+Apply with: patch -d ../scenic-widget-contrib -p1 < qa/patches/B-156-row-label-id.DRAFT.diff
+Spex idea (146+1): open the tree, click `code/`, right-click a file row, Esc, then
+Probes.click_element("item_text_<that file>") → the ACTIVE buffer is that file (red today:
+the next row opens). qa compile first (no struct change).
+
+--- a/lib/components/side_nav/renderizer.ex
++++ b/lib/components/side_nav/renderizer.ex
+@@ -428,7 +428,9 @@
+               )
+             else
+               Primitives.text(g2, Item.get_title(item),
+-                id: String.to_atom("item_text_#{item_id}"),
++                # Not item_text_: that is the row's semantic entry, which
++                # SideNav registers itself in window coordinates (QA B-156).
++                id: String.to_atom("item_label_#{item_id}"),
+                 fill: text_fill,
+                 font: theme.font,
+                 font_size: theme.font_size,
+@@ -536,7 +538,7 @@
+ 
+     # Build semantic IDs (must match those in render_item)
+     bg_id = String.to_atom("item_bg_#{item_id}")
+-    text_id = String.to_atom("item_text_#{item_id}")
++    text_id = String.to_atom("item_label_#{item_id}")
+ 
+     # Try to update background
+     graph =

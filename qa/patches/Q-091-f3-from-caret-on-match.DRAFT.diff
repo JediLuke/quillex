@@ -1,0 +1,108 @@
+# DRAFT (shift 20261019-005501, code read during a full spex run: NOT applied, NOT compiled,
+# NOT reproduced by hand yet). Waiting on Q-091 (product behaviour).
+#
+# Lead: with the find bar's matches marked, a caret the USER puts on a match's start (a click, or
+# arrows) is skipped by F3 / Enter / →: `Search.next/1` takes the first match strictly AFTER the
+# caret, because from the match last visited the caret also sits on its start. Sublime and VS Code
+# find the match at the caret (Sublime selects it). The match last visited is told apart by the
+# stored index: only when the caret is on THAT match's start does F3 step past it.
+#
+# Repro to run first (keyboard + mouse):
+#   qa reset; sleep 0.5; for i in 1 2 3 4; do qa type xa; qa key enter; done; qa type xa; qa key ctrl+home
+#   qa key ctrl+f; qa type a        # 5 matches, counter 1/5, caret {1,2}
+#   qa click 300 99; qa key left    # (B-133's click: end of line 3) caret {3,2} = line 3's match start
+#   qa key f3; qa buffers           # today: caret {4,2}, 4/5 (line 3's match skipped); patched: {3,2}, 3/5
+#   (mouse route: click just left of line 3's `a` instead of click + Left; then the bar's → button
+#   is B-136-affected: use F3.)
+#
+# Unchanged by the patch: Shift+F3 (already "last match strictly before the caret"); `mark/3` on a
+# tab switch (its current match IS the one at the caret, so F3 still steps past it: consistent with
+# the counter, which already names it); a caret moved off and back onto the current match (steps).
+
+--- a/lib/buffers/core/search.ex
++++ b/lib/buffers/core/search.ex
+@@ -74,11 +74,17 @@
+
+   # Next and previous start from the CURSOR, not from the last match visited:
+-  # after a click further down, F3 goes on down from there (QA B-133). From a
+-  # match the cursor sits on its start, so this steps one, and wraps.
++  # after a click further down, F3 goes on down from there (QA B-133). From
++  # the match last visited the cursor sits on its start, so this steps one,
++  # and wraps. A match whose start the user put the caret on (a click,
++  # arrows) is the next one, as in Sublime (QA Q-091).
+   def next(%BufState{search_matches: found} = buf) do
+     at = {buf.cursor.line, buf.cursor.col}
+-    after_cursor = Enum.find_index(found, fn {l, c, _} -> {l, c} > at end)
++    visited = with {l, c, _} <- Enum.at(found, buf.search_current_index), do: {l, c}
++
++    after_cursor =
++      Enum.find_index(found, fn {l, c, _} -> {l, c} > at or ({l, c} == at and at != visited) end)
++
+     move_to(buf, after_cursor || 0)
+   end
+
+--- a/test/buffers/search_test.exs
++++ b/test/buffers/search_test.exs
+@@ -170,11 +170,22 @@
+     test "from a match, next and previous step one and wrap" do
+       b = buf(["xa", "xa", "xa"]) |> Search.set("a")
+       assert Search.next(b).search_current_index == 1
+       assert Search.previous(b).search_current_index == 2
+
+-      last = %{b | cursor: %{b.cursor | line: 3, col: 2}}
++      # On the last match: the index AND the cursor, as F3 leaves them.
++      last = %{b | cursor: %{b.cursor | line: 3, col: 2}, search_current_index: 2}
+       assert Search.next(last).search_current_index == 0
+     end
++
++    # QA Q-091: a caret the user put on a match's start was skipped by F3.
++    test "next from a caret put on a match's start goes to that match" do
++      b = buf(["xa", "xa", "xa", "xa", "xa"]) |> Search.set("a")
++      b = %{b | cursor: %{b.cursor | line: 3, col: 2}} |> Search.next()
++
++      assert {b.cursor.line, b.cursor.col} == {3, 2}
++      assert b.search_current_index == 2
++    end
+   end
+
+--- a/test/spex/quillex/132_shift_f3_in_document_spex.exs
++++ b/test/spex/quillex/132_shift_f3_in_document_spex.exs
+@@ (a third scenario, after B-133's)
++    # QA Q-091: a caret put on line 3's match start was skipped: F3 went to line 4.
++    scenario "F3 from a caret put on line 3's match makes that match current" do
++      given_ "a search for a over five lines, the caret moved onto line 3's match", context do
++        {:ok, buf} =
++          Quillex.Buffer.new(%{name: "f3onmatch.txt", data: ["xa", "xa", "xa", "xa", "xa"]})
++
++        :ok = Quillex.Buffer.activate(buf)
++        Process.sleep(500)
++        Probes.send_keys("f", [:ctrl])
++        Process.sleep(900)
++        Probes.send_text("a")
++        Process.sleep(500)
++        %{x: fx, y: fy} = SemanticHelpers.get_buffer_frame()
++        Probes.click(trunc(fx + 300), trunc(fy + 16 + 2 * 24))
++        Process.sleep(400)
++        RealKeys.key(:key_left)
++        Process.sleep(300)
++        {:ok, snap} = Quillex.Buffer.fetch(buf)
++        assert snap.cursor == {3, 2}, "the caret is not on line 3's match: #{inspect(snap.cursor)}"
++        assert snap.search.current_index == 0
++        {:ok, Map.put(context, :buf, buf)}
++      end
++
++      when_ "we press F3", context do
++        RealKeys.key(:key_f3)
++        Process.sleep(400)
++        {:ok, context}
++      end
++
++      then_ "line 3's match is the current one, and the caret stayed on it", context do
++        {:ok, snap} = Quillex.Buffer.fetch(context.buf)
++        assert snap.cursor == {3, 2}, "F3 went to #{inspect(snap.cursor)}"
++        assert snap.search.current_index == 2, "current match #{snap.search.current_index + 1}, not 3"
++        Probes.send_keys("escape", [])
++        Process.sleep(300)
++        {:ok, context}
++      end
++    end

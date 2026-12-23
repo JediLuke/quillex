@@ -1,0 +1,58 @@
+--- a/test/api/file_api_open_test.exs
++++ b/test/api/file_api_open_test.exs
+@@ -103,8 +103,18 @@
+     File.ln_s!(Path.join(dir, "loop_b"), loop)
+     File.ln_s!(loop, Path.join(dir, "loop_b"))
+ 
+-    assert {:error, "Cannot open loop_" <> rest} = FileAPI.open(loop)
+-    refute rest =~ "eloop"
++    assert FileAPI.open(loop) == {:error, "Cannot open loop_a: its links go round in a loop"}
++  end
++
++  test "an unreadable file opened through a link is refused by the link's name", %{dir: dir} do
++    path = Path.join(dir, "locked.txt")
++    File.write!(path, "secret\n")
++    File.chmod!(path, 0o000)
++    on_exit(fn -> File.chmod(path, 0o644) end)
++    link = Path.join(dir, "locked_link.txt")
++    File.ln_s!(path, link)
++
++    assert FileAPI.open(link) == {:error, "Cannot open locked_link.txt: permission denied"}
+   end
+ 
+   # A relative link target is relative to the link's directory. Resolved
+--- a/lib/api/file_api.ex
++++ b/lib/api/file_api.ex
+@@ -41,6 +41,7 @@
+   - `{:error, reason}` on failure
+   """
+   def open(file_path) when is_binary(file_path) do
++    requested = file_path
+     file_path = Quillex.Buffer.PathIdentity.canonical(file_path)
+ 
+     existing =
+@@ -63,11 +64,13 @@
+          bytes: snapshot.lines |> Enum.join("\n") |> byte_size()
+        }}
+     else
+-      do_open_new(file_path)
++      do_open_new(file_path, requested)
+     end
+   end
+ 
+-  defp do_open_new(file_path) do
++  # A failure names the file the user picked: for a link that is the link,
++  # not the target `canonical/1` resolved it to (the tree does the same).
++  defp do_open_new(file_path, requested) do
+     case TextFile.read(file_path) do
+       {:ok, content} ->
+         {lines, ending} = TextFile.split(content)
+@@ -117,7 +120,7 @@
+       # In a user's words, as every other open and read failure says it:
+       # "permission denied", not "eacces" (QA B-349).
+       {:error, reason} ->
+-        {:error, "Cannot open #{Path.basename(file_path)}: #{TextFile.describe_error(reason)}"}
++        {:error, "Cannot open #{Path.basename(requested)}: #{TextFile.describe_error(reason)}"}
+     end
+   end
+ 

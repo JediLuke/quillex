@@ -1,0 +1,46 @@
+diff -ru a/lib/gui/scenes/root/qlx_root_scene.ex b/lib/gui/scenes/root/qlx_root_scene.ex
+--- a/lib/gui/scenes/root/qlx_root_scene.ex	2026-10-17 16:48:33.442710145 +0800
++++ b/lib/gui/scenes/root/qlx_root_scene.ex	2026-10-17 16:48:33.444266865 +0800
+@@ -2995,6 +2995,7 @@
+ 
+       # The tree expands a clicked folder itself.
+       File.dir?(item_id) ->
++        explain_unreadable_folder(item_id)
+         {:noreply, scene}
+ 
+       # A FIFO, a dangling link, a link loop: a click did nothing at all,
+@@ -3005,6 +3006,21 @@
+     end
+   end
+ 
++  # A folder the user may not read (mode 000) is drawn with no children, just
++  # like an empty one: opening it says why, as a click on a FIFO does (QA B-233).
++  defp explain_unreadable_folder(path) do
++    case File.ls(path) do
++      {:ok, _entries} ->
++        :ok
++
++      {:error, reason} ->
++        Quillex.RadixCache.ViewStore.show_status(
++          "Cannot open #{Path.basename(path)}: #{Quillex.Files.TextFile.describe_error(reason)}",
++          :error
++        )
++    end
++  end
++
+   defp cannot_open_from_nav(path) do
+     why =
+       case {File.lstat(path), File.stat(path)} do
+@@ -3029,7 +3045,11 @@
+   def handle_event({:sidebar, :clipboard_error, operation, reason}, _from, scene),
+     do: clipboard_failed(scene, operation, reason)
+ 
+-  def handle_event({:sidebar, :expand, _item_id}, _from, scene), do: {:noreply, scene}
++  def handle_event({:sidebar, :expand, item_id}, _from, scene) do
++    explain_unreadable_folder(item_id)
++    {:noreply, scene}
++  end
++
+   def handle_event({:sidebar, :collapse, _item_id}, _from, scene), do: {:noreply, scene}
+   def handle_event({:sidebar, :hover, _item_id}, _from, scene), do: {:noreply, scene}
+ 

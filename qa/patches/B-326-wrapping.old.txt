@@ -1,0 +1,3 @@
+      true ->
+        chunks = split_graphemes(word, max_width, measure)
+        {lines ++ Enum.drop(chunks, -1), List.last(chunks, "")}

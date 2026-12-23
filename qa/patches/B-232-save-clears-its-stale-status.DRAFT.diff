@@ -1,0 +1,220 @@
+--- a/lib/gui/radix_cache/view_store.ex
++++ b/lib/gui/radix_cache/view_store.ex
+@@ -217,6 +217,19 @@
+     GenServer.cast(__MODULE__, {:show_status, message, severity})
+   end
+ 
++  @doc """
++  A status about one buffer (its uuid), which `clear_status_about/1` takes down
++  as soon as it stops being true: "changed on disk" or "deleted from disk" once
++  a save has made the disk hold the buffer's text (QA B-232).
++  """
++  def show_status(message, severity, about)
++      when is_binary(message) and severity in [:info, :warning, :error] do
++    GenServer.cast(__MODULE__, {:show_status, message, severity, about})
++  end
++
++  @doc "Clear the status if the one showing is still the one shown `about` that buffer."
++  def clear_status_about(about), do: GenServer.cast(__MODULE__, {:clear_status_about, about})
++
+   @doc "Show low-level editor feedback when the View preference is enabled."
+   def show_action_feedback(message) when is_binary(message) do
+     GenServer.cast(__MODULE__, {:show_action_feedback, message})
+@@ -250,8 +263,10 @@
+ 
+     Scenic.PubSub.publish(Sources.view(), view)
+     # status_ref stamps the current status message so a stale clear-timer
+-    # cannot erase a newer message — bookkeeping, deliberately NOT published
+-    {:ok, %{view: view, status_ref: nil}}
++    # cannot erase a newer message — bookkeeping, deliberately NOT published.
++    # status_about is {status_ref, buffer uuid} for a status about one buffer:
++    # any newer status re-stamps status_ref, so a stale pair never matches.
++    {:ok, %{view: view, status_ref: nil, status_about: nil}}
+   end
+ 
+   def handle_call(:sync, _from, state), do: {:reply, :ok, state}
+@@ -412,6 +427,21 @@
+     show_status_now(state, message, severity)
+   end
+ 
++  def handle_cast({:show_status, message, severity, about}, state) do
++    {:noreply, state} = show_status_now(state, message, severity)
++    {:noreply, %{state | status_about: {state.status_ref, about}}}
++  end
++
++  def handle_cast(
++        {:clear_status_about, about},
++        %{status_ref: ref, status_about: {ref, about}} = state
++      ) do
++    state = publish(state, %{state.view | status_message: nil})
++    {:noreply, %{state | status_ref: nil, status_about: nil}}
++  end
++
++  def handle_cast({:clear_status_about, _about}, state), do: {:noreply, state}
++
+   def handle_cast(
+         {:show_action_feedback, _message},
+         %{view: %{show_action_feedback: false}} = state
+--- a/lib/utils/external_file_sync.ex
++++ b/lib/utils/external_file_sync.ex
+@@ -167,7 +167,8 @@
+ 
+       ViewStore.show_status(
+         "Cannot read #{Path.basename(entry.path)}: #{TextFile.describe_error(reason)}",
+-        :warning
++        :warning,
++        entry.ref.uuid
+       )
+ 
+       # The disk no longer holds what the buffer shows, as for any outside
+@@ -194,7 +195,7 @@
+ 
+       {:error, reason} ->
+         Logger.warning("Failed to reload #{ref.path}: #{inspect(reason)}")
+-        ViewStore.show_status("Failed to reload #{display_name(ref)}", :warning)
++        ViewStore.show_status("Failed to reload #{display_name(ref)}", :warning, ref.uuid)
+     end
+   end
+ 
+@@ -207,7 +208,7 @@
+             :deleted -> "#{display_name(ref)} was deleted on disk; buffer preserved"
+           end
+ 
+-        ViewStore.show_status(message, :warning)
++        ViewStore.show_status(message, :warning, ref.uuid)
+ 
+       {:error, reason} ->
+         Logger.warning("Failed to mark external change for #{ref.path}: #{inspect(reason)}")
+@@ -221,8 +222,11 @@
+ 
+   defp maybe_clear_conflict(%{ref: %{external_change: nil}}), do: :ok
+ 
++  # The disk holds the buffer's text again: the warning that said otherwise
++  # goes with the mark (QA B-232).
+   defp maybe_clear_conflict(snapshot) do
+     Buffer.dispatch(snapshot.ref, :clear_external_change)
++    ViewStore.clear_status_about(snapshot.ref.uuid)
+     :ok
+   end
+ 
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ -1188,15 +1188,20 @@
+                   "[run_verification] File has been modified on disk since last save"
+                 )
+ 
+-                show_status(scene, "File has been modified on disk since last save", :warning)
++                show_status(
++                  scene,
++                  "File has been modified on disk since last save",
++                  :warning,
++                  buf_ref
++                )
+ 
+               {:ok, :deleted} ->
+                 Logger.warning("[run_verification] File has been deleted from disk")
+-                show_status(scene, "File has been deleted from disk", :warning)
++                show_status(scene, "File has been deleted from disk", :warning, buf_ref)
+ 
+               {:error, reason} ->
+                 Logger.warning("[run_verification] Failed to read file: #{reason}")
+-                show_status(scene, "Failed to read file: #{reason}", :warning)
++                show_status(scene, "Failed to read file: #{reason}", :warning, buf_ref)
+             end
+ 
+           {:ok, %Quillex.Structs.BufState{}} ->
+@@ -1266,7 +1271,13 @@
+ 
+               {:error, :enoent} ->
+                 Logger.warning("[reload_from_disk] File has been deleted from disk")
+-                show_status(scene, "Cannot reload: file has been deleted from disk", :warning)
++
++                show_status(
++                  scene,
++                  "Cannot reload: file has been deleted from disk",
++                  :warning,
++                  buf_ref
++                )
+ 
+               {:error, :binary_file} ->
+                 Logger.warning("[reload_from_disk] Not UTF-8 text: #{file_path}")
+@@ -1274,7 +1285,8 @@
+                 show_status(
+                   scene,
+                   "Cannot reload #{Path.basename(file_path)}: file is not UTF-8 text",
+-                  :warning
++                  :warning,
++                  buf_ref
+                 )
+ 
+               {:error, reason} ->
+@@ -1284,7 +1296,8 @@
+                   scene,
+                   "Cannot reload #{Path.basename(file_path)}: " <>
+                     Quillex.Files.TextFile.describe_error(reason),
+-                  :warning
++                  :warning,
++                  buf_ref
+                 )
+             end
+ 
+@@ -3398,6 +3411,7 @@
+ 
+     case Quillex.Buffer.save(target) do
+       {:ok, _buf} ->
++        saved(target)
+         close_tab_context_target(target)
+         advance_tab_context_close(hide_tab_context_close_prompt(scene, rest))
+ 
+@@ -3428,6 +3442,7 @@
+ 
+     case Quillex.Buffer.save(buf_ref) do
+       {:ok, _buf} ->
++        saved(buf_ref)
+         handle_cast({:action, {:close_buffer, buf_ref}}, new_scene)
+ 
+       {:error, :no_path} ->
+@@ -3670,6 +3685,16 @@
+     {:noreply, scene}
+   end
+ 
++  # A status about one buffer's file ("deleted from disk"): a save of that
++  # buffer makes it untrue, and `saved/1` takes it down (QA B-232).
++  defp show_status(scene, message, severity, %{uuid: uuid}) when is_binary(message) do
++    Quillex.RadixCache.ViewStore.show_status(message, severity, uuid)
++    {:noreply, scene}
++  end
++
++  # The disk now holds this buffer's text: a status saying otherwise goes.
++  defp saved(%{uuid: uuid}), do: Quillex.RadixCache.ViewStore.clear_status_about(uuid)
++
+   # ===========================================================================
+   # Private Helpers - Save
+   # ===========================================================================
+@@ -3682,9 +3707,15 @@
+ 
+       buf_ref ->
+         case Quillex.Buffer.save(buf_ref) do
+-          {:ok, new_buf} -> {:noreply, maybe_update_dirty_state(scene, new_buf)}
+-          {:error, :no_path} -> show_file_picker_save(scene)
+-          {:error, reason} -> show_status(scene, save_failed(reason), :error)
++          {:ok, new_buf} ->
++            saved(buf_ref)
++            {:noreply, maybe_update_dirty_state(scene, new_buf)}
++
++          {:error, :no_path} ->
++            show_file_picker_save(scene)
++
++          {:error, reason} ->
++            show_status(scene, save_failed(reason), :error)
+         end
+     end
+   end
+@@ -4610,6 +4641,7 @@
+         case result do
+           {:ok, updated_buf} ->
+             Logger.info("Successfully saved to: #{file_path}, new name: #{updated_buf.name}")
++            saved(buf_ref)
+ 
+             new_buf_ref = updated_buf.ref
+ 

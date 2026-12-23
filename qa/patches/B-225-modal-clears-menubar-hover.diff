@@ -1,0 +1,110 @@
+--- a/lib/gui/scenes/root/qlx_root_scene.ex
++++ b/lib/gui/scenes/root/qlx_root_scene.ex
+@@ -863,6 +863,11 @@
+     :ok
+   end
+ 
++  # A modal opened from the keyboard moves no pointer, so the transition above
++  # never fires and a hover or tooltip lit on the bar stays drawn under the
++  # backdrop (QA B-225). Every show function for a backdrop modal calls this.
++  defp clear_menubar_hover(scene), do: Scenic.Scene.put_child(scene, :icon_menu, :clear_hover)
++
+   defp icon_menu_point?(_scene, nil), do: false
+ 
+   defp icon_menu_point?(scene, {x, y}) do
+@@ -1588,6 +1593,7 @@
+ 
+     new_scene = scene |> assign(state: state) |> assign(graph: graph) |> push_graph(graph)
+     Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
++    :ok = clear_menubar_hover(new_scene)
+     {:noreply, new_scene}
+   end
+ 
+@@ -2020,6 +2026,7 @@
+     # otherwise both RootScene and TextField consume every digit.
+     Scenic.Scene.put_child(scene, :buffer_pane, :blur)
+     Scenic.Scene.put_child(scene, :buffer_pane, {:set_overlay_open, true})
++    :ok = clear_menubar_hover(scene)
+ 
+     new_scene =
+       scene
+@@ -2227,6 +2234,7 @@
+     # both processes consume every keystroke.
+     Scenic.Scene.put_child(scene, :buffer_pane, :blur)
+     Scenic.Scene.put_child(scene, :buffer_pane, {:set_overlay_open, true})
++    :ok = clear_menubar_hover(scene)
+     :ok = capture_input(scene, [:key, :codepoint, :cursor_button])
+ 
+     index =
+@@ -2718,6 +2726,7 @@
+     Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+     # A button click must not also land in the document under it (QA B-097).
+     Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, true})
++    :ok = clear_menubar_hover(new_scene)
+     {:noreply, new_scene}
+   end
+ 
+@@ -3081,6 +3090,7 @@
+     # lifts the gate again.
+     Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+     Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, true})
++    :ok = clear_menubar_hover(new_scene)
+     {:noreply, new_scene}
+   end
+ 
+@@ -3153,6 +3163,7 @@
+     # The editor hears every click: gated, it ignores the one on the dialog.
+     Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, true})
+     Scenic.Scene.put_child(new_scene, :project_search_pane, :blur)
++    :ok = clear_menubar_hover(new_scene)
+     {:noreply, new_scene}
+   end
+ 
+@@ -3195,6 +3206,7 @@
+       |> push_graph(graph)
+ 
+     Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
++    :ok = clear_menubar_hover(new_scene)
+     {:noreply, new_scene}
+   end
+ 
+@@ -3520,6 +3532,7 @@
+ 
+     # Blur the editor so Enter/Escape talk to the modal, not the buffer.
+     Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
++    :ok = clear_menubar_hover(new_scene)
+     {:noreply, new_scene}
+   end
+ 
+@@ -3550,6 +3563,7 @@
+       |> push_graph(graph)
+ 
+     Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
++    :ok = clear_menubar_hover(new_scene)
+     {:noreply, new_scene}
+   end
+ 
+@@ -4224,6 +4238,7 @@
+     # Blur the buffer pane so keystrokes go to FilePicker, not TextField
+     Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+     Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, true})
++    :ok = clear_menubar_hover(new_scene)
+ 
+     {:noreply, new_scene}
+   end
+@@ -4301,6 +4316,7 @@
+     # IMPORTANT: Blur the buffer pane so keystrokes go to FilePicker, not TextField
+     Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+     Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, true})
++    :ok = clear_menubar_hover(new_scene)
+ 
+     # The tree and the find bar keep their own key requests: left focused, they
+     # took the name box's arrows, Enter and letters as well.
+@@ -4473,6 +4489,7 @@
+     # it (QA B-097, as B-038's Delete prompt).
+     Scenic.Scene.put_child(new_scene, :buffer_pane, :blur)
+     Scenic.Scene.put_child(new_scene, :buffer_pane, {:set_overlay_open, true})
++    :ok = clear_menubar_hover(new_scene)
+ 
+     {:noreply, new_scene}
+   end

@@ -99,13 +99,12 @@ defmodule Quillex.RootScene.TabContextMenuTest do
       assert RootScene.tab_context_unsaved([]) == []
     end
 
-    # Deliberate: this is the same test decide_close/2 applies to a single
-    # close. A clean buffer whose file was deleted on disk is arguably unsaved
-    # too, but changing that is a change to the app's close policy and belongs
-    # on the branch making it everywhere — not here, where it would make a
-    # bulk close and a Ctrl+W disagree.
-    test "a clean buffer is clean even when its file was deleted on disk" do
-      assert RootScene.tab_context_unsaved([buf("a", external_change: :deleted)]) == []
+    # The same test decide_close/2 applies to a single close: a clean buffer
+    # whose file was deleted on disk is the only copy left, so Ctrl+W asks
+    # about it, and a bulk close must too.
+    test "a clean buffer whose file was deleted on disk needs confirming" do
+      targets = [buf("a"), buf("b", external_change: :deleted)]
+      assert names(RootScene.tab_context_unsaved(targets)) == ["b"]
     end
   end
 

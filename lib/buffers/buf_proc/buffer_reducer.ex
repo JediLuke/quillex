@@ -1,6 +1,6 @@
 defmodule Quillex.Buffer.Process.Reducer do
   require Logger
-  alias Quillex.Buffer.Core.{Document, History, Navigation, Selection}
+  alias Quillex.Buffer.Core.{Document, History, Navigation, Position, Selection}
   alias Quillex.Structs.BufState
   alias Quillex.Buffer.Core.Search
 
@@ -30,6 +30,13 @@ defmodule Quillex.Buffer.Process.Reducer do
 
   def process(%BufState{} = buf, {:search, _empty, _opts}) do
     Search.set(buf, nil)
+  end
+
+  # Mark a query's matches without moving the cursor (an open find bar's
+  # query reaching a buffer switched to).
+  def process(%BufState{} = buf, {:mark_search, query, opts})
+      when is_binary(query) and query != "" and is_list(opts) do
+    Search.mark(buf, query, opts)
   end
 
   def process(%BufState{} = buf, {:search_at, query, opts, position})
@@ -102,6 +109,13 @@ defmodule Quillex.Buffer.Process.Reducer do
     Search.replace_matches(buf, occurrences, replacement)
   end
 
+  # The same, for occurrences found by a `{query, opts}` search: with Regex on
+  # the replacement is a template, expanded per occurrence.
+  def process(%BufState{} = buf, {:replace_matches, occurrences, replacement, {query, opts}})
+      when is_list(occurrences) and is_binary(replacement) do
+    Search.replace_matches(buf, occurrences, replacement, {query, opts})
+  end
+
   # ===========================================================================
   # EXISTING BUFFER ACTIONS (with undo support)
   # ===========================================================================
@@ -109,6 +123,20 @@ defmodule Quillex.Buffer.Process.Reducer do
   # Set the buffer data directly (used for syncing from TextField on resize/switch)
   def process(%Quillex.Structs.BufState{} = buf, {:set_data, lines}) when is_list(lines) do
     %{buf | data: lines}
+  end
+
+  # File ▸ Reload from Disk: a revert the user asked for. Unlike an external
+  # reload it is one undo step, so Ctrl+Z puts the unsaved text back exactly
+  # (History.undo recomputes dirty? against clean_data).
+  def process(%BufState{} = buf, {:revert_to_disk, lines}) when is_list(lines) do
+    %{
+      History.push(buf)
+      | data: lines,
+        clean_data: lines,
+        selection: nil,
+        dirty?: false,
+        external_change: nil
+    }
   end
 
   # Replace a clean document after its backing file changes. External reloads
@@ -128,6 +156,11 @@ defmodule Quillex.Buffer.Process.Reducer do
         redo_stack: []
     }
     |> Navigation.move_cursor(cursor)
+  end
+
+  # The file's line ending, as found on (re)load.
+  def process(%BufState{} = buf, {:set_line_ending, ending}) when ending in [:lf, :crlf] do
+    %{buf | line_ending: ending}
   end
 
   # Set the cursor position directly (used for syncing from TextField on resize/switch)
@@ -195,6 +228,18 @@ defmodule Quillex.Buffer.Process.Reducer do
     Selection.select_to(buf, {c.line, String.length(text) + 1})
   end
 
+  # Ctrl+Shift+Home / Ctrl+Shift+End, named for the same reason: text typed
+  # a moment earlier may still be on its way, so only the buffer knows
+  # where the document ends when the key is acted on.
+  def process(%Quillex.Structs.BufState{} = buf, {:select_to, :doc_start}) do
+    Selection.select_to(buf, {1, 1})
+  end
+
+  def process(%Quillex.Structs.BufState{data: data} = buf, {:select_to, :doc_end}) do
+    last = length(data)
+    Selection.select_to(buf, {last, String.length(List.last(data)) + 1})
+  end
+
   def process(%Quillex.Structs.BufState{} = buf, :clear_selection) do
     %{buf | selection: nil}
   end
@@ -204,10 +249,14 @@ defmodule Quillex.Buffer.Process.Reducer do
   end
 
   # Select a range from start to end position (used for mouse drag selection)
+  #
+  # Both ends are clamped to the text: a drag keeps the position it was
+  # pressed at, and an edit made while the button is down (Ctrl+Z, Ctrl+X)
+  # can shorten the text under it (QA B-363).
   def process(%Quillex.Structs.BufState{} = buf, {:select_range, start_pos, end_pos}) do
     # Convert positions to selection format and update cursor
-    {start_line, start_col} = start_pos
-    {end_line, end_col} = end_pos
+    {start_line, start_col} = Position.clamp(buf.data, start_pos)
+    {end_line, end_col} = Position.clamp(buf.data, end_pos)
 
     # Create selection structure using tuple format: %{start: {line, col}, end: {line, col}}
     selection = %{
@@ -220,26 +269,15 @@ defmodule Quillex.Buffer.Process.Reducer do
     %{buf | cursor: new_cursor, selection: selection}
   end
 
-  def process(%BufState{} = buf, {:newline, :at_cursor}) do
-    c = buf.cursor
-    current_line = Enum.at(buf.data, c.line - 1) || ""
-    indent = extract_leading_whitespace(current_line)
-
+  # Enter over a selection replaces it, as typing does: one undo step that
+  # deletes the selected text, then breaks the line there. Leaving the
+  # selection in place let the next key replace a stale range on another line
+  # (QA B-061).
+  def process(%BufState{} = buf, {:newline, mode}) when mode in [:at_cursor, :no_indent] do
     buf
     |> History.push()
-    |> Document.insert_new_line(:at_cursor)
-    |> apply_indent_to_new_line(c.line + 1, indent)
-    |> Navigation.move_cursor({c.line + 1, String.length(indent) + 1})
-  end
-
-  # Enter with auto-indent turned off: a plain new line, cursor at column 1.
-  def process(%BufState{} = buf, {:newline, :no_indent}) do
-    c = buf.cursor
-
-    buf
-    |> History.push()
-    |> Document.insert_new_line(:at_cursor)
-    |> Navigation.move_cursor({c.line + 1, 1})
+    |> Selection.delete_selected_text()
+    |> insert_newline(mode)
   end
 
   # here `below_cursor` implies the cursor is in NORMAL mode, though I dunno if it makes any difference really
@@ -288,18 +326,31 @@ defmodule Quillex.Buffer.Process.Reducer do
     end
   end
 
+  # Tab and Shift+Tab with a selection spanning lines indent and unindent
+  # every selected line, as one undo step, the selection kept (README: "Tab
+  # and Shift+Tab indent and unindent"; QA B-063). Tab used to replace the
+  # lines with one tab; Shift+Tab unindented the caret's line only. Empty
+  # lines are not indented, so no trailing whitespace is made.
+  def process(%BufState{selection: %{start: {l1, _}, end: {l2, _}}} = buf, {:indent, :selection})
+      when l1 != l2 do
+    shift_selected_lines(buf, fn
+      "" -> {"", 0}
+      line -> {"\t" <> line, 1}
+    end)
+  end
+
+  def process(%BufState{selection: %{start: {l1, _}, end: {l2, _}}} = buf, {:unindent, tab_width})
+      when l1 != l2 and is_integer(tab_width) and tab_width > 0 do
+    shift_selected_lines(buf, fn line ->
+      remove = unindent_width(line, tab_width)
+      {String.slice(line, remove..-1//1), -remove}
+    end)
+  end
+
   def process(%BufState{cursor: cursor} = buf, {:unindent, tab_width})
       when is_integer(tab_width) and tab_width > 0 do
     line = Enum.at(buf.data, cursor.line - 1, "")
-
-    remove =
-      cond do
-        String.starts_with?(line, "\t") ->
-          1
-
-        true ->
-          min(tab_width, length(Regex.run(~r/^ */, line) |> List.first() |> String.graphemes()))
-      end
+    remove = unindent_width(line, tab_width)
 
     if remove == 0 do
       buf
@@ -310,6 +361,62 @@ defmodule Quillex.Buffer.Process.Reducer do
       |> History.push()
       |> Map.update!(:data, &List.replace_at(&1, cursor.line - 1, new_line))
       |> Navigation.move_cursor({cursor.line, max(1, cursor.col - remove)})
+    end
+  end
+
+  # One leading tab, or up to tab_width leading spaces.
+  defp unindent_width("\t" <> _, _tab_width), do: 1
+
+  defp unindent_width(line, tab_width) do
+    [spaces] = Regex.run(~r/^ */, line)
+    min(tab_width, String.length(spaces))
+  end
+
+  # The lines Delete Line removes: the caret's, or those a selection covers
+  # (a last line it only touches at column 1 is not covered, as for Tab).
+  defp delete_line_range(%BufState{selection: nil, cursor: c}), do: {c.line, c.line}
+
+  defp delete_line_range(%BufState{selection: %{start: a, end: b}}) do
+    {{first, _}, {last, last_col}} = Enum.min_max([a, b])
+    if last > first and last_col == 1, do: {first, last - 1}, else: {first, last}
+  end
+
+  # Rewrite the lines a multi-line selection covers with `fun`, which returns
+  # each new line and how many columns it gained (negative: lost). A last
+  # line the selection only touches at column 1 is not covered (Sublime).
+  # Both ends of the selection, and the caret, move with their line's text;
+  # an end at column 1 of an indented line stays there, taking in the indent.
+  defp shift_selected_lines(%BufState{selection: %{start: a, end: b}, cursor: c} = buf, fun) do
+    {{first, _}, {last, last_col}} = Enum.min_max([a, b])
+    last = if last_col == 1, do: last - 1, else: last
+
+    # One split, one map, one join: an `Enum.at` and a `List.replace_at` per
+    # covered line made Select All + Tab quadratic on a big file (QA B-111).
+    {before_lines, from_first} = Enum.split(buf.data, first - 1)
+    {covered, after_lines} = Enum.split(from_first, last - first + 1)
+    shifted = Enum.map(covered, fun)
+    shifts = first..last |> Enum.zip(shifted) |> Map.new()
+
+    if Enum.all?(shifts, fn {_n, {_line, delta}} -> delta == 0 end) do
+      buf
+    else
+      move = fn {line, col} ->
+        case shifts do
+          %{^line => {_, delta}} when delta > 0 and col == 1 -> {line, 1}
+          %{^line => {_, delta}} -> {line, max(1, col + delta)}
+          _ -> {line, col}
+        end
+      end
+
+      data = before_lines ++ Enum.map(shifted, &elem(&1, 0)) ++ after_lines
+
+      {cl, cc} = move.({c.line, c.col})
+
+      buf
+      |> History.push()
+      |> Map.put(:data, data)
+      |> Map.put(:selection, %{start: move.(a), end: move.(b)})
+      |> Map.put(:cursor, Quillex.Structs.BufState.Cursor.new(cl, cc))
     end
   end
 
@@ -337,6 +444,7 @@ defmodule Quillex.Buffer.Process.Reducer do
       cursor = buf_with_undo.cursor
       Document.delete_char_before_cursor(buf_with_undo, cursor)
     end
+    |> unless_unchanged(buf)
   end
 
   def process(%BufState{} = buf, {:delete, :at_cursor}) do
@@ -350,6 +458,7 @@ defmodule Quillex.Buffer.Process.Reducer do
       cursor = buf_with_undo.cursor
       Document.delete_char_after_cursor(buf_with_undo, cursor)
     end
+    |> unless_unchanged(buf)
   end
 
   # Pure clipboard-command semantics. The process shell performs the copy
@@ -374,34 +483,26 @@ defmodule Quillex.Buffer.Process.Reducer do
     Selection.delete_selected_text(buf_with_undo)
   end
 
-  # Delete the entire line under the cursor (Ctrl+D).
-  # If there is only one line in the buffer, it is replaced with an empty string
-  # so the buffer always contains at least one line. Otherwise the current line
-  # is removed and the cursor stays on the same line number (the line that was
-  # below slides up), or moves to the new last line if the deleted line was at
-  # the bottom. The cursor column is reset to 1.
-  def process(%BufState{cursor: c} = buf, :delete_line) do
-    total_lines = length(buf.data)
-
-    buf_with_undo =
-      buf
-      |> Map.put(:selection, nil)
-      |> History.push()
+  # Delete the entire line under the cursor (Ctrl+D), or every line a
+  # selection touches (Sublime's Delete Line; QA B-079: only the caret's line
+  # went, and undo lost the selection because it was cleared before the push).
+  # If no line is left, the buffer becomes one empty line. The cursor goes to
+  # column 1 of the line that slid up, or of the new last line.
+  def process(%BufState{} = buf, :delete_line) do
+    {first, last} = delete_line_range(buf)
+    remaining = Enum.take(buf.data, first - 1) ++ Enum.drop(buf.data, last)
 
     {new_data, new_line} =
-      if total_lines == 1 do
-        # Only one line — replace with empty string, stay at line 1
-        {[""], 1}
-      else
-        # Remove the current line (0-based index = c.line - 1)
-        reduced = List.delete_at(buf_with_undo.data, c.line - 1)
-        # Clamp the new line number to the new length
-        target = min(c.line, length(reduced))
-        {reduced, target}
+      case remaining do
+        [] -> {[""], 1}
+        _ -> {remaining, min(first, length(remaining))}
       end
 
-    %{buf_with_undo | data: new_data}
+    buf
+    |> History.push()
+    |> Map.merge(%{data: new_data, selection: nil})
     |> Navigation.move_cursor({new_line, 1})
+    |> unless_unchanged(buf)
   end
 
   # Ctrl+Shift+Arrow: move a word AND take the text with you. Ctrl+Shift+Right
@@ -433,14 +534,26 @@ defmodule Quillex.Buffer.Process.Reducer do
   # Ctrl+Backspace and Ctrl+Delete: remove a whole word rather than a
   # character. The span is the same one the word-wise cursor movement uses, so
   # deleting a word and moving over it agree about where words begin.
+  # With a selection, Ctrl+Backspace / Ctrl+Delete delete it, as Backspace
+  # and Delete do, rather than a word beside a selection left standing (QA
+  # B-061).
+  def process(%BufState{selection: %{}} = buf, {:delete, word})
+      when word in [:prev_word, :next_word] do
+    buf
+    |> History.push()
+    |> Selection.delete_selected_text()
+  end
+
+  # At a line's edge the "word" is the line break, so the lines join, as
+  # Backspace and Delete join them there (QA B-175).
   def process(%BufState{} = buf, {:delete, :prev_word}) do
     {line, target_col} = Quillex.Buffer.Utils.prev_word_coords(buf)
     c = buf.cursor
 
-    if target_col == c.col do
-      buf
-    else
-      delete_span(buf, line, target_col, c.col)
+    cond do
+      line != c.line -> process(buf, {:delete, :before_cursor})
+      target_col == c.col -> buf
+      true -> delete_span(buf, line, target_col, c.col)
     end
   end
 
@@ -448,16 +561,24 @@ defmodule Quillex.Buffer.Process.Reducer do
     {line, target_col} = Quillex.Buffer.Utils.next_word_coords(buf)
     c = buf.cursor
 
-    if target_col == c.col do
-      buf
-    else
-      delete_span(buf, line, c.col, target_col)
+    cond do
+      line != c.line -> process(buf, {:delete, :at_cursor})
+      target_col == c.col -> buf
+      true -> delete_span(buf, line, c.col, target_col)
     end
   end
 
   # Mark buffer clean without writing to disk (used by FileAPI after it writes directly)
   def process(%Quillex.Structs.BufState{} = buf, :mark_clean) do
     %{buf | dirty?: false, clean_data: buf.data, external_change: nil}
+  end
+
+  # Clean means "what is on disk": the lines that were WRITTEN. An edit that
+  # reached the buffer while they were being written is not among them, so
+  # the buffer stays dirty (QA B-154). History compares against clean_data
+  # the same way.
+  def process(%Quillex.Structs.BufState{} = buf, {:mark_clean, written}) when is_list(written) do
+    %{buf | dirty?: buf.data != written, clean_data: written, external_change: nil}
   end
 
   def process(%BufState{} = buf, {:mark_external_change, change})
@@ -496,6 +617,21 @@ defmodule Quillex.Buffer.Process.Reducer do
   # EDITING HELPERS
   # ---------------------------------------------------------------------------
 
+  # A delete that removed no text is not an edit: Backspace at the start of
+  # the document, Delete at its end, Ctrl+D on an empty buffer. Keep where it
+  # left the caret and selection, but not the undo step it pushed: that
+  # marked a saved file unsaved and threw away the redo history (QA B-067).
+  defp unless_unchanged(%BufState{data: data} = edited, %BufState{data: data} = before) do
+    %{
+      edited
+      | undo_stack: before.undo_stack,
+        redo_stack: before.redo_stack,
+        dirty?: before.dirty?
+    }
+  end
+
+  defp unless_unchanged(%BufState{} = edited, _before), do: edited
+
   defp delete_span(buf, line, from_col, to_col) do
     text = Enum.at(buf.data, line - 1, "")
     before = String.slice(text, 0, from_col - 1)
@@ -506,6 +642,23 @@ defmodule Quillex.Buffer.Process.Reducer do
     |> Map.put(:data, List.replace_at(buf.data, line - 1, before <> rest))
     |> Map.put(:dirty?, true)
     |> Navigation.move_cursor({line, from_col})
+  end
+
+  defp insert_newline(%BufState{cursor: c} = buf, :at_cursor) do
+    current_line = Enum.at(buf.data, c.line - 1) || ""
+    indent = extract_leading_whitespace(current_line)
+
+    buf
+    |> Document.insert_new_line(:at_cursor)
+    |> apply_indent_to_new_line(c.line + 1, indent)
+    |> Navigation.move_cursor({c.line + 1, String.length(indent) + 1})
+  end
+
+  # Enter with auto-indent turned off: a plain new line, cursor at column 1.
+  defp insert_newline(%BufState{cursor: c} = buf, :no_indent) do
+    buf
+    |> Document.insert_new_line(:at_cursor)
+    |> Navigation.move_cursor({c.line + 1, 1})
   end
 
   # ---------------------------------------------------------------------------

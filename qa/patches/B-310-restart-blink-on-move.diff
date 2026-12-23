@@ -1,0 +1,42 @@
+--- a/lib/components/text_field/text_field.ex
++++ b/lib/components/text_field/text_field.ex
+@@ -1422,6 +1422,7 @@
+       new_state
+       |> State.advance_render_window()
+       |> Renderer.prepare_display_cache()
++      |> restart_blink_on_move(old_state)
+ 
+     # A context menu is an overlay. Rebuild the complete graph when it opens,
+     # closes, or changes hover so its group is emitted after every gutter and
+@@ -1443,6 +1444,31 @@
+     {:noreply, scene}
+   end
+ 
++  # A caret that moved is drawn at once and the blink starts over, as in
++  # Sublime Text. A move during the blink's off half used to leave the caret
++  # hidden at its new place for up to one blink, and its semantic entry at
++  # the old place: Scenic leaves hidden primitives out (QA B-310).
++  defp restart_blink_on_move(%State{cursor_timer: nil} = new_state, _old_state), do: new_state
++
++  defp restart_blink_on_move(%State{cursor: cursor} = new_state, %State{cursor: cursor}),
++    do: new_state
++
++  defp restart_blink_on_move(%State{} = new_state, _old_state) do
++    {:ok, :cancel} = :timer.cancel(new_state.cursor_timer)
++    flush_blinks()
++    {:ok, timer} = :timer.send_interval(new_state.cursor_blink_rate, :blink)
++    %{new_state | cursor_timer: timer, cursor_visible: true}
++  end
++
++  # A tick queued before the cancel would hide the caret just shown.
++  defp flush_blinks do
++    receive do
++      :blink -> flush_blinks()
++    after
++      0 -> :ok
++    end
++  end
++
+   # ===== CLIPBOARD HELPERS =====
+ 
+   defp clipboard_copy(text), do: ScenicWidgets.Clipboard.adapter().copy(text)

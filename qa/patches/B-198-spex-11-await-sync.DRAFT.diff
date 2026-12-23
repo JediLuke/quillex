@@ -1,0 +1,16 @@
+--- a/test/spex/quillex/11_run_verification_spex.exs
++++ b/test/spex/quillex/11_run_verification_spex.exs
+@@ -426,6 +426,13 @@
+         type_text("x")
+         Process.sleep(300)
+         File.write!(context.modified_path, "Externally modified content — differs from buffer")
++
++        # Wait for the app's own notice of the outside write, as a user sees it
++        # before choosing Verify. Without it, a sync poll landing after the
++        # Verify click replaced Verify's status with this one (QA B-198).
++        assert await_status("changed on disk") == :ok,
++               "setup: the outside write was never noticed: #{Query.rendered_text()}"
++
+         {:ok, context}
+       end
+ 

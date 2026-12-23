@@ -1,0 +1,37 @@
+--- a/lib/components/text_field/reducer.ex
++++ b/lib/components/text_field/reducer.ex
+@@ -993,23 +993,27 @@
+     {:cut, :selection}
+   end
+ 
+-  # Ctrl+V - Paste
+-  def input_to_buffer_action(%State{focused: true}, {:key, {:key_v, 1, [:ctrl]}}) do
++  # Ctrl+V - Paste. key_state > 0: a held Ctrl+V keeps pasting (QA B-224).
++  def input_to_buffer_action(%State{focused: true}, {:key, {:key_v, key_state, [:ctrl]}})
++      when key_state > 0 do
+     {:clipboard_paste}
+   end
+ 
+-  # Canonical undo/redo bindings.
+-  def input_to_buffer_action(%State{focused: true}, {:key, {:key_z, 1, [:ctrl]}}) do
++  # Canonical undo/redo bindings. key_state > 0: a held Ctrl+Z keeps
++  # undoing, as in Sublime, and a held redo keeps redoing (QA B-224).
++  def input_to_buffer_action(%State{focused: true}, {:key, {:key_z, key_state, [:ctrl]}})
++      when key_state > 0 do
+     :undo
+   end
+ 
+-  def input_to_buffer_action(%State{focused: true}, {:key, {:key_z, 1, mods}})
+-      when mods in [[:ctrl, :shift], [:shift, :ctrl]] do
++  def input_to_buffer_action(%State{focused: true}, {:key, {:key_z, key_state, mods}})
++      when key_state > 0 and mods in [[:ctrl, :shift], [:shift, :ctrl]] do
+     :redo
+   end
+ 
+   # Ctrl+Y is Redo as well, as in Sublime on Linux and Windows.
+-  def input_to_buffer_action(%State{focused: true}, {:key, {:key_y, 1, [:ctrl]}}) do
++  def input_to_buffer_action(%State{focused: true}, {:key, {:key_y, key_state, [:ctrl]}})
++      when key_state > 0 do
+     :redo
+   end
+ 

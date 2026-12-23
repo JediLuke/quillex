@@ -1,0 +1,131 @@
+--- a/lib/utils/search/project.ex
++++ b/lib/utils/search/project.ex
+@@ -349,8 +349,12 @@
+ 
+   defp splice_file(_path, [], _replacement, _search, acc), do: acc
+ 
++  # Read and written through TextFile, as the editor opens and saves: a result
++  # file another program swapped for a FIFO since the search would hold the
++  # node's file server forever (QA B-105, B-236), and one that stopped being
++  # UTF-8 text is not the text that was searched. Both are reported, not spliced.
+   defp splice_file(path, occurrences, replacement, {query, opts}, acc) do
+-    case File.read(path) do
++    case TextFile.read(path) do
+       {:ok, text} ->
+         # Split and joined as the editor loads and saves, so a CRLF file's
+         # "\r"s are line endings, not text a pattern can match (QA B-206).
+@@ -379,7 +383,7 @@
+ 
+     new_lines = Search.splice_lines(lines, Enum.map(occurrences, &{&1, text_for.(&1)}))
+ 
+-    case File.write(path, TextFile.join(new_lines, ending)) do
++    case TextFile.write(path, TextFile.join(new_lines, ending)) do
+       :ok -> %{acc | files: acc.files + 1, matches: acc.matches + length(occurrences)}
+       {:error, reason} -> failed(acc, path, reason)
+     end
+--- a/lib/utils/search/ignore_file.ex
++++ b/lib/utils/search/ignore_file.ex
+@@ -29,6 +29,7 @@
+   which is the safe direction for a search to be wrong in.
+   """
+ 
++  alias Quillex.Files.TextFile
+   alias Quillex.Search.Glob
+ 
+   @ignore_files [".gitignore", ".ignore"]
+@@ -54,8 +55,10 @@
+     {Glob.compile_list(ignore), Glob.compile_list(unignore)}
+   end
+ 
++  # TextFile.read refuses a FIFO in a .gitignore's place, which File.read
++  # would wait on forever, wedging every search (QA B-105).
+   defp read_lines(path) do
+-    case File.read(path) do
++    case TextFile.read(path) do
+       {:ok, contents} -> String.split(contents, "\n")
+       {:error, _} -> []
+     end
+--- a/lib/gui/radix_cache/project_search_store.ex
++++ b/lib/gui/radix_cache/project_search_store.ex
+@@ -606,7 +606,7 @@
+   end
+ 
+   defp write_failure({path, reason}),
+-    do: "#{Path.basename(path)} (#{:file.format_error(reason)})"
++    do: "#{Path.basename(path)} (#{Quillex.Files.TextFile.describe_error(reason)})"
+ 
+   # Reviewed/skipped matches remain visible. The same rows support interactive
+   # navigation and batch review; hiding a skipped row made the latter
+--- a/test/search/project_search_test.exs
++++ b/test/search/project_search_test.exs
+@@ -192,6 +192,70 @@
+     assert File.read!(path) == "URGENT about the foxglove order\n"
+   end
+ 
++  # Waits for `fun` in a task; a FIFO left blocking it is opened by a raw
++  # writer (no file server) so the rest of the suite isn't wedged behind it.
++  defp unless_stuck_on(fifo, fun) do
++    task = Task.async(fun)
++
++    case Task.yield(task, 2_000) do
++      {:ok, result} ->
++        result
++
++      nil ->
++        {:ok, writer} = :file.open(String.to_charlist(fifo), [:write, :raw])
++        :ok = :file.close(writer)
++        Task.await(task)
++        :stuck
++    end
++  end
++
++  # QA B-242: Replace All read and wrote each result file with a bare
++  # File.read / File.write. One that another program swapped for a FIFO since
++  # the search waited forever, and the editor with it (the class of B-105 and
++  # B-236). It is reported instead, as an unreadable file is.
++  test "Project.replace_matches reports a result file swapped for a FIFO", %{root: root} do
++    path = Path.join(root, "swapped.txt")
++    File.write!(path, "the foxglove order\n")
++    {:ok, files} = Project.search(root, "foxglove")
++    {_, [_] = matches} = Enum.find(files, fn {p, _} -> p == path end)
++
++    File.rm!(path)
++    {_, 0} = System.cmd("mkfifo", [path])
++
++    assert {:ok, %{files: 0, matches: 0, failed: [{^path, :not_regular_file}]}} =
++             unless_stuck_on(path, fn -> Project.replace_matches([{path, matches}], "FOX") end)
++  end
++
++  # QA B-242: a result file rewritten in Latin-1 since the search is no longer
++  # the text that was searched. It was spliced and joined back as editor
++  # lines anyway: the replacement in UTF-8 beside the Latin-1, and its line
++  # endings made uniform. Like the editor's own open, it is refused untouched.
++  test "Project.replace_matches leaves a result file that stopped being UTF-8 alone",
++       %{root: root} do
++    path = Path.join(root, "recoded.txt")
++    File.write!(path, "foxglove café\nmore\n")
++    {:ok, files} = Project.search(root, "foxglove")
++    {_, [_] = matches} = Enum.find(files, fn {p, _} -> p == path end)
++
++    latin1 = <<"foxglove caf", 0xE9, "\r\nmore\n">>
++    File.write!(path, latin1)
++
++    assert {:ok, %{files: 0, matches: 0, failed: [{^path, :binary_file}]}} =
++             Project.replace_matches([{path, matches}], "FOX")
++
++    assert File.read!(path) == latin1
++  end
++
++  # QA B-242: the project's .gitignore is read before every search; a FIFO in
++  # its place was waited on forever, so no search ever finished.
++  test "the ignore rules skip a .gitignore that is a FIFO", %{root: root} do
++    fifo = Path.join(root, ".gitignore")
++    {_, 0} = System.cmd("mkfifo", [fifo])
++
++    assert unless_stuck_on(fifo, fn -> Quillex.Search.IgnoreFile.rules(root) end) ==
++             %{ignore: [], unignore: []}
++  end
++
+   # QA B-101: a link back to an ancestor was walked until Linux's 40-link
+   # limit, so one file came back as 40 results (and 40 Replace All targets).
+   test "Project.search does not walk a link back to an ancestor", %{root: root} do

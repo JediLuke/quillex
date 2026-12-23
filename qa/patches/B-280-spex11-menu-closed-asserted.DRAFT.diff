@@ -1,0 +1,34 @@
+--- a/test/spex/quillex/11_run_verification_spex.exs
++++ b/test/spex/quillex/11_run_verification_spex.exs
+@@ -84,6 +84,20 @@
+     end
+   end
+ 
++  defp wait_for_verify_item_gone(deadline) do
++    cond do
++      not String.contains?(Query.rendered_text(), "Verify File") ->
++        :gone
++
++      System.monotonic_time(:millisecond) >= deadline ->
++        :still_open
++
++      true ->
++        Process.sleep(100)
++        wait_for_verify_item_gone(deadline)
++    end
++  end
++
+   # Poll for a transient status-bar message with a bounded window. The status
+   # message auto-clears after 5s and takes a render cycle to appear, so a
+   # single immediate read races BOTH edges — under suite load (pipeline
+@@ -177,6 +191,10 @@
+       end
+ 
+       then_ "the menu is closed" do
++        # Asserted, not assumed: this step was a bare :ok (QA B-280).
++        assert wait_for_verify_item_gone(System.monotonic_time(:millisecond) + 1_500) == :gone,
++               "Escape left the File menu open: #{inspect(Query.rendered_text())}"
++
+         :ok
+       end
+     end

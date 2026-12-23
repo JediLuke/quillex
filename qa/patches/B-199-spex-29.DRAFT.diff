@@ -1,0 +1,82 @@
+--- a/test/spex/quillex/29_external_file_sync_spex.exs
++++ b/test/spex/quillex/29_external_file_sync_spex.exs
+@@ -13,6 +13,7 @@
+   alias ScenicMcp.Query
+   alias Quillex.TestHelpers.ScriptInspector
+   alias Quillex.TestHelpers.SemanticHelpers
++  alias Quillex.TestHelpers.RealKeys
+ 
+   setup_all do
+     case Application.ensure_all_started(:quillex) do
+@@ -187,6 +188,71 @@
+         {:ok, context}
+       end
+     end
++  end
++
++  # QA B-199: a buffer marked "changed on disk" and then undone back to its
++  # saved text kept the old text for good, and Ctrl+S wrote it over the
++  # outside edit.
++  spex "Undoing back to the saved text after an outside change picks the change up",
++    description: "Type, outside write (marked), Ctrl+Z back to clean: reloads; Ctrl+S keeps it",
++    tags: [:files, :external_sync, :keyboard, :qa] do
++    scenario "Type a letter, another program rewrites the file, Ctrl+Z, Ctrl+S" do
++      given_ "an open file with one unsaved letter, then rewritten by another program", context do
++        path =
++          Path.join(System.tmp_dir!(), "quillex_b199_#{System.unique_integer([:positive])}.txt")
++
++        File.write!(path, "saved_text\n")
++        :ok = Quillex.TestHelpers.FileOpener.open_file(path)
++
++        on_exit(fn ->
++          case Enum.find(Quillex.Buffer.list(), &(&1.path == Path.expand(path))) do
++            nil -> :ok
++            ref -> Quillex.Buffer.close(ref, :discard)
++          end
++
++          File.rm(path)
++        end)
++
++        assert wait_until(fn -> ScriptInspector.rendered_text_contains?("saved_text") end)
++        RealKeys.letter("x", [])
++
++        assert wait_until(fn ->
++                 Enum.any?(Quillex.Buffer.list(), &(&1.path == Path.expand(path) and &1.dirty?))
++               end),
++               "setup: the letter did not make the buffer dirty"
++
++        File.write!(path, "outside_text\n")
++
++        assert wait_until(fn -> Query.text_visible?("unsaved edits preserved") end),
++               "setup: the outside write was never noticed"
++
++        {:ok, Map.put(context, :path, path)}
++      end
++
++      when_ "we press Ctrl+Z, back to the saved text", context do
++        RealKeys.letter("z", [:ctrl])
++        {:ok, context}
++      end
++
++      then_ "the buffer follows the disk, as a clean buffer does", context do
++        assert wait_until(fn -> ScriptInspector.rendered_text_contains?("outside_text") end),
++               "the clean buffer kept the old text: " <>
++                 inspect(Enum.filter(ScriptInspector.extract_rendered_text(), &(&1 =~ "_text")))
++
++        {:ok, context}
++      end
++
++      when_ "we press Ctrl+S", context do
++        RealKeys.letter("s", [:ctrl])
++        Process.sleep(500)
++        {:ok, context}
++      end
++
++      then_ "the disk still holds the outside edit", context do
++        assert File.read!(context.path) == "outside_text\n"
++        {:ok, context}
++      end
++    end
+   end
+ 
+   defp wait_until(fun, attempts \\ 30)

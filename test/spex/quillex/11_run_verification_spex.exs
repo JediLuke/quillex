@@ -84,6 +84,20 @@ defmodule Quillex.RunVerificationSpex do
     end
   end
 
+  defp wait_for_verify_item_gone(deadline) do
+    cond do
+      not String.contains?(Query.rendered_text(), "Verify File") ->
+        :gone
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        :still_open
+
+      true ->
+        Process.sleep(100)
+        wait_for_verify_item_gone(deadline)
+    end
+  end
+
   # Poll for a transient status-bar message with a bounded window. The status
   # message auto-clears after 5s and takes a render cycle to appear, so a
   # single immediate read races BOTH edges — under suite load (pipeline
@@ -132,7 +146,7 @@ defmodule Quillex.RunVerificationSpex do
       Process.sleep(400)
       # If the buffer was dirty, a dialog appeared — discard changes and close.
       if Query.text_visible?("Unsaved Changes") do
-        Probes.send_keys("d", [])
+        Probes.click_element("unsaved_prompt_btn_discard")
         Process.sleep(400)
       end
 
@@ -177,6 +191,10 @@ defmodule Quillex.RunVerificationSpex do
       end
 
       then_ "the menu is closed" do
+        # Asserted, not assumed: this step was a bare :ok (QA B-280).
+        assert wait_for_verify_item_gone(System.monotonic_time(:millisecond) + 1_500) == :gone,
+               "Escape left the File menu open: #{inspect(Query.rendered_text())}"
+
         :ok
       end
     end
@@ -357,6 +375,13 @@ defmodule Quillex.RunVerificationSpex do
 
       given_ "we delete the file from disk before running verification", context do
         File.rm!(context.deleted_path)
+
+        # Wait for the app's own notice of the deletion, as a user sees it
+        # before choosing Verify. Without it, a sync poll landing after the
+        # Verify click replaced Verify's status with this one (QA B-198).
+        assert await_status("deleted on disk") == :ok,
+               "setup: the deletion was never noticed: #{Query.rendered_text()}"
+
         {:ok, context}
       end
 
@@ -419,9 +444,25 @@ defmodule Quillex.RunVerificationSpex do
         {:ok, Map.put(context, :modified_path, modified_path)}
       end
 
-      given_ "we modify the file on disk without changing the buffer", context do
-        # Write different content to disk — the in-memory buffer still has the old content
-        File.write!(context.modified_path, "Externally modified content — differs from buffer")
+      given_ "we type into the buffer, then modify the file on disk", context do
+        # A CLEAN buffer whose file changes reloads itself ("Reloaded … from
+        # disk"), leaving Verify nothing to report (QA B-182). An unsaved edit
+        # keeps it from reloading, so the disk and the buffer really differ.
+        type_text("x")
+        Process.sleep(300)
+        # Written whole, by rename: File.write!/2 truncates first, and a sync
+        # poll reading the empty file announced the change once, then again
+        # for the full text after the Verify click, over Verify's status (QA B-258).
+        tmp_path = context.modified_path <> ".outside"
+        File.write!(tmp_path, "Externally modified content — differs from buffer")
+        File.rename!(tmp_path, context.modified_path)
+
+        # Wait for the app's own notice of the outside write, as a user sees it
+        # before choosing Verify. Without it, a sync poll landing after the
+        # Verify click replaced Verify's status with this one (QA B-198).
+        assert await_status("will_be_modified.txt changed on disk") == :ok,
+               "setup: the outside write was never noticed: #{Query.rendered_text()}"
+
         {:ok, context}
       end
 

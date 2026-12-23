@@ -1,0 +1,132 @@
+# Project replace with the query the rows were found with: DRAFT (shift 20261016-203501).
+# Written from code during a full spex run; NOT compiled, NOT tested, bug NOT reproduced yet.
+# Lead: ProjectSearchStore.do_replace/3 passes {view.query, search_opts(view)} = the query IN
+# THE BOX, but the rows (view.files) still answer the PREVIOUS query for 150 ms after every
+# keystroke / option toggle (restart_search keeps them, status :debouncing) and until the new
+# search's first partial arrives. With Regex on:
+#   * new query invalid ("needle(")  -> Search.found_at?/regex_at? `{:ok, _} = compile` MatchError
+#     in the STORE (disk files); Search.replacer MatchError in the BUFFER process (open files);
+#   * new query valid but not matching at the old spots ("needlex", or "" after clearing) ->
+#     Search.expand `[{^at, ^length} | _] = Regex.run(...)` MatchError in the BUFFER process
+#     (open buffer: unsaved edits?); disk files: rows reported as "changed on disk" (wrong).
+# Repro to try (mouse + keys): qa reset; open search/alpha.txt (tree), type an edit (dirty);
+#   pane ▸ (17,94); Regex toggle on; query `needle`; replace row: type X; wait for "of N";
+#   then `qa type x; qa click <alpha.txt row's Replace from qa clickables>` back to back;
+#   qa errors; qa buffers (did the dirty edit survive?). If one qa call is too slow for the
+#   150 ms window, the long-search window (sandboxed cwd is big) may still hit it.
+# Fix: remember {query, opts} with raw_files (raw_search), set from task_query when results
+# land; refresh_dirty and do_replace use it. Replace splices exactly the rows clicked.
+# Unit test: start the store, search `needle` (await_idle), set_query("needle(") and at once
+# replace_all("X") -> today crashes / after: alpha.txt rewritten with "X one" etc.
+# Rename B-??? in the comment to the filed id.
+# SIBLING (same family, also unreproduced): for an OPEN buffer, Search.replace_matches/4
+# (lib/buffers/core/search.ex:123) splices the store's occurrences BLIND; the disk path
+# filters them with Search.found_at?/4 first (B-104). Rows refresh only 400 ms after a buffer
+# edit (@dirty_debounce_ms), so type in the doc (shifting a match), then click that row's
+# Replace inside 400 ms -> the splice cuts into the text (regex off), or Search.expand
+# MatchError crashes the buffer process (regex on). Fix: filter with found_at? there too.
+--- a/lib/gui/radix_cache/project_search_store.ex
++++ b/lib/gui/radix_cache/project_search_store.ex
+@@ -199,6 +199,12 @@
+      %{
+        view: @initial,
+        raw_files: [],
++       # The {query, opts} `raw_files` were found with. For 150 ms after a
++       # keystroke, and for as long as the new search runs, the rows on screen
++       # answer the OLD query; a Replace splices those rows, so it must use
++       # their query too. With the box's query it re-ran a different (or
++       # invalid) regex over them and crashed (QA B-???).
++       raw_search: nil,
+        task: nil,
+        task_query: nil,
+        partial_ref: nil,
+@@ -298,8 +304,10 @@
+   def handle_cast(:refresh_dirty, %{view: %{root: nil}} = state), do: {:noreply, state}
+   def handle_cast(:refresh_dirty, %{view: %{query: ""}} = state), do: {:noreply, state}
+ 
+-  def handle_cast(:refresh_dirty, %{view: view} = state) do
+-    raw = Project.refresh_dirty(state.raw_files, view.root, view.query, backend_opts(view))
++  def handle_cast(:refresh_dirty, %{raw_search: nil} = state), do: {:noreply, state}
++
++  def handle_cast(:refresh_dirty, %{view: view, raw_search: {query, opts}} = state) do
++    raw = Project.refresh_dirty(state.raw_files, view.root, query, opts)
+     {:noreply, publish_visible(%{state | raw_files: raw}, view)}
+   end
+ 
+@@ -352,7 +360,8 @@
+   # pane draws these rows faded, under a "searching…" line, which is what a
+   # provisional answer should look like.
+   def handle_info({:partial_results, ref, partial}, %{partial_ref: ref} = state) do
+-    {:noreply, publish_visible(%{state | raw_files: partial}, state.view)}
++    {:noreply,
++     publish_visible(%{state | raw_files: partial, raw_search: state.task_query}, state.view)}
+   end
+ 
+   # A report from a search that has been superseded. Dropped, ref and all —
+@@ -392,19 +401,19 @@
+           {:ok, files} = result
+           elapsed = System.monotonic_time(:millisecond) - state.started_at
+ 
+-          %{state | task: nil, partial_ref: nil, raw_files: files}
++          %{state | task: nil, partial_ref: nil, raw_files: files, raw_search: state.task_query}
+           |> publish_visible(state.view, elapsed)
+ 
+         match?({:error, {:bad_pattern, _}}, result) ->
+           {:error, {:bad_pattern, message}} = result
+ 
+-          %{state | task: nil, partial_ref: nil, raw_files: []}
++          %{state | task: nil, partial_ref: nil, raw_files: [], raw_search: nil}
+           |> publish(%{state.view | files: [], status: :idle, error: message})
+ 
+         true ->
+           {:error, reason} = result
+ 
+-          %{state | task: nil, partial_ref: nil, raw_files: []}
++          %{state | task: nil, partial_ref: nil, raw_files: [], raw_search: nil}
+           |> publish(%{state.view | files: [], status: {:error, reason}})
+       end
+ 
+@@ -461,7 +470,7 @@
+   defp run_search_now(%{view: %{query: "", root: _}} = state) do
+     state = cancel_task(state)
+ 
+-    %{state | raw_files: []}
++    %{state | raw_files: [], raw_search: nil}
+     |> publish(%{state.view | files: [], filename_matches: [], status: :idle})
+     |> notify_waiters()
+   end
+@@ -550,8 +559,14 @@
+   defp do_replace(state, [], _replacement), do: state
+ 
+   defp do_replace(state, files, replacement) do
++    {query, opts} = state.raw_search
++
+     {:ok, %{files: n_files, matches: n_matches, skipped: n_skipped, failed: failed}} =
+-      Project.replace_matches(files, replacement, {state.view.query, search_opts(state.view)})
++      Project.replace_matches(
++        files,
++        replacement,
++        {query, Keyword.take(opts, [:case_sensitive, :regex])}
++      )
+ 
+     replaced =
+       "Replaced #{n_matches} #{plural(n_matches, "match", "matches")} in #{n_files} #{plural(n_files, "file", "files")}"
+# ---- Draft unit test (append to test/search/project_search_test.exs; NOT run) ----
+#  # QA B-???: for 150 ms after a keystroke (and until the new search's first
+#  # partial) the rows still answer the LAST query. A Replace in that window
+#  # splices those rows, so it must use their query, not the one in the box.
+#  test "a replace before the new query's search runs uses the rows' own query", %{root: root} do
+#    ProjectSearchStore.set_root(root)
+#    ProjectSearchStore.set_option(:regex, true)
+#    ProjectSearchStore.set_query("cat")
+#    :ok = ProjectSearchStore.await_idle()
+#    eventually(&(&1.files != []))
+#
+#    # Not a pattern: today the store re-runs it over the old rows and raises.
+#    ProjectSearchStore.set_query("cat(")
+#    ProjectSearchStore.replace_all("dog")
+#    :ok = ProjectSearchStore.await_idle()
+#
+#    assert File.read!(Path.join(root, "lib/a.ex")) == "the dog\nno match here\nTHE end — the\n"
+#    ProjectSearchStore.set_option(:regex, false)
+#  end

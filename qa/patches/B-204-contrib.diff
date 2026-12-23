@@ -1,0 +1,148 @@
+--- a/lib/components/text_field/reducer.ex
++++ b/lib/components/text_field/reducer.ex
+@@ -924,6 +924,26 @@
+     vertical_buffer_action(state, 1, :down, :shift in mods)
+   end
+ 
++  # Page Up/Down are Up/Down by a screenful, and a screenful is a count of
++  # ROWS: under word wrap a long line is several, a folded block is one. The
++  # host used to page by source lines, which under a fold landed the caret
++  # inside a folded body and under wrap skipped text never shown (QA B-204).
++  def input_to_buffer_action(
++        %State{focused: true} = state,
++        {:key, {:key_pageup, key_state, mods}}
++      )
++      when key_state > 0 do
++    vertical_buffer_action(state, -page_rows(state), :up, :shift in mods)
++  end
++
++  def input_to_buffer_action(
++        %State{focused: true} = state,
++        {:key, {:key_pagedown, key_state, mods}}
++      )
++      when key_state > 0 do
++    vertical_buffer_action(state, page_rows(state), :down, :shift in mods)
++  end
++
+   # Home/End keys. With Shift they extend the selection, like every other
+   # movement key.
+   #
+@@ -1308,14 +1328,16 @@
+ 
+   defp vertical_buffer_action(state, step, direction, shift?) do
+     if display_equals_source?(state) do
+-      if shift?, do: {:select_text, direction, 1}, else: {:move_cursor, direction, 1}
++      if shift?,
++        do: {:select_text, direction, abs(step)},
++        else: {:move_cursor, direction, abs(step)}
+     else
+       alias ScenicWidgets.TextField.Renderer
+ 
+       {row, goal} =
+         active_display(state) || Renderer.source_to_display_cursor(state, state.cursor)
+ 
+-      target_row = step_over_fold_summary(state, row + step, step)
++      target_row = display_step_target(state, row, step)
+       in_document? = target_row >= 1 and target_row <= Renderer.display_row_count(state)
+ 
+       {cursor, landed_row} =
+@@ -1734,6 +1756,28 @@
+     end
+   end
+ 
++  # A row (Up/Down) refuses to leave the document; a page (Page Up/Down) stops
++  # at its first or last row, as Sublime's does. Either way a fold summary is
++  # stepped over in the direction of travel: it is a row on screen with no
++  # text to put the caret on.
++  defp display_step_target(state, row, step) when abs(step) == 1,
++    do: step_over_fold_summary(state, row + step, step)
++
++  defp display_step_target(state, row, step) do
++    last = ScenicWidgets.TextField.Renderer.display_row_count(state)
++    target = (row + step) |> max(1) |> min(last)
++    dir = if step > 0, do: 1, else: -1
++    stepped = step_over_fold_summary(state, target, dir)
++
++    if stepped >= 1 and stepped <= last,
++      do: stepped,
++      else: step_over_fold_summary(state, target, -dir)
++  end
++
++  # A page is the rows the frame shows.
++  defp page_rows(%State{frame: frame} = state),
++    do: max(1, trunc(frame.size.height / State.line_height(state)))
++
+   # A folded header's "… N lines" row maps back to the header: a move onto it
+   # went nowhere, and passing a fold took two presses of Down (QA B-190).
+   defp step_over_fold_summary(state, target_row, step) do
+--- a/test/components/text_field_display_move_test.exs
++++ b/test/components/text_field_display_move_test.exs
+@@ -99,4 +99,68 @@
+     {:noop, moved} = Reducer.process_input(state, {:key, {:key_down, 1, []}})
+     assert moved.cursor == {4, 1}
+   end
++
++  # QA B-204: Page Up/Down are Up/Down by a screenful of ROWS. The host used
++  # to page by source lines, landing the caret inside a folded body.
++  # 30 blocks of `def / a / b / end`, every def folded: each block draws as
++  # header, "… 2 lines", end, so block k's rows are 2+3k, 3+3k and 4+3k.
++  @blocks ["defmodule Big do"] ++
++            Enum.flat_map(0..29, &["  def f#{&1} do", "    a", "    b", "  end"]) ++ ["end"]
++  @headers Enum.map(0..29, &(2 + 4 * &1))
++
++  # 304 / 16 px: a page is 19 rows.
++  defp paged_state(cursor) do
++    folded_state(@blocks, @headers, :store_backed)
++    |> Map.put(:frame, Frame.new(%{pin: {0, 0}, size: {500, 304}}))
++    |> Map.put(:cursor, cursor)
++  end
++
++  test "Page Down over folds counts rows and steps over a summary it lands on" do
++    # Row 2 + 19 = row 21, block 6's summary: the caret goes on to its `end`.
++    {_state, down} = press(paged_state({2, 1}), :key_pagedown)
++    assert down == {:set_cursor, {29, 1}}
++  end
++
++  test "Page Up over folds lands on a drawn line, never in a folded body" do
++    # The last line is row 92; 92 - 19 = row 73, block 23's `end`.
++    {_state, up} = press(paged_state({122, 1}), :key_pageup)
++    assert up == {:set_cursor, {97, 1}}
++  end
++
++  test "Page Down near the end stops on the last row; Shift selects" do
++    {_state, down} = press(paged_state({106, 1}), :key_pagedown, [:shift])
++    assert down == {:select_to, {122, 1}}
++  end
++
++  test "Page Down under word wrap moves a screen of rows, not of lines" do
++    state = wrapped_state(Enum.map(1..40, &("L#{&1} " <> String.duplicate("word ", 40))))
++    {moved, {:set_cursor, {line, _} = cursor}} = press(state, :key_pagedown)
++
++    # 300 / 16 px: 18 rows down from row 1. Paging by lines would reach line 19.
++    assert moved.goal_display_col == {cursor, {19, 1}}
++    assert line > 1 and line < 19
++  end
++
++  test "without wrap or folds the store pages, by the rows the frame shows" do
++    state =
++      State.new(%{
++        id: :editor,
++        frame: Frame.new(%{pin: {0, 0}, size: {500, 304}}),
++        initial_text: Enum.map_join(1..60, "\n", &"line #{&1}"),
++        wrap_mode: :none,
++        input_mode: :store_backed,
++        font: %{
++          name: :ibm_plex_mono,
++          size: 16,
++          path: Path.expand("../../assets/fonts/IBMPlexMono-Regular.ttf", __DIR__)
++        }
++      })
++      |> Map.put(:focused, true)
++
++    assert Reducer.input_to_buffer_action(state, {:key, {:key_pagedown, 1, []}}) ==
++             {:move_cursor, :down, 19}
++
++    assert Reducer.input_to_buffer_action(state, {:key, {:key_pageup, 1, [:shift]}}) ==
++             {:select_text, :up, 19}
++  end
+ end

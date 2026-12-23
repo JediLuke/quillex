@@ -1,0 +1,70 @@
+# B-084 staged by shift 20261016-042501 (NOT applied). Contrib fix, then spex 109's 2nd spex.
+--- a/lib/components/text_field/text_field.ex
++++ b/lib/components/text_field/text_field.ex
+@@ -366,7 +366,9 @@
+         # Scenic has already transformed pointer coordinates into the
+         # component's local space. Subtracting frame.pin here made gutter
+         # controls work only when the TextField happened to sit at {0, 0}.
+-        if x >= 0 and x <= state.line_number_width do
++        # The y bound too: a click on the first tab's left edge folded the
++        # document's top line (QA B-084).
++        if x <= state.line_number_width and point_in_frame?(state.frame, x, y) do
+           local_y = y + state.scroll.offset_y
+           display_line = max(1, div(max(trunc(local_y), 0), State.line_height(state)) + 1)
+           source_line = Renderer.display_to_source_line(state, display_line)
+@@ -729,7 +731,7 @@
+ 
+   defp handle_fold_hover(input, scene, state, x, y) do
+     hover_line =
+-      if x >= 0 and x <= state.line_number_width do
++      if x <= state.line_number_width and point_in_frame?(state.frame, x, y) do
+         local_y = y + state.scroll.offset_y
+         display_line = max(1, div(max(trunc(local_y), 0), State.line_height(state)) + 1)
+         source_line = Renderer.display_to_source_line(state, display_line)
+--- a/test/spex/quillex/109_tab_right_click_skips_gutter_menu_spex.exs
++++ b/test/spex/quillex/109_tab_right_click_skips_gutter_menu_spex.exs
+@@ -88,4 +88,44 @@
+     end
+   end
+ 
++  # The left-click guard had the same x-only test: a click on the first
++  # tab's left edge also toggled the fold of the document's top line (QA B-084).
++  spex "Left-click on the first tab's left edge",
++    description: "Click the tab bar above the gutter, come back, click line 2",
++    tags: [:mouse, :tabs, :gutter, :folding] do
++    scenario "The document's top line is not folded" do
++      given_ "a foldable document, active, behind an earlier first tab", context do
++        {:ok, ref} =
++          Quillex.Buffer.new(%{
++            name: "gutter-fold.ex",
++            data: ["defmodule A do", "  def a do", "    1", "  end", "end", "after"]
++          })
++
++        :ok = Quillex.Buffer.activate(ref)
++        on_exit(fn -> Quillex.Buffer.close(ref, :discard) end)
++        Process.sleep(500)
++        {:ok, Map.put(context, :ref, ref)}
++      end
++
++      when_ "the user clicks the first tab at its left edge, then comes back", context do
++        %{y: fy} = SemanticHelpers.get_buffer_frame()
++        Probes.click(1, div(fy, 2))
++        Process.sleep(400)
++        :ok = Quillex.Buffer.activate(context.ref)
++        Process.sleep(500)
++        {:ok, context}
++      end
++
++      then_ "a click on the second row puts the caret on line 2", context do
++        # Folded, line 1 hides lines 2..5 and the second row is line 6.
++        {x, y} = point(2, 150)
++        Probes.click(x, y)
++
++        assert wait_until(fn -> match?({2, _}, snapshot(context.ref).cursor) end),
++               "line 1 was folded by the tab click: caret #{inspect(snapshot(context.ref).cursor)}"
++
++        {:ok, context}
++      end
++    end
++  end
+ end

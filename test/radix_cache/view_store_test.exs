@@ -15,6 +15,20 @@ defmodule Quillex.RadixCache.ViewStoreTest do
     ViewStore.sync()
   end
 
+  test "the find options are set and reset through the store" do
+    ViewStore.set_search_opts(case_sensitive: true, regex: true)
+    ViewStore.sync()
+
+    assert wait_for_view(&(&1.search_opts[:regex] == true)).search_opts ==
+             [case_sensitive: true, regex: true]
+
+    ViewStore.reset_search_opts()
+    ViewStore.sync()
+
+    assert wait_for_view(&(&1.search_opts[:regex] == false)).search_opts ==
+             [case_sensitive: false, regex: false]
+  end
+
   test "guide toggles and chrome zoom publish through ViewStore" do
     view = ViewStore.get_state()
     ViewStore.toggle_current_line_highlight()
