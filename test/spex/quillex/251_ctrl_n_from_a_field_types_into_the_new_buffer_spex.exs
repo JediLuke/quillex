@@ -101,7 +101,8 @@ defmodule Quillex.CtrlNFromAFieldTypesIntoTheNewBufferSpex do
         assert wait_for_lines(["abc"]),
                "the new buffer holds #{inspect(active_lines())}: the keys stayed in the pane"
 
-        refute Query.text_visible?("zqxabc"), "abc was typed into the project query"
+        # In two parts, or the search for zqx finds this line and draws it.
+        refute Query.text_visible?("zqx" <> "abc"), "abc was typed into the project query"
         {:ok, context}
       end
     end

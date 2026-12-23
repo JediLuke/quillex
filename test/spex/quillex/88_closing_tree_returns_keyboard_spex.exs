@@ -45,6 +45,8 @@ defmodule Quillex.ClosingTreeReturnsKeyboardSpex do
 
     cwd
     |> File.ls!()
+    # Hidden directories have no row, but `.git` is on screen inside `.gitignore`.
+    |> Enum.reject(&String.starts_with?(&1, "."))
     |> Enum.filter(&(File.dir?(Path.join(cwd, &1)) and String.length(&1) in 4..14))
     |> Enum.sort()
     |> Enum.find(&String.contains?(rendered, &1))

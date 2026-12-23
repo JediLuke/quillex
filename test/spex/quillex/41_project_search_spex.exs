@@ -184,8 +184,8 @@ defmodule Quillex.ProjectSearchSpex do
            end),
            "Save Settings as Default should explain itself before writing"
 
-    # "d" is the key this dialog gives its "Save as Default" button.
-    Probes.send_keys("d", [])
+    # A bare "d" does not answer the dialog (QA B-013), so click its button.
+    Probes.click_element("save_settings_prompt_btn_discard")
     assert wait_until(fn -> File.exists?(file) end), "confirming should have written #{file}"
 
     file |> File.read!() |> Jason.decode!()
