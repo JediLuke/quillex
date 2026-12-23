@@ -109,8 +109,8 @@ defmodule Quillex.RadixCache.DiffStoreTest do
     {ref, view} = show(scratch, "a.txt")
 
     assert view.right == %{
-             label: "Working copy",
              editable?: true,
+             revision: nil,
              buffer_uuid: ref.uuid,
              line_ending: :lf,
              final_newline?: true
@@ -288,17 +288,51 @@ defmodule Quillex.RadixCache.DiffStoreTest do
     view = wait_for("gone.txt", {:unshowable, :absent})
     assert eventually(fn -> base_document().uuid == view.left.buffer_uuid end)
     assert base_document().data == ["was here", ""]
+  end
 
-    VcsStore.set_target("main")
-    VcsStore.await_idle()
-    open(scratch, "a.txt")
+  test "two revisions: the target is a read-only tab, there for as long as it is", context do
+    %{scratch: scratch} = context
+    ScratchRepo.add_all(scratch)
+    ScratchRepo.commit(scratch, "all of it")
+    mine = open(scratch, "same.txt")
+    before = Enum.map(Quillex.Buffer.list(), & &1.uuid)
+
+    VcsStore.set_target("work")
     VcsStore.select("a.txt")
-    wait_for("a.txt", {:unshowable, :not_the_working_copy})
+    view = wait_for("a.txt", :ready)
+    short = view.right.revision.short
+    refute view.right.editable?
+    assert view.target == "#{short} · work"
+    assert view.change_starts == [{2, 2}, {4, 4}]
 
-    assert decorations(:main) == nil
-    VcsStore.set_target(:working_copy)
-    VcsStore.await_idle()
+    tab = Quillex.Buffer.active()
+    assert %{name: name, path: nil, read_only?: true} = tab
+    assert name == "a.txt (#{short})"
+    assert view.right.buffer_uuid == tab.uuid
+    assert edit(tab, [{:insert, "x", :at_cursor}]) == {:error, :read_only}
+
+    # The next file takes the tab over; one that is not there has none.
+    VcsStore.select("crlf.txt")
+    wait_for("crlf.txt", :ready)
+    assert length(Quillex.Buffer.list()) == length(before) + 1
+    VcsStore.select("gone.txt")
+    assert wait_for("gone.txt", {:unshowable, :absent}).target == "#{short} · work"
+    assert Enum.map(Quillex.Buffer.list(), & &1.uuid) == before
+    VcsStore.select("binary")
+    assert wait_for("binary", {:unshowable, :binary}).sizes == {2, 2}
+
+    # Closed by hand it stays closed until it is asked for.
+    VcsStore.select("a.txt")
     wait_for("a.txt", :ready)
+    :ok = Quillex.Buffer.close(Quillex.Buffer.active())
+    wait_for("a.txt", :waiting)
+    DiffStore.show_target("a.txt")
+    wait_for("a.txt", :ready)
+
+    VcsStore.leave()
+    eventually(fn -> DiffStore.get_state().state == :none end)
+    assert Enum.map(Quillex.Buffer.list(), & &1.uuid) == before
+    assert eventually(fn -> Quillex.Buffer.active().uuid == mine.uuid end)
   end
 
   test "a deleted file's base is all removals", %{scratch: scratch} do
@@ -329,7 +363,7 @@ defmodule Quillex.RadixCache.DiffStoreTest do
     Scenic.PubSub.subscribe(Sources.diff_shown())
     {ref, view} = show(scratch, "a.txt")
     shown = Scenic.PubSub.get(Sources.diff_shown())
-    assert shown == Map.take(view, [:path, :state, :left, :right, :sizes])
+    assert shown == Map.take(view, [:path, :state, :target, :left, :right, :sizes])
     # Every earlier one has been taken once this one has.
     receive_shown(shown)
 

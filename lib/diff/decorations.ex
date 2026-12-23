@@ -35,6 +35,15 @@ defmodule Quillex.Diff.Decorations do
     end)
   end
 
+  @doc "Mark `{from, to_exclusive}` spans of a line, if there are any."
+  @spec ranges(t(), pos_integer(), [{non_neg_integer(), pos_integer()}], kind()) :: t()
+  def ranges(%__MODULE__{} = decorations, _line, [], _kind), do: decorations
+
+  def ranges(%__MODULE__{} = decorations, line, spans, kind) do
+    spans = for {from, to} <- spans, do: {from, to, kind}
+    %{decorations | ranges: Map.put(decorations.ranges, line, spans)}
+  end
+
   @doc "Put `count` blank rows before `line`."
   @spec fill(t(), pos_integer(), non_neg_integer()) :: t()
   def fill(%__MODULE__{} = decorations, _line, 0), do: decorations

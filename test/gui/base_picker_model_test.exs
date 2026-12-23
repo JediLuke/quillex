@@ -43,7 +43,7 @@ defmodule Quillex.GUI.BasePickerModelTest do
   end
 
   defp build(vcs, picker \\ %{}),
-    do: Model.build(vcs, Map.merge(Model.new(), picker), now: @now)
+    do: Model.build(vcs, Map.merge(Model.new(:base), picker), now: @now)
 
   defp ids(model), do: Enum.map(model.rows, & &1.id)
   defp row(model, id), do: Enum.find(model.rows, &(&1.id == id))
@@ -114,6 +114,32 @@ defmodule Quillex.GUI.BasePickerModelTest do
     assert Model.revision(loaded(), {:branch, "half"}) == "half"
     assert Model.revision(loaded(), {:suggested, "HEAD"}) == "HEAD"
     assert Model.revision(loaded(), {:typed, "HEAD~3"}) == "HEAD~3"
+  end
+
+  test "for the target the working copy is first, and it is the one in use" do
+    model = build(loaded(), Model.new(:target))
+    assert hd(model.header.lines).text == "Show the changes in"
+
+    assert [:suggested, {:suggested, "Working copy"}, {:suggested, "HEAD"}, :branch | _] =
+             ids(model)
+
+    assert model.selected_id == {:suggested, "Working copy"}
+    assert row(model, {:suggested, "Working copy"}).marker == :dot
+    assert row(model, {:branch, "main"}).marker == nil
+    assert Model.revision(loaded(), {:suggested, "Working copy"}) == :working_copy
+
+    other = put_in(loaded().comparison.target, "half")
+    assert row(build(other, Model.new(:target)), {:branch, "half"}).marker == :dot
+  end
+
+  test "a revision that was refused is said to be, until something else is typed" do
+    refused = %{side: :base, revspec: "mian", message: "'mian' does not name a revision"}
+    vcs = %{loaded() | refused: refused}
+    says = fn picker -> List.last(build(vcs, picker).header.lines) end
+
+    assert %{text: "'mian' does not name a revision", tone: :warning} = says.(%{filter: "mian"})
+    assert %{tone: :dim} = says.(%{filter: "mia"})
+    assert %{tone: :dim} = says.(%{Model.new(:target) | filter: "mian"})
   end
 
   test "while the names are read, and when they cannot be" do

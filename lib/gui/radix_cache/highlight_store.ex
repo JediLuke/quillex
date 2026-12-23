@@ -1,14 +1,19 @@
 defmodule Quillex.RadixCache.HighlightStore do
   @moduledoc """
-  The highlighting RadixCache store: token spans for the document the pane
-  shows, published on the retained `:radix_highlights` source as
+  The highlighting RadixCache store: token spans for the document a pane
+  shows, published on the pane's retained source (`source/1`) as
   `%{buffer_id: uuid, lines: Quillex.Highlight.lines() | nil}`.
+
+  There is one for each pane: the editor's, registered under this module's
+  name, and `HighlightStore.Base` for the left side of a comparison. The same
+  text is therefore given the same spans on both sides.
 
   Follows the pane source (`Quillex.RadixCache.PaneStore`), so it sees the
   same document the TextField does. Text changes are lexed off-process
   after a short debounce; results are cached per buffer by content hash, so
   switching back to a document is instant. `lines: nil` means "no lexer for
-  this file" and the pane draws plain text.
+  this file" and the pane draws plain text. A document that is of no file but a
+  revision of one (`source: %{revision_of: path}`) is lexed as that file.
   """
   use GenServer
 
@@ -17,22 +22,32 @@ defmodule Quillex.RadixCache.HighlightStore do
 
   @debounce_ms 120
 
-  def start_link(_opts), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
+  def child_spec(opts),
+    do: %{id: Keyword.fetch!(opts, :name), start: {__MODULE__, :start_link, [opts]}}
+
+  @doc "Start one pane's store: `:pane` and `:name` are required."
+  def start_link(opts) do
+    GenServer.start_link(__MODULE__, Keyword.fetch!(opts, :pane),
+      name: Keyword.fetch!(opts, :name)
+    )
+  end
 
   @doc "The retained source — what a TextField passes as `highlight_source`."
-  def source, do: Sources.highlights()
+  def source(pane \\ :main), do: Sources.highlights(pane)
 
   @doc "Synchronous heartbeat for tests: returns once no lex is pending or running."
-  def await_idle(timeout \\ 5_000), do: GenServer.call(__MODULE__, :await_idle, timeout)
+  def await_idle(server \\ __MODULE__, timeout \\ 5_000),
+    do: GenServer.call(server, :await_idle, timeout)
 
   # ── GenServer ──
 
-  def init(:ok) do
-    Scenic.PubSub.register(Sources.highlights())
-    Scenic.PubSub.subscribe(PaneStore.source())
+  def init(pane) when is_atom(pane) do
+    Scenic.PubSub.register(Sources.highlights(pane))
+    Scenic.PubSub.subscribe(PaneStore.source(pane))
 
     {:ok,
      %{
+       pane: pane,
        buffer_id: nil,
        lexer: nil,
        lines: [],
@@ -63,7 +78,7 @@ defmodule Quillex.RadixCache.HighlightStore do
 
       lexer == nil ->
         state = state |> cancel_debounce() |> cancel_task()
-        publish(uuid, nil)
+        publish(state, uuid, nil)
         {:noreply, %{state | buffer_id: uuid, lexer: nil, lines: lines, hash: hash}}
 
       true ->
@@ -71,7 +86,7 @@ defmodule Quillex.RadixCache.HighlightStore do
 
         case Map.get(state.cache, uuid) do
           {^hash, spans} ->
-            publish(uuid, spans)
+            publish(state, uuid, spans)
             {:noreply, state}
 
           _ ->
@@ -96,9 +111,8 @@ defmodule Quillex.RadixCache.HighlightStore do
 
   def handle_info({ref, {uuid, hash, spans}}, %{task: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
-    publish(uuid, spans)
-    cache = Map.put(state.cache, uuid, {hash, spans})
-    {:noreply, notify_waiters(%{state | task: nil, cache: cache})}
+    publish(state, uuid, spans)
+    {:noreply, notify_waiters(%{state | task: nil, cache: remember(state, uuid, {hash, spans})})}
   end
 
   def handle_info({ref, _late}, state) when is_reference(ref) do
@@ -108,7 +122,7 @@ defmodule Quillex.RadixCache.HighlightStore do
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{task: %Task{ref: ref}} = state) do
     # A lexer that raised on this text: draw it plain rather than retry forever.
-    publish(state.buffer_id, nil)
+    publish(state, state.buffer_id, nil)
     {:noreply, notify_waiters(%{state | task: nil})}
   end
 
@@ -142,11 +156,15 @@ defmodule Quillex.RadixCache.HighlightStore do
 
   defp notify_waiters(state), do: state
 
+  # A base document is not coming back once another is shown: PaneStore.show/2.
+  defp remember(%{pane: :base}, _uuid, _found), do: %{}
+  defp remember(%{cache: cache}, uuid, found), do: Map.put(cache, uuid, found)
+
   defp source_path(%{filepath: path}) when is_binary(path), do: path
+  defp source_path(%{revision_of: path}), do: path
   defp source_path(_), do: nil
 
   # The single commit point.
-  defp publish(uuid, lines) do
-    Scenic.PubSub.publish(Sources.highlights(), %{buffer_id: uuid, lines: lines})
-  end
+  defp publish(%{pane: pane}, uuid, lines),
+    do: Scenic.PubSub.publish(Sources.highlights(pane), %{buffer_id: uuid, lines: lines})
 end

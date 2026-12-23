@@ -1,6 +1,7 @@
 defmodule Quillex.GUI.BasePickerModel do
   @moduledoc """
-  What the "Compare against" dialog shows: the model `ScenicWidgets.RowPane`
+  What the dialog that asks for one side of the comparison shows, the base
+  ("Compare against") or the target ("Show the changes in"): the model `ScenicWidgets.RowPane`
   draws, made of a `Quillex.RadixCache.VcsStore` snapshot (whose `refs` are the
   names git knows) and the picker's own state. Pure.
 
@@ -14,8 +15,14 @@ defmodule Quillex.GUI.BasePickerModel do
 
   @sections [suggested: "SUGGESTED", branch: "BRANCHES", remote: "REMOTE BRANCHES", tag: "TAGS"]
 
-  @doc "The picker as it opens."
-  def new, do: %{filter: "", collapsed: MapSet.new()}
+  @working_copy "Working copy"
+
+  @doc """
+  The picker as it opens, for `:base` or `:target`. `trying` is the revision
+  that was typed and is being looked up.
+  """
+  def new(side) when side in [:base, :target],
+    do: %{side: side, filter: "", collapsed: MapSet.new(), trying: nil}
 
   @doc "Shut a section, or open it."
   def toggle(%{collapsed: collapsed} = picker, section) do
@@ -23,25 +30,27 @@ defmodule Quillex.GUI.BasePickerModel do
     %{picker | collapsed: change.(collapsed, section)}
   end
 
-  @doc "The revision a row stands for, as git is to be given it."
+  @doc "The revision a row stands for, as git is to be given it, or `:working_copy`."
   def revision(_vcs, {:typed, text}), do: text
   def revision(_vcs, {:suggested, "HEAD"}), do: "HEAD"
+  def revision(_vcs, {:suggested, @working_copy}), do: :working_copy
 
   def revision(%{refs: {:ok, %{refs: refs}}}, {_section, shown}),
     do: Enum.find(refs, &(printable(&1.name) == shown)).name
 
   @doc "`:now` is what the ages are counted from."
   def build(vcs, picker, opts) do
-    rows = rows(vcs, picker, Keyword.fetch!(opts, :now))
+    in_use = shown_name(Map.fetch!(vcs.comparison, picker.side))
+    rows = rows(vcs, picker, in_use, Keyword.fetch!(opts, :now))
 
     %{
       rows: rows,
-      selected_id: selected(rows, picker, vcs.comparison.base),
+      selected_id: selected(rows, picker, in_use),
       busy?: false,
       header: %{
         lines: [
-          %{text: "Compare against", tone: :heading, id: nil},
-          %{text: "Or type any revision: a commit id, HEAD~3, a tag", tone: :dim, id: nil}
+          %{text: title(picker.side), tone: :heading, id: nil},
+          advice(vcs.refused, picker)
         ],
         close?: true,
         filter: %{placeholder: "filter, or a revision…"},
@@ -50,6 +59,24 @@ defmodule Quillex.GUI.BasePickerModel do
       empty: if(rows == [], do: empty(vcs.refs))
     }
   end
+
+  defp title(:base), do: "Compare against"
+  defp title(:target), do: "Show the changes in"
+
+  # Until something else is typed, that this was not a revision.
+  defp advice(%{side: side, revspec: typed, message: message}, %{side: side, filter: filter}) do
+    if String.trim(filter) == typed,
+      do: %{text: message, tone: :warning, id: nil},
+      else: advice(nil, nil)
+  end
+
+  defp advice(_nothing_refused, _picker),
+    do: %{text: "Or type any revision: a commit id, HEAD~3, a tag", tone: :dim, id: nil}
+
+  # A side as its row is called; nil when there is none.
+  defp shown_name(nil), do: nil
+  defp shown_name(:working_copy), do: @working_copy
+  defp shown_name(revspec), do: printable(revspec)
 
   defp empty({:error, error}), do: %{text: error.message, action: nil}
   defp empty({:ok, _none}), do: %{text: "There is no branch or tag here.", action: nil}
@@ -60,7 +87,7 @@ defmodule Quillex.GUI.BasePickerModel do
   defp selected(rows, %{filter: ""}, base) do
     names = for %{kind: :leaf, id: {_, name} = id} <- rows, do: {name, id}
 
-    case List.keyfind(names, base && printable(base), 0, List.first(names)) do
+    case List.keyfind(names, base, 0, List.first(names)) do
       nil -> nil
       {_name, id} -> id
     end
@@ -73,9 +100,9 @@ defmodule Quillex.GUI.BasePickerModel do
     end
   end
 
-  defp rows(vcs, picker, now) do
+  defp rows(vcs, picker, in_use, now) do
     typed = String.trim(picker.filter)
-    named = named_rows(vcs, picker, String.downcase(typed), now)
+    named = named_rows(vcs, picker, in_use, String.downcase(typed), now)
     known? = Enum.any?(named, &match?(%{id: {_, ^typed}}, &1))
 
     if typed == "" or known?,
@@ -83,13 +110,13 @@ defmodule Quillex.GUI.BasePickerModel do
       else: named ++ [row({:typed, typed}, "Use '#{printable(typed)}'", ["as a revision"], false)]
   end
 
-  defp named_rows(%{refs: {:ok, names}} = vcs, picker, wanted, now) do
+  defp named_rows(%{refs: {:ok, names}}, picker, in_use, wanted, now) do
     Enum.flat_map(@sections, fn {section, title} ->
       # What a filter finds is shown, whatever was shut before it.
       open? = wanted != "" or not MapSet.member?(picker.collapsed, section)
 
       section
-      |> section_rows(names, vcs.comparison.base, now)
+      |> section_rows(picker.side, names, in_use, now)
       |> Enum.filter(fn %{id: {_, name}} -> String.contains?(String.downcase(name), wanted) end)
       |> case do
         [] -> []
@@ -98,9 +125,17 @@ defmodule Quillex.GUI.BasePickerModel do
     end)
   end
 
-  defp named_rows(_no_names, _picker, _wanted, _now), do: []
+  defp named_rows(_no_names, _picker, _in_use, _wanted, _now), do: []
 
-  defp section_rows(:suggested, %{refs: refs, behind: behind, default: default}, base, now) do
+  defp section_rows(:suggested, :target, _names, in_use, _now) do
+    for {name, note} <- [
+          {@working_copy, "the files as they are now"},
+          {"HEAD", "the last commit"}
+        ],
+        do: row({:suggested, name}, name, [note], in_use == name)
+  end
+
+  defp section_rows(:suggested, :base, %{refs: refs, behind: behind, default: default}, base, now) do
     started = for ref <- refs, ref.name == default, do: {ref, "where this branch started"}
 
     contained =
@@ -122,7 +157,7 @@ defmodule Quillex.GUI.BasePickerModel do
     names ++ [head]
   end
 
-  defp section_rows(kind, %{refs: refs}, base, now) do
+  defp section_rows(kind, _side, %{refs: refs}, base, now) do
     refs
     |> Enum.filter(&(&1.kind == kind))
     |> Enum.sort_by(& &1.committed_at, {:desc, DateTime})
@@ -138,7 +173,7 @@ defmodule Quillex.GUI.BasePickerModel do
 
   defp name_row(section, ref, notes, base) do
     name = printable(ref.name)
-    row({section, name}, name, notes, ref.name == base)
+    row({section, name}, name, notes, name == base)
   end
 
   defp row(id, label, notes, in_use?) do

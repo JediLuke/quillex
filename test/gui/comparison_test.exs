@@ -22,13 +22,14 @@ defmodule Quillex.GUI.ComparisonTest do
   end
 
   defp right(extra \\ %{}),
-    do: Map.merge(%{label: "Working copy", line_ending: :lf, final_newline?: true}, extra)
+    do: Map.merge(%{line_ending: :lf, final_newline?: true}, extra)
 
   defp diff(extra) do
     Map.merge(
       %{
         path: "lib/a.ex",
         state: :ready,
+        target: :working_copy,
         left: left(),
         right: right(),
         sizes: nil,
@@ -141,6 +142,13 @@ defmodule Quillex.GUI.ComparisonTest do
     test "a file that is gone has no changes to count" do
       gone = %{state: {:unshowable, :absent}, right: nil}
       assert working(gone) == {"Working copy · a.ex", ""}
+      assert Comparison.gone(diff(gone)) == "Deleted in the working copy"
+    end
+
+    test "a target that is a revision is named as the base is" do
+      other = %{target: "1234567 · feature/x"}
+      assert working(other) == {"1234567 · feature/x · a.ex", "No differences"}
+      assert Comparison.gone(diff(other)) == "Not in feature/x"
     end
   end
 
@@ -155,8 +163,13 @@ defmodule Quillex.GUI.ComparisonTest do
   end
 
   test "the refusal names the revision" do
-    assert Comparison.refusal(diff(%{})) ==
+    diff = diff(%{target: "1234567 · feature"})
+
+    assert Comparison.refusal(diff, :base) ==
              "This side is main as of a4465ae and cannot be edited"
+
+    assert Comparison.refusal(diff, :target) ==
+             "This side is feature as of 1234567 and cannot be edited"
   end
 
   test "it is quiet about a diff before there is one" do

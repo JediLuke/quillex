@@ -52,6 +52,9 @@ defmodule Quillex.RootScene do
   # Quillex.GUI.Components.Buffer component simply casts these up to it's
   # parent, which is this RootScene, which then processes the actions
 
+  # `Comparison.covered?/1`, for a function head.
+  defguardp is_covering(compare) when compare not in [:off, :both]
+
   def init(%Scenic.Scene{} = scene, _args, _opts) do
     # if there aren't any buffers, initialize a new (empty) buffer on startup
     # checking with BufferManager on startup is cruicial for recovering from GUI crashes
@@ -144,7 +147,7 @@ defmodule Quillex.RootScene do
          :base_picker_backdrop,
          %{assigns: %{state: %{vcs_picker: %{}}}} = scene
        ),
-       do: {:noreply, close_base_picker(scene)}
+       do: {:noreply, close_picker(scene)}
 
   defp route_input(
          {:key, {:key_g, 1, [:ctrl, :shift]}},
@@ -1057,17 +1060,25 @@ defmodule Quillex.RootScene do
     old_state = scene.assigns.state
     # Drawn, for the pane is told which keys are not its own; and only when
     # that changes, or every refresh would draw everything.
+    target_changed? = vcs.comparison.target != old_state.vcs.comparison.target
+
     scene =
-      if vcs.active? != old_state.vcs.active?,
+      if vcs.active? != old_state.vcs.active? or target_changed?,
         do: render_snapshot(scene, %{old_state | vcs: vcs}),
         else: assign(scene, state: %{old_state | vcs: vcs})
 
     replace_menus(scene, old_state)
 
     case {old_state.vcs.active?, vcs.active?} do
-      {false, true} -> {:noreply, enter_version_control(scene)}
-      {true, false} -> {:noreply, leave_version_control(scene)}
-      _unchanged -> {:noreply, scene |> select_if_new(old_state) |> put_changes() |> put_picker()}
+      {false, true} ->
+        {:noreply, enter_version_control(scene)}
+
+      {true, false} ->
+        {:noreply, leave_version_control(scene)}
+
+      _unchanged ->
+        scene = if old_state.vcs.changes == [], do: open_working_file(scene), else: scene
+        {:noreply, scene |> select_if_new(old_state) |> put_changes() |> put_picker()}
     end
   end
 
@@ -1540,13 +1551,10 @@ defmodule Quillex.RootScene do
 
   def handle_cast({:action, :toggle_version_control}, scene), do: toggle_version_control(scene)
 
-  def handle_cast({:action, :vcs_pick_base}, scene), do: {:noreply, open_base_picker(scene)}
+  def handle_cast({:action, :vcs_pick_base}, scene), do: {:noreply, open_picker(scene, :base)}
 
-  def handle_cast({:action, :vcs_pick_target}, scene) do
-    ViewStore.show_status("Choosing what to compare is not built yet", :info)
-
-    {:noreply, scene}
-  end
+  def handle_cast({:action, :vcs_pick_target}, scene),
+    do: {:noreply, open_picker(scene, :target)}
 
   # Buffer-list actions are store dispatches: BufferManager owns that state,
   # and the scene re-renders when the :radix_buffers snapshot arrives.
@@ -2099,6 +2107,11 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
+  def handle_event({:menu_value_changed, "vcs_sort", sort}, _from, scene) do
+    VcsStore.set_view(:sort, sort)
+    {:noreply, scene}
+  end
+
   @vcs_options %{
     "vcs_algorithm" => :algorithm,
     "vcs_whitespace" => :whitespace,
@@ -2218,7 +2231,14 @@ defmodule Quillex.RootScene do
         {:noreply, other_side(scene)}
 
       "vcs_base" ->
-        {:noreply, open_base_picker(scene)}
+        {:noreply, open_picker(scene, :base)}
+
+      "vcs_target" ->
+        {:noreply, open_picker(scene, :target)}
+
+      "vcs_swap_sides" ->
+        VcsStore.swap_sides()
+        {:noreply, scene}
 
       "file_nav" ->
         Quillex.RadixCache.ViewStore.toggle_file_nav()
@@ -2299,6 +2319,16 @@ defmodule Quillex.RootScene do
         {:noreply, scene}
     end
   end
+
+  # The document under a deleted or a binary file is asked for again. It is the
+  # active one already, so nothing else is going to say so.
+  def handle_event(
+        {:tab_selected, uuid},
+        _from,
+        %{assigns: %{state: %{compare: compare, active_buf: %{uuid: uuid}}}} = scene
+      )
+      when is_covering(compare),
+      do: {:noreply, scene |> select_active_change() |> uncover()}
 
   # Handle tab selection from TabBar
   def handle_event({:tab_selected, tab_id}, _from, scene) do
@@ -2455,6 +2485,14 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
+  # Only another revision's text is read-only on the right.
+  def handle_event({:read_only_edit_attempt, :buffer_pane, action}, _from, scene) do
+    case action do
+      :save -> do_save(scene)
+      _typing -> {:noreply, refuse_edit(scene, :target)}
+    end
+  end
+
   # What the base refuses and the working copy can do is done there; the rest
   # is typing, and is told where it went.
   def handle_event({:read_only_edit_attempt, :base_pane, action}, _from, scene) do
@@ -2472,8 +2510,7 @@ defmodule Quillex.RootScene do
       when elem(event, 0) == :row_pane do
     case event do
       {:row_pane, act, id} when act in [:activate, :preview] ->
-        VcsStore.set_base(BasePickerModel.revision(scene.assigns.state.vcs, id))
-        {:noreply, close_base_picker(scene)}
+        {:noreply, choose(scene, picker, id)}
 
       {:row_pane, :toggle, section} ->
         {:noreply, change_picker(scene, BasePickerModel.toggle(picker, section))}
@@ -2485,7 +2522,7 @@ defmodule Quillex.RootScene do
         clipboard_failed(scene, operation, reason)
 
       {:row_pane, leave} when leave in [:close, :escape] ->
-        {:noreply, close_base_picker(scene)}
+        {:noreply, close_picker(scene)}
     end
   end
 
@@ -2518,6 +2555,14 @@ defmodule Quillex.RootScene do
 
   def handle_event({:row_pane, :header, :base}, _from, scene),
     do: handle_cast({:action, :vcs_pick_base}, scene)
+
+  def handle_event({:row_pane, :header, :target}, _from, scene),
+    do: handle_cast({:action, :vcs_pick_target}, scene)
+
+  def handle_event({:row_pane, :header, :compare_directly}, _from, scene) do
+    VcsStore.set_mode(:direct)
+    {:noreply, scene}
+  end
 
   def handle_event({:row_pane, :header, :layout}, _from, scene) do
     layout = if VcsStore.get_state().view.layout == :list, do: :tree, else: :list
@@ -3105,9 +3150,6 @@ defmodule Quillex.RootScene do
             when state.show_unsaved_prompt or state.show_nav_delete_prompt or
                    state.show_save_replace_prompt or state.show_project_replace_prompt or
                    state.show_save_settings_prompt
-
-  # `Comparison.covered?/1`, for a function head.
-  defguardp is_covering(compare) when compare not in [:off, :both]
 
   # ── Go to Line ────────────────────────────────────────────────────────────
   #
@@ -4821,9 +4863,9 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
-  # ── What to compare against ──
+  # ── What to compare, and against what ──
 
-  defp open_base_picker(scene) do
+  defp open_picker(scene, side) do
     state = scene.assigns.state
 
     if state.vcs.repo == nil or Quillex.RootScene.Renderizer.modal_open?(state) do
@@ -4836,16 +4878,17 @@ defmodule Quillex.RootScene do
       gate_editors(scene, true)
       scene = clear_hover_under_modal(scene)
 
-      picker = Map.put(BasePickerModel.new(), :back_to, state.keyboard_owner)
+      picker = Map.put(BasePickerModel.new(side), :back_to, state.keyboard_owner)
       state = %{scene.assigns.state | vcs_picker: picker, keyboard_owner: :base_picker}
       graph = Quillex.RootScene.Renderizer.add_base_picker(scene.assigns.graph, state)
       scene |> assign(state: state, graph: graph) |> push_graph(graph)
     end
   end
 
-  defp close_base_picker(%{assigns: %{state: %{vcs_picker: nil}}} = scene), do: scene
+  defp close_picker(%{assigns: %{state: %{vcs_picker: nil}}} = scene), do: scene
 
-  defp close_base_picker(scene) do
+  defp close_picker(scene) do
+    VcsStore.stop_choosing()
     %{vcs_picker: %{back_to: owner}} = state = scene.assigns.state
     graph = Scenic.Graph.delete(scene.assigns.graph, :base_picker_dialog)
 
@@ -4853,6 +4896,19 @@ defmodule Quillex.RootScene do
     |> assign(state: %{state | vcs_picker: nil, base_asked: asked_still(state)}, graph: graph)
     |> push_graph(graph)
     |> grant_keyboard(owner)
+  end
+
+  # A name from the list is there. What was typed is looked up first, and the
+  # dialog waits for that: see put_picker/1.
+  defp choose(scene, %{side: side} = picker, {:typed, revspec}) do
+    VcsStore.choose(side, revspec)
+    change_picker(scene, %{picker | trying: revspec})
+  end
+
+  defp choose(scene, %{side: side}, id) do
+    revision = BasePickerModel.revision(scene.assigns.state.vcs, id)
+    if side == :base, do: VcsStore.set_base(revision), else: VcsStore.set_target(revision)
+    close_picker(scene)
   end
 
   # Asked and closed, it is not asked again until there has been a base.
@@ -4877,17 +4933,30 @@ defmodule Quillex.RootScene do
         not Quillex.RootScene.Renderizer.modal_open?(state)
 
     cond do
-      ask? -> scene |> assign(state: %{state | base_asked: lack}) |> open_base_picker()
+      ask? -> scene |> assign(state: %{state | base_asked: lack}) |> open_picker(:base)
       lack == nil and state.vcs.load == :idle -> assign(scene, state: %{state | base_asked: nil})
       true -> scene
     end
   end
 
-  # One that opened by itself goes when there is a base after all.
-  defp put_picker(%{assigns: %{state: %{vcs_picker: picker} = state}} = scene) do
-    if state.base_asked != nil and state.vcs.load == :idle and lacking_base(state) == nil,
-      do: close_base_picker(scene),
-      else: change_picker(scene, picker)
+  # What was typed is in use, or is refused and can be corrected. A dialog that
+  # opened by itself goes when there is a base after all.
+  defp put_picker(%{assigns: %{state: %{vcs_picker: picker, vcs: vcs} = state}} = scene) do
+    answered? = state.base_asked != nil and vcs.load == :idle and lacking_base(state) == nil
+
+    cond do
+      picker.trying != nil and Map.fetch!(vcs.comparison, picker.side) == picker.trying ->
+        close_picker(scene)
+
+      picker.trying != nil and vcs.refused != nil ->
+        change_picker(scene, %{picker | trying: nil})
+
+      answered? ->
+        close_picker(scene)
+
+      true ->
+        change_picker(scene, picker)
+    end
   end
 
   defp lacking_base(%{vcs: %{load: :idle, repo: repo, status: %{head: head}, comparison: now}})
@@ -4916,7 +4985,7 @@ defmodule Quillex.RootScene do
 
   # The sidebar goes last: see close_changes_once_off/1.
   defp leave_version_control(scene) do
-    scene = close_base_picker(scene)
+    scene = close_picker(scene)
     close_menu(scene)
 
     state = %{
@@ -4967,7 +5036,10 @@ defmodule Quillex.RootScene do
   defp active_path(%{active_buf: nil}), do: nil
   defp active_path(%{active_buf: buf}), do: buf.path
 
-  # The active file as the list names it, or nil if it is not in the list.
+  # The active file as the list names it, or nil if it is not in the list. With
+  # a revision for the target the list is not about the files in the editor.
+  defp active_change(%{vcs: %{comparison: %{target: revspec}}}) when is_binary(revspec), do: nil
+
   defp active_change(%{vcs: %{repo: repo, changes: changes}} = state) do
     with path when is_binary(path) and repo != nil <- active_path(state),
          {:ok, relative} <- Quillex.Buffer.PathIdentity.below(path, repo.root),
@@ -4991,10 +5063,36 @@ defmodule Quillex.RootScene do
         VcsStore.select(change.path)
         scene = assign(scene, state: %{scene.assigns.state | landing: nil, unopened: nil})
 
-        if ChangesPaneModel.openable?(change),
-          do: open_changed_file(scene, change.path, keyboard, at),
-          else: scene
+        cond do
+          vcs.comparison.target != :working_copy ->
+            show_changed_revision(scene, change, keyboard, at)
+
+          ChangesPaneModel.openable?(change) ->
+            open_changed_file(scene, change.path, keyboard, at)
+
+          true ->
+            scene
+        end
     end
+  end
+
+  # There is a list where there was none. If one was selected before, the target
+  # has just become the working copy, and that file may be in no tab.
+  defp open_working_file(%{assigns: %{state: %{vcs: vcs}}} = scene) do
+    change = vcs.selected && Enum.find(vcs.changes, &(&1.path == vcs.selected))
+
+    if vcs.active? and vcs.comparison.target == :working_copy and change != nil,
+      do: open_change(scene, ChangesPaneModel.row_id(change), :side_pane),
+      else: scene
+  end
+
+  # There is no file to open: DiffStore reads both sides, and has a tab for this.
+  defp show_changed_revision(scene, change, keyboard, at) do
+    DiffStore.show_target(change.path)
+    landing = if change.status != :deleted, do: %{path: change.path, at: at}
+    scene = assign(scene, state: %{scene.assigns.state | landing: landing})
+    scene = if keyboard == :buffer, do: grant_keyboard(scene, :buffer), else: scene
+    land(scene)
   end
 
   defp open_changed_file(scene, path, keyboard, at) do
@@ -5108,6 +5206,11 @@ defmodule Quillex.RootScene do
       else: assign(scene, state: %{state | landing: nil})
   end
 
+  # Not a tab the user chose: the comparison opened it, for what comes next.
+  defp uncover(%{assigns: %{state: %{active_buf: %{revision_of: path}}}} = scene)
+       when is_binary(path),
+       do: scene
+
   # A tab chosen while something else lies over the editor. A changed file is
   # selected in its place; for any other there is nothing to compare, and it
   # is what the user wants to see.
@@ -5186,8 +5289,8 @@ defmodule Quillex.RootScene do
 
   defp to_focused_side(scene, action), do: to_working(scene, action)
 
-  defp refuse_edit(scene) do
-    ViewStore.show_status(Comparison.refusal(scene.assigns.state.diff), :info)
+  defp refuse_edit(scene, side \\ :base) do
+    ViewStore.show_status(Comparison.refusal(scene.assigns.state.diff, side), :info)
     scene
   end
 

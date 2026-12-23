@@ -141,6 +141,70 @@ defmodule Quillex.RadixCache.VcsStoreTest do
     assert paths(view) == ["b.txt"]
   end
 
+  test "rows of two revisions are never shown as files of the working copy", %{scratch: scratch} do
+    ScratchRepo.write(scratch, "new.txt", "1\n")
+    entered(scratch)
+    VcsStore.set_target("main")
+    VcsStore.set_base("work")
+    assert paths(settled()) == ["b.txt"]
+
+    Scenic.PubSub.subscribe(Sources.vcs())
+    VcsStore.set_target(:working_copy)
+    assert "new.txt" in paths(settled())
+
+    lists =
+      for {{Scenic.PubSub, :data}, {_source, %{comparison: %{target: :working_copy}} = view, _}} <-
+            received([]),
+          do: paths(view)
+
+    assert [] in lists
+    refute ["b.txt"] in lists
+  end
+
+  test "a typed revision is looked up before it is used", %{scratch: scratch} do
+    before = entered(scratch)
+    VcsStore.choose(:base, "mian")
+    view = settled()
+
+    assert view.refused == %{
+             side: :base,
+             revspec: "mian",
+             message: "'mian' does not name a revision"
+           }
+
+    assert view.comparison == before.comparison
+    assert view.changes == before.changes
+
+    VcsStore.stop_choosing()
+    assert settled().refused == nil
+
+    VcsStore.choose(:base, "HEAD~1")
+    view = settled()
+    assert view.comparison.base == "HEAD~1"
+    assert view.refused == nil
+
+    VcsStore.choose(:target, "main")
+    assert settled().comparison.target == "main"
+  end
+
+  test "swapping the sides needs two revisions", %{scratch: scratch, main: main, fork: fork} do
+    entered(scratch)
+    VcsStore.set_base("main")
+    before = settled()
+    VcsStore.swap_sides()
+    assert settled() == before
+
+    VcsStore.set_target("work")
+    settled()
+    VcsStore.swap_sides()
+    view = settled()
+    assert {view.comparison.base, view.comparison.target} == {"work", "main"}
+    # What main did since the two parted, which is another question.
+    assert view.comparison.left.id == fork
+    assert view.comparison.right.id == main
+    assert paths(view) == ["b.txt"]
+  end
+
   test "an option that changes the comparison runs it again", %{scratch: scratch} do
     ScratchRepo.write(scratch, "new.txt", "1\n")
     ScratchRepo.write(scratch, "b.txt", "b  \n")
@@ -401,5 +465,13 @@ defmodule Quillex.RadixCache.VcsStoreTest do
     assert view.view.layout == :tree
     refute view.active?
     assert Exec.call_count() == calls
+  end
+
+  defp received(messages) do
+    receive do
+      message -> received([message | messages])
+    after
+      0 -> Enum.reverse(messages)
+    end
   end
 end

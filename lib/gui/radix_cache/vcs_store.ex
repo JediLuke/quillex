@@ -23,11 +23,12 @@ defmodule Quillex.RadixCache.VcsStore do
           mode: :since_branching | :direct,        # the mode IN FORCE, see below
           left: VCS.Revision | nil,      # the revision really on the left
           right: VCS.Revision | nil,     # nil when the target is the working copy
-          note: nil | {:no_common_ancestor | :shallow | :base_gone, map}
+          note: nil | {:no_common_ancestor | :shallow | :base_gone | :base_moved, map}
         },
         options: %{algorithm:, whitespace:, ignore_blank_lines:, intraline:,
                    renames:, include_untracked:},
-        view: %{layout: :list | :tree, filter:, sort:, collapsed: MapSet},
+        view: %{layout: :list | :tree, filter:, collapsed: MapSet,
+                sort: :path | :name | :status | :most_changed},
         changes: [VCS.Change],           # every one; filtering is the pane's job
         totals: %{files:, added:, removed:},
         load: :idle | :loading | {:error, VCS.Error},
@@ -37,11 +38,15 @@ defmodule Quillex.RadixCache.VcsStore do
             | :loading
             | {:ok, %{refs: [VCS.Ref], behind: %{name => commits},
                       default: name | nil}}     # the base when none is chosen
-            | {:error, VCS.Error}
+            | {:error, VCS.Error},
+        refused: nil                     # a typed revision; see choose/2
+            | %{side: :base | :target, revspec:, message:}
       }
 
   While `load` is `:loading`, `changes` and `comparison.left` are still the
-  previous answer, for the pane to fade.
+  previous answer, for the pane to fade. Not when the target has just become
+  the working copy: `changes` is then empty until the answer comes, for rows are
+  opened as files, and those of two revisions may not be on disk.
 
   When two histories share nothing, "since branching" has no meaning. The mode
   in the snapshot is then `:direct` and the note says why, so the comparison on
@@ -89,7 +94,8 @@ defmodule Quillex.RadixCache.VcsStore do
     load: :idle,
     selected: nil,
     touched: MapSet.new(),
-    refs: nil
+    refs: nil,
+    refused: nil
   }
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
@@ -109,7 +115,8 @@ defmodule Quillex.RadixCache.VcsStore do
     vcs_ignore_blank_lines: [:options, :ignore_blank_lines],
     vcs_intraline: [:options, :intraline],
     vcs_include_untracked: [:options, :include_untracked],
-    vcs_changes_view: [:view, :layout]
+    vcs_changes_view: [:view, :layout],
+    vcs_sort: [:view, :sort]
   }
 
   @doc """
@@ -127,8 +134,12 @@ defmodule Quillex.RadixCache.VcsStore do
 
   @doc "The snapshot's options as the diff engine takes them."
   @spec diff_options(map()) :: Options.t()
-  def diff_options(%{algorithm: _, whitespace: _, ignore_blank_lines: _} = options),
-    do: struct!(Options, Map.take(options, [:algorithm, :whitespace, :ignore_blank_lines]))
+  def diff_options(%{algorithm: _, whitespace: _, ignore_blank_lines: _, intraline: _} = options),
+    do:
+      struct!(
+        Options,
+        Map.take(options, [:algorithm, :whitespace, :ignore_blank_lines, :intraline])
+      )
 
   # ── Actions (casts — never block the GUI) ──
 
@@ -148,6 +159,20 @@ defmodule Quillex.RadixCache.VcsStore do
   @doc "What is compared with the base: `:working_copy`, or a revspec."
   def set_target(target) when is_binary(target) or target == :working_copy,
     do: GenServer.cast(__MODULE__, {:compare, %{target: target}})
+
+  @doc """
+  As `set_base/1` (`:base`) or `set_target/1` (`:target`), for a name somebody
+  typed: it is looked up first. One that names nothing changes nothing, and is
+  in `refused` with the reason.
+  """
+  def choose(side, revspec) when side in [:base, :target] and is_binary(revspec),
+    do: GenServer.cast(__MODULE__, {:choose, side, revspec})
+
+  @doc "Whoever was choosing has stopped: no lookup may change anything now."
+  def stop_choosing, do: GenServer.cast(__MODULE__, :stop_choosing)
+
+  @doc "The base for the target and the target for the base. Not with the working copy."
+  def swap_sides, do: GenServer.cast(__MODULE__, :swap_sides)
 
   @doc "Compare with the point the branch left the base, or with the base itself."
   def set_mode(mode) when mode in [:since_branching, :direct],
@@ -221,6 +246,8 @@ defmodule Quillex.RadixCache.VcsStore do
        mode: @initial.comparison.mode,
        task: nil,
        refs_task: nil,
+       # The name being looked up: {side, revspec, task}.
+       choice: nil,
        # What the running task was asked, and what the list on show answers.
        request: nil,
        answered: nil,
@@ -233,7 +260,7 @@ defmodule Quillex.RadixCache.VcsStore do
   @impl true
   def handle_call(:sync, _from, state), do: {:reply, :ok, state}
 
-  def handle_call(:await_idle, _from, %{task: nil, refs_task: nil} = state),
+  def handle_call(:await_idle, _from, %{task: nil, refs_task: nil, choice: nil} = state),
     do: {:reply, :ok, state}
 
   def handle_call(:await_idle, from, state),
@@ -247,11 +274,18 @@ defmodule Quillex.RadixCache.VcsStore do
   end
 
   def handle_cast(:leave, state) do
-    state = state |> cancel_task() |> cancel_refs() |> cancel_poll()
+    state = state |> cancel_task() |> cancel_refs() |> cancel_choice() |> cancel_poll()
 
     {:noreply,
      state
-     |> put_view(%{active?: false, load: :idle, selected: nil, touched: MapSet.new(), refs: nil})
+     |> put_view(%{
+       active?: false,
+       load: :idle,
+       selected: nil,
+       touched: MapSet.new(),
+       refs: nil,
+       refused: nil
+     })
      |> publish()
      |> notify_waiters()}
   end
@@ -262,9 +296,46 @@ defmodule Quillex.RadixCache.VcsStore do
   end
 
   def handle_cast({:compare, chosen}, state) do
-    comparison = Map.merge(state.view.comparison, chosen)
-    {:noreply, state |> put_view(%{comparison: comparison}) |> run_or_publish()}
+    before = state.view.comparison
+    comparison = Map.merge(before, chosen)
+
+    changes =
+      if comparison.target == :working_copy and before.target != :working_copy,
+        do: %{changes: [], totals: @no_totals},
+        else: %{}
+
+    {:noreply, state |> put_view(Map.put(changes, :comparison, comparison)) |> run_or_publish()}
   end
+
+  # Nothing to look it up in.
+  def handle_cast({:choose, _side, _revspec}, %{view: %{repo: nil}} = state),
+    do: {:noreply, state}
+
+  def handle_cast({:choose, side, revspec}, %{view: %{repo: repo}} = state) do
+    state = cancel_choice(state)
+
+    task =
+      Task.Supervisor.async_nolink(Quillex.VCS.TaskSupervisor, fn ->
+        repo.impl.resolve(repo, revspec)
+      end)
+
+    {:noreply, %{state | choice: {side, revspec, task}} |> put_view(%{refused: nil}) |> publish()}
+  end
+
+  def handle_cast(:stop_choosing, %{choice: nil, view: %{refused: nil}} = state),
+    do: {:noreply, state}
+
+  def handle_cast(:stop_choosing, state),
+    do:
+      {:noreply,
+       state |> cancel_choice() |> put_view(%{refused: nil}) |> publish() |> notify_waiters()}
+
+  def handle_cast(:swap_sides, %{view: %{comparison: %{base: base, target: target}}} = state)
+      when is_binary(base) and is_binary(target),
+      do: handle_cast({:compare, %{base: target, target: base}}, state)
+
+  # The working copy is no base for anything.
+  def handle_cast(:swap_sides, state), do: {:noreply, state}
 
   def handle_cast({:set_option, option, value}, state) do
     unchanged? = Map.fetch!(state.view.options, option) == value
@@ -338,6 +409,16 @@ defmodule Quillex.RadixCache.VcsStore do
      %{state | refs_task: nil} |> put_view(%{refs: result}) |> publish() |> notify_waiters()}
   end
 
+  def handle_info({ref, result}, %{choice: {side, revspec, %Task{ref: ref}}} = state) do
+    Process.demonitor(ref, [:flush])
+    state = %{state | choice: nil}
+
+    case result do
+      {:ok, _revision} -> handle_cast({:compare, %{side => revspec}}, state)
+      {:error, %Error{} = error} -> {:noreply, refuse(state, side, revspec, error)}
+    end
+  end
+
   def handle_info({ref, _late_result}, state) when is_reference(ref) do
     Process.demonitor(ref, [:flush])
     {:noreply, state}
@@ -353,7 +434,20 @@ defmodule Quillex.RadixCache.VcsStore do
     {:noreply, state |> publish() |> notify_waiters()}
   end
 
+  def handle_info(
+        {:DOWN, ref, :process, _pid, reason},
+        %{choice: {side, revspec, %Task{ref: ref}}} = state
+      ),
+      do: {:noreply, refuse(%{state | choice: nil}, side, revspec, crash(reason))}
+
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
+
+  defp refuse(state, side, revspec, error) do
+    state
+    |> put_view(%{refused: %{side: side, revspec: revspec, message: error.message}})
+    |> publish()
+    |> notify_waiters()
+  end
 
   defp crash(reason) do
     detail = Exception.format_exit(reason)
@@ -411,7 +505,8 @@ defmodule Quillex.RadixCache.VcsStore do
     with {:ok, status} <- repo.impl.status(repo),
          {:ok, base} <- base(request),
          {:ok, comparison} <- sides(request, base, status),
-         {:ok, changes} <- changes(request, comparison) do
+         {:ok, changes} <- changes(request, comparison),
+         {:ok, comparison} <- moved_on(repo, comparison, changes) do
       {:ok,
        %{
          repo: repo,
@@ -481,17 +576,44 @@ defmodule Quillex.RadixCache.VcsStore do
   defp fork_point(_repo, _base, nil), do: :none
   defp fork_point(repo, base, tip), do: repo.impl.fork_point(repo, base.id, tip.id)
 
+  defp to(%{right: nil}), do: :working_copy
+  defp to(%{right: right}), do: {:rev, right.id}
+
   defp changes(_request, %{left: nil}), do: {:ok, []}
 
   defp changes(%{repo: repo, options: options}, comparison) do
-    to = if comparison.right, do: {:rev, comparison.right.id}, else: :working_copy
-
-    repo.impl.changes(repo, {:rev, comparison.left.id}, to,
+    repo.impl.changes(repo, {:rev, comparison.left.id}, to(comparison),
       diff: diff_options(options),
       renames: options.renames,
       include_untracked: options.include_untracked
     )
   end
+
+  # The base can have moved so far on since the branch left it that what it has
+  # had for long is listed as this branch's doing (its work was squashed into the
+  # base, say, or the base's history was written again). Then that is said.
+  @far 200
+
+  defp moved_on(repo, %{mode: :since_branching, left: left, note: nil} = comparison, changes)
+       when left != nil do
+    with {:ok, commits} when commits > 0 <-
+           repo.impl.commits_since(repo, left.id, comparison.base),
+         {:ok, files} <- repo.impl.count_files(repo, {:rev, comparison.base}, to(comparison)) do
+      listed = Enum.count(changes, &(&1.status != :untracked))
+
+      if commits > @far or files * 10 < listed do
+        note = {:base_moved, %{base: comparison.base, commits: commits, files: files}}
+        {:ok, %{comparison | note: note}}
+      else
+        {:ok, comparison}
+      end
+    else
+      {:ok, 0} -> {:ok, comparison}
+      {:error, _error} = error -> error
+    end
+  end
+
+  defp moved_on(_repo, comparison, _changes), do: {:ok, comparison}
 
   # Files whose lines were not counted add nothing.
   defp totals(changes) do
@@ -507,7 +629,9 @@ defmodule Quillex.RadixCache.VcsStore do
   # ── Taking the answer ──
 
   defp put_answer(state, {:ok, found, fingerprint}) do
-    answered = {found.comparison.left, found.comparison.right, state.request.options}
+    # How a line's words are marked is no part of the question.
+    options = Map.delete(state.request.options, :intraline)
+    answered = {found.comparison.left, found.comparison.right, options}
 
     # Only the same question asked again can say that a file has changed.
     touched =
@@ -563,7 +687,7 @@ defmodule Quillex.RadixCache.VcsStore do
 
   # Options and the list's layout are the user's, not the repository's.
   defp start_over(state, folder) do
-    state = state |> cancel_task() |> cancel_refs()
+    state = state |> cancel_task() |> cancel_refs() |> cancel_choice()
 
     %{state | folder: folder, mode: @initial.comparison.mode, answered: nil, fingerprint: nil}
     |> put_view(%{@initial | options: state.view.options, view: state.view.view})
@@ -605,7 +729,14 @@ defmodule Quillex.RadixCache.VcsStore do
     %{state | refs_task: nil}
   end
 
-  defp notify_waiters(%{task: nil, refs_task: nil, waiters: waiters} = state) do
+  defp cancel_choice(%{choice: nil} = state), do: state
+
+  defp cancel_choice(%{choice: {_side, _revspec, task}} = state) do
+    Task.shutdown(task, :brutal_kill)
+    %{state | choice: nil}
+  end
+
+  defp notify_waiters(%{task: nil, refs_task: nil, choice: nil, waiters: waiters} = state) do
     Enum.each(waiters, &GenServer.reply(&1, :ok))
     %{state | waiters: []}
   end

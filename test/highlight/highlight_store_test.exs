@@ -5,6 +5,7 @@ defmodule Quillex.RadixCache.HighlightStoreTest do
 
   test "switching to a plain document cancels pending highlighted work" do
     state = %{
+      pane: :main,
       buffer_id: nil,
       lexer: nil,
       lines: [],

@@ -3,12 +3,15 @@ defmodule Quillex.Diff.Options do
   How two texts are compared: the line-matching method and what counts as a
   difference. The end-of-line character never does (a buffer's line ending is
   tracked and shown separately), so there is no option for it.
+
+  `intraline` is whether the words that differ in an edited line are looked for.
+  It changes nothing about which lines differ.
   """
 
   @algorithms [:patience, :histogram, :myers, :minimal]
   @whitespace [:all, :eol, :amount, :ignore]
 
-  defstruct algorithm: :patience, whitespace: :all, ignore_blank_lines: false
+  defstruct algorithm: :patience, whitespace: :all, ignore_blank_lines: false, intraline: true
 
   @type algorithm :: :patience | :histogram | :myers | :minimal
   @typedoc "`:all` shows every change; `:eol`, `:amount` and `:ignore` hide progressively more."
@@ -16,7 +19,8 @@ defmodule Quillex.Diff.Options do
   @type t :: %__MODULE__{
           algorithm: algorithm(),
           whitespace: whitespace(),
-          ignore_blank_lines: boolean()
+          ignore_blank_lines: boolean(),
+          intraline: boolean()
         }
 
   def algorithms, do: @algorithms

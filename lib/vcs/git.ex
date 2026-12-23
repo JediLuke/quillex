@@ -322,7 +322,26 @@ defmodule Quillex.VCS.Git do
     end
   end
 
+  @impl true
+  def commits_since(%Repo{} = repo, from, tip) do
+    # `^from tip` and not `from..tip`, whose ends could hold an option.
+    args = ["rev-list", "--count", "--end-of-options", tip, "^" <> from, "--"]
+
+    with {:ok, output} <- Exec.run(repo.root, args),
+         do: {:ok, output |> chomp() |> String.to_integer()}
+  end
+
   # ── Files ──
+
+  @impl true
+  def count_files(%Repo{} = repo, {:rev, from}, to) do
+    args =
+      ["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=dirty"] ++
+        ["--end-of-options", from] ++ to_revision(to) ++ ["--"]
+
+    with {:ok, output} <- Exec.run(repo.root, args, timeout: @changes_timeout_ms),
+         do: {:ok, output |> nul_separated() |> length()}
+  end
 
   @impl true
   def changes(%Repo{} = repo, {:rev, from}, to, opts) do

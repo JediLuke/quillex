@@ -4,7 +4,12 @@ defmodule Quillex.Diff do
   the texts may come from anywhere.
   """
 
-  alias Quillex.Diff.{Alignment, Decorations, Engine, Hunk, Options}
+  alias Quillex.Diff.{Alignment, Decorations, Engine, Hunk, Intraline, Options}
+
+  # What is worth looking into, in lines that face each other: a longer hunk
+  # was rewritten, not edited, and past the total nobody is reading word by word.
+  @max_hunk 200
+  @max_total 2_000
 
   @doc """
   Compare two documents, each a list of lines as a buffer holds it.
@@ -24,8 +29,37 @@ defmodule Quillex.Diff do
     with {:ok, hunks} <- engine.diff(text(left), text(right), all) do
       ignored = if options.ignore_blank_lines, do: blank_hunks(hunks, left, right), else: []
 
-      {:ok, Alignment.build(hunks, length(left), length(right), MapSet.new(ignored))}
+      aligned = Alignment.build(hunks, length(left), length(right), MapSet.new(ignored))
+      {:ok, if(options.intraline, do: mark_words(aligned, left, right), else: aligned)}
     end
+  end
+
+  # The lines of a hunk that face each other are the ones that are compared.
+  defp mark_words(aligned, left, right) do
+    {left, right} = {List.to_tuple(left), List.to_tuple(right)}
+
+    pairs =
+      for %Hunk{} = hunk <- aligned.hunks,
+          paired = min(hunk.old_count, hunk.new_count),
+          paired <= @max_hunk,
+          offset <- 0..(paired - 1)//1,
+          do: {hunk.old_start + offset, hunk.new_start + offset}
+
+    pairs
+    |> Enum.take(@max_total)
+    |> Enum.reduce(aligned, fn {old, new}, aligned ->
+      case Intraline.ranges(elem(left, old - 1), elem(right, new - 1)) do
+        :whole_line ->
+          aligned
+
+        {old_spans, new_spans} ->
+          %{
+            aligned
+            | left: Decorations.ranges(aligned.left, old, old_spans, :changed),
+              right: Decorations.ranges(aligned.right, new, new_spans, :changed)
+          }
+      end
+    end)
   end
 
   @doc """

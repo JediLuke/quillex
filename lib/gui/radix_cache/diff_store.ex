@@ -33,8 +33,9 @@ defmodule Quillex.RadixCache.DiffStore do
           final_newline?: boolean,
           buffer_uuid: uuid | nil      # what PaneStore.Base is showing
         },
-        right: nil | %{label:, editable?: true, buffer_uuid: uuid | nil,
-                       line_ending:, final_newline?:},
+        target: nil | :working_copy | "a4465ae · feature",  # what is on the right
+        right: nil | %{editable?: boolean, revision: VCS.Revision | nil,
+                       buffer_uuid: uuid | nil, line_ending:, final_newline?:},
         sizes: nil | {bytes | nil, bytes | nil},  # of a binary file; nil: not there
         hunks: [Diff.Hunk],
         change_starts: [{left_line, right_line}],
@@ -48,11 +49,9 @@ defmodule Quillex.RadixCache.DiffStore do
     * `:binary` - or not UTF-8, which the editor does not open either
     * `:too_large` - either side
     * `:submodule`, `:symlink`
-    * `:absent` - deleted in the working copy. The base is still loaded,
+    * `:absent` - deleted in the target. The base is still loaded,
       decorated and in `left.buffer_uuid`, so it can be shown by itself
     * `:path_not_text` - a file name the editor cannot open
-    * `:not_the_working_copy` - the target is a revision; there is no pane for
-      that side yet
 
   When only the base revision moves under a file already on show, the state
   stays `:ready` with the old diff until the new one is there, so the layout
@@ -63,10 +62,18 @@ defmodule Quillex.RadixCache.DiffStore do
   A read-only `Quillex.Buffer.Process` with no path, never registered with
   `BufferManager`: a cursor, selection, search and copy, but no tab and no
   save. This store starts and stops it, and tells `PaneStore.Base` to show it.
+
+  ## The target document
+
+  When the target is a revision, not the working copy, there is no document for
+  the editor to show, so this store opens one: a read-only buffer in a tab of
+  its own, which every command that acts on the open document can act on. There
+  is one tab for the whole comparison. Another file takes it over, and with the
+  comparison it goes, and the tab before it is in front again.
   """
   use GenServer
 
-  alias Quillex.Buffer.PathIdentity
+  alias Quillex.Buffer.{BufferManager, PathIdentity}
   alias Quillex.BufferSupervisor
   alias Quillex.Diff
   alias Quillex.Diff.Decorations
@@ -79,11 +86,12 @@ defmodule Quillex.RadixCache.DiffStore do
   @max_bytes 2_000_000
   @max_lines 50_000
 
-  @shown [:path, :state, :left, :right, :sizes]
+  @shown [:path, :state, :target, :left, :right, :sizes]
 
   @initial %{
     path: nil,
     state: :none,
+    target: nil,
     left: nil,
     right: nil,
     sizes: nil,
@@ -97,6 +105,13 @@ defmodule Quillex.RadixCache.DiffStore do
 
   @doc "The retained snapshot (instant ETS read)."
   def get_state, do: Scenic.PubSub.get(Sources.diff())
+
+  @doc """
+  Bring the tab of `path` at the target revision to the front, and open it again
+  if it was closed. Does nothing for a file that is not the one compared, or
+  when the target is the working copy.
+  """
+  def show_target(path) when is_binary(path), do: GenServer.cast(__MODULE__, {:show_target, path})
 
   @doc "Block until nothing is loading, comparing or waiting to (tests)."
   def await_idle(timeout \\ 5_000), do: GenServer.call(__MODULE__, :await_idle, timeout)
@@ -127,6 +142,10 @@ defmodule Quillex.RadixCache.DiffStore do
        options: nil,
        # The base document, once read: %{of: wanted, uuid:, lines:, ...}
        base: nil,
+       # The target document while the target is a revision, once read:
+       # %{ref:, path:, name:, text:}; and the tab that was in front before it.
+       target: nil,
+       back_to: nil,
        # The main pane's document while it is the wanted file, else nil.
        live: nil,
        # {uuid, source, wanted path} => is it the wanted file; see showing?/2.
@@ -140,12 +159,27 @@ defmodule Quillex.RadixCache.DiffStore do
 
   # A crash must not leave a base document running with nobody to stop it.
   @impl true
-  def terminate(_reason, %{base: %{uuid: uuid}}), do: BufferSupervisor.stop_buffer(uuid)
-  def terminate(_reason, _state), do: :ok
+  def terminate(_reason, state) do
+    close_target(state)
+    if state.base, do: BufferSupervisor.stop_buffer(state.base.uuid)
+  end
 
   @impl true
   def handle_call(:await_idle, from, state),
     do: {:noreply, notify_waiters(%{state | waiters: [from | state.waiters]})}
+
+  @impl true
+  def handle_cast({:show_target, path}, %{wanted: %{path: path}, target: %{} = target} = state) do
+    if tab_open?(target.ref) do
+      BufferManager.activate_buffer(target.ref)
+      {:noreply, state}
+    else
+      {:noreply, load(%{state | target: nil}, state.wanted)}
+    end
+  end
+
+  # The one asked for is on its way, or it is no revision.
+  def handle_cast({:show_target, _path}, state), do: {:noreply, state}
 
   # The comparison, the selection or an option changed; or nothing we follow did.
   @impl true
@@ -250,10 +284,12 @@ defmodule Quillex.RadixCache.DiffStore do
       path: path,
       old_path: change.old_path || path,
       revision: left,
+      right: comparison.right,
       base: comparison.base,
+      target: comparison.target,
       mode: comparison.mode,
       deleted?: change.status == :deleted,
-      unshowable: unshowable(change, comparison)
+      unshowable: unshowable(change)
     }
   end
 
@@ -264,19 +300,25 @@ defmodule Quillex.RadixCache.DiffStore do
   defp settled(%{path: path}, %{load: :loading}, %{path: path} = before), do: before
   defp settled(wanted, _vcs, _before), do: wanted
 
-  defp unshowable(change, comparison) do
+  defp unshowable(change) do
     cond do
       Change.submodule?(change) -> :submodule
       Change.symlink?(change) -> :symlink
       change.binary? -> :binary
       not String.valid?(change.path) -> :path_not_text
-      comparison.right != nil -> :not_the_working_copy
       true -> nil
     end
   end
 
   # Is this the wanted file? Asked on every keystroke and answered by reading
   # links on disk, so the answer is kept until either file is another one.
+  defp showing?(%{wanted: %{right: right}} = state, buf) when right != nil,
+    do:
+      {match?(
+         %{ref: %{uuid: uuid}, path: path} when uuid == buf.uuid and path == state.wanted.path,
+         state.target
+       ), state}
+
   defp showing?(%{wanted: wanted} = state, buf) do
     question = {buf.uuid, buf.source, wanted.repo.root, wanted.path}
 
@@ -298,10 +340,15 @@ defmodule Quillex.RadixCache.DiffStore do
   # ── The base document ──
 
   defp load(state, %{unshowable: reason} = wanted) when reason not in [nil, :binary] do
-    state = state |> reset() |> next_generation()
+    state = state |> reset() |> close_target() |> next_generation()
 
     %{state | wanted: wanted}
-    |> publish(%{path: wanted.path, state: {:unshowable, reason}, left: left(wanted)})
+    |> publish(%{
+      path: wanted.path,
+      state: {:unshowable, reason},
+      target: target(wanted),
+      left: left(wanted)
+    })
     |> notify_waiters()
   end
 
@@ -309,16 +356,28 @@ defmodule Quillex.RadixCache.DiffStore do
     same_file? = state.wanted != nil and state.wanted.path == wanted.path
     # The same file against another revision keeps what is on show till then.
     state = if same_file? and state.base, do: stop_tasks(state), else: reset(state)
+    # The file itself is in the editor again; whoever chose that opens it.
+    state = if wanted.right == nil, do: close_target(state), else: state
     if state.wanted == nil, do: Scenic.PubSub.subscribe(PaneStore.source())
 
     task =
-      Task.Supervisor.async_nolink(Quillex.VCS.TaskSupervisor, fn -> read_base(wanted) end)
+      Task.Supervisor.async_nolink(Quillex.VCS.TaskSupervisor, fn ->
+        with {:ok, _absent?, _text} = base <- read_base(wanted),
+             {:ok, target} <- read_target(wanted),
+             do: {base, target}
+      end)
 
     state = next_generation(%{state | wanted: wanted, loading: task})
 
     if state.base,
       do: publish(state, %{}),
-      else: publish(state, %{path: wanted.path, state: :loading, left: left(wanted)})
+      else:
+        publish(state, %{
+          path: wanted.path,
+          state: :loading,
+          target: target(wanted),
+          left: left(wanted)
+        })
   end
 
   # Runs in the task.
@@ -341,8 +400,34 @@ defmodule Quillex.RadixCache.DiffStore do
     end
   end
 
+  # The other side, when it is a revision too: `{lines, line_ending}`; nil when
+  # it is the working copy's, which the editor has, or the file is not there.
+  defp read_target(%{right: nil}), do: {:ok, nil}
+  defp read_target(%{deleted?: true}), do: {:ok, nil}
+
+  defp read_target(%{repo: repo, right: right, path: path} = wanted) do
+    case repo.impl.read_file(repo, {:rev, right.id}, path) do
+      {:ok, content} ->
+        case TextFile.validate(content) do
+          :ok -> {:ok, false, TextFile.split(content)} |> refuse_too_large() |> text()
+          {:error, :binary_file} -> binary(wanted)
+        end
+
+      {:error, :absent} ->
+        {:ok, nil}
+
+      {:error, %Error{} = error} ->
+        {:error, error}
+    end
+  end
+
+  defp text({:ok, false, text}), do: {:ok, text}
+  defp text({:unshowable, _reason} = refused), do: refused
+
   # Nothing in the list says so of a file that git has not been given. The
   # editor will not open it, so nobody else is going to find out.
+  defp untracked_binary?(%{right: right}) when right != nil, do: false
+
   defp untracked_binary?(wanted) do
     path = Path.join(wanted.repo.root, wanted.path)
 
@@ -359,12 +444,18 @@ defmodule Quillex.RadixCache.DiffStore do
   defp binary(%{repo: repo, revision: revision} = wanted) do
     with {:ok, before} <-
            present(repo.impl.file_size(repo, {:rev, revision.id}, wanted.old_path)),
-         {:ok, now} <- present(size_on_disk(Path.join(repo.root, wanted.path))),
+         {:ok, now} <- present(size_now(wanted)),
          do: {:unshowable, :binary, {before, now}}
   end
 
   defp present({:error, :absent}), do: {:ok, nil}
   defp present(found_or_failed), do: found_or_failed
+
+  defp size_now(%{right: nil} = wanted),
+    do: size_on_disk(Path.join(wanted.repo.root, wanted.path))
+
+  defp size_now(%{repo: repo, right: right, path: path}),
+    do: repo.impl.file_size(repo, {:rev, right.id}, path)
 
   defp size_on_disk(path) do
     case File.lstat(path) do
@@ -382,7 +473,10 @@ defmodule Quillex.RadixCache.DiffStore do
   defp refuse_too_large({:ok, _absent?, {lines, _line_ending}} = read),
     do: if(too_large?(lines), do: {:unshowable, :too_large}, else: read)
 
-  defp loaded(state, {:ok, absent?, {lines, line_ending}}) do
+  defp loaded(state, {{:ok, absent?, {lines, line_ending}}, target}) do
+    # Not in the list, and not in the target either: gone all the same.
+    gone? = state.wanted.deleted? or (state.wanted.right != nil and target == nil)
+    state = put_in(state.wanted.deleted?, gone?)
     %{wanted: wanted} = state
     base = %{lines: lines, absent?: absent?, line_ending: line_ending}
 
@@ -394,7 +488,7 @@ defmodule Quillex.RadixCache.DiffStore do
         replace_base(state, Map.put(base, :uuid, start_base(wanted, lines, line_ending)))
       end
 
-    compare(state)
+    if target, do: loaded_target(state, target), else: state |> close_target() |> compare()
   end
 
   defp loaded(state, {:unshowable, reason}), do: unshowable_now(state, reason)
@@ -404,6 +498,72 @@ defmodule Quillex.RadixCache.DiffStore do
 
   defp loaded(state, {:error, %Error{} = error}), do: failed(state, error)
 
+  defp loaded_target(%{wanted: %{path: path, right: right}} = state, text) do
+    name = "#{Path.basename(path)} (#{right.short})"
+
+    if match?(%{path: ^path, name: ^name, text: ^text}, state.target),
+      do: compare(state),
+      # The editor has not said yet that it shows the new one, and will: the
+      # comparison is made then. Until it does the file is still loading.
+      else: state |> open_target(%{path: path, name: name, text: text}) |> notify_waiters()
+  end
+
+  defp open_target(state, %{path: path, name: name, text: {lines, line_ending}} = target) do
+    before = state.target
+    back_to = if before, do: state.back_to, else: active_tab()
+
+    {:ok, ref} =
+      BufferManager.new_buffer(%{
+        name: name,
+        data: lines,
+        line_ending: line_ending,
+        source: %{revision_of: path},
+        read_only?: true
+      })
+
+    # The new one is in front before the old one goes.
+    if before, do: close_tab(before.ref)
+    %{state | target: Map.put(target, :ref, ref), back_to: back_to, live: nil}
+  end
+
+  defp close_target(%{target: nil} = state), do: state
+
+  defp close_target(%{target: %{ref: ref}, back_to: back_to} = state) do
+    if active_tab() == ref.uuid and back_to != nil and tab_open?(%{uuid: back_to}),
+      do: BufferManager.activate_buffer(%{uuid: back_to})
+
+    close_tab(ref)
+    live = if state.live && state.live.uuid != ref.uuid, do: state.live
+    %{state | target: nil, back_to: nil, live: live}
+  end
+
+  defp close_tab(ref) do
+    case BufferManager.close_buffer(ref) do
+      :ok ->
+        :ok
+
+      # The user has closed it.
+      {:error, :not_found} ->
+        :ok
+
+      # The user has closed all the others, and there is always one.
+      {:error, :last_buffer} ->
+        {:ok, _untitled} = BufferManager.new_buffer(%{})
+        :ok = BufferManager.close_buffer(ref)
+    end
+  end
+
+  defp tab_open?(%{uuid: uuid}), do: Enum.any?(tabs().buffers, &(&1.uuid == uuid))
+
+  defp active_tab do
+    case tabs() do
+      %{active_buf: %{uuid: uuid}} -> uuid
+      %{active_buf: nil} -> nil
+    end
+  end
+
+  defp tabs, do: Scenic.PubSub.get!(Sources.buffers())
+
   defp start_base(wanted, lines, line_ending) do
     {:ok, ref} =
       BufferSupervisor.do_start_buffer(
@@ -411,6 +571,7 @@ defmodule Quillex.RadixCache.DiffStore do
           name: "#{Path.basename(wanted.old_path)} (#{wanted.revision.short})",
           data: lines,
           line_ending: line_ending,
+          source: %{revision_of: wanted.old_path},
           read_only?: true
         })
       )
@@ -482,10 +643,11 @@ defmodule Quillex.RadixCache.DiffStore do
     |> publish(%{
       path: state.wanted.path,
       state: :ready,
+      target: target(state.wanted),
       left: left(state),
       right: %{
-        label: "Working copy",
-        editable?: true,
+        editable?: state.wanted.right == nil,
+        revision: state.wanted.right,
         buffer_uuid: state.live.uuid,
         line_ending: state.live.line_ending,
         final_newline?: final_newline?(state.live.lines)
@@ -499,6 +661,9 @@ defmodule Quillex.RadixCache.DiffStore do
 
   defp compared(state, {:unshowable, reason}), do: unshowable_now(state, reason)
   defp compared(state, {:error, %Error{} = error}), do: failed(state, error)
+
+  defp target(%{right: nil}), do: :working_copy
+  defp target(%{right: right, target: target}), do: "#{right.short} · #{target}"
 
   defp payload(decorations, %{uuid: uuid}), do: Decorations.payload(decorations, uuid)
 
@@ -538,10 +703,12 @@ defmodule Quillex.RadixCache.DiffStore do
     |> stop_tasks()
     |> decorate(nil, nil)
     |> replace_base(nil)
+    |> close_target()
     |> publish(
       Map.merge(no_changes(), %{
         path: state.wanted.path,
         state: shown,
+        target: target(state.wanted),
         left: left(state.wanted),
         right: nil,
         sizes: sizes
@@ -550,7 +717,8 @@ defmodule Quillex.RadixCache.DiffStore do
     |> notify_waiters()
   end
 
-  defp clear(state), do: state |> reset() |> publish(%{}) |> notify_waiters()
+  defp clear(state),
+    do: state |> reset() |> close_target() |> publish(%{}) |> notify_waiters()
 
   # Back to nothing on show. Not published: what comes next may be another file,
   # and a layout must not close and open again between the two.

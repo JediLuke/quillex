@@ -14,8 +14,9 @@ defmodule Quillex.GUI.ChangesPaneModel do
   one that can be drawn, and `find/2` leads back from any of them to the
   `Quillex.VCS.Change`.
 
-  The header's clickable ids are `:base` (every line about what is compared),
-  `:layout`, `:clear_filter` and `:error_details`.
+  The header's clickable ids are `:target`, `:base` (its name, and every other
+  line about what is compared), `:compare_directly`, `:layout`, `:clear_filter`
+  and `:error_details`.
   """
 
   alias ScenicWidgets.DisplayText
@@ -134,8 +135,10 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   defp lines(_vcs, _columns, _now), do: [line("Version Control", :heading)]
 
-  defp comparison(%{target: target, base: base}),
-    do: [line("#{target_name(target)}  vs  #{printable(base)}", :text, :base)]
+  defp comparison(%{target: target, base: base}) do
+    parts = [{target_name(target), :target}, {"  vs  ", nil}, {printable(base), :base}]
+    [Map.put(line(Enum.map_join(parts, &elem(&1, 0)), :text), :parts, parts)]
+  end
 
   # The commit really on the left, whichever way it was chosen.
   defp commit(%{left: nil}, _now), do: []
@@ -168,6 +171,19 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   defp note(%{note: {:base_gone, %{base: base}}}, columns),
     do: sentence("The base '#{printable(base)}' no longer exists", :base, :warning, columns)
+
+  defp note(%{note: {:base_moved, %{base: base, commits: commits, files: files}}}, columns) do
+    sentence(
+      "#{printable(base)} has moved #{commits(commits)} since this branch started. " <>
+        "Compare directly? (#{files(files)})",
+      :compare_directly,
+      :warning,
+      columns
+    )
+  end
+
+  defp commits(1), do: "1 commit"
+  defp commits(n), do: "#{thousands(n)} commits"
 
   defp totals(%{changes: []}), do: []
 
@@ -250,12 +266,36 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   defp rows(%{view: %{layout: :tree}} = vcs), do: tree_rows(vcs, MapSet.new())
 
-  defp shown(%{changes: changes, view: %{filter: filter}}) do
+  @statuses [
+    :unmerged,
+    :modified,
+    :added,
+    :deleted,
+    :renamed,
+    :copied,
+    :type_changed,
+    :untracked
+  ]
+
+  # What is equal otherwise is by path. Folders in a tree are always by name.
+  defp place(change, :path), do: change.path
+
+  defp place(change, :name),
+    do: {change.path |> Path.basename() |> String.downcase(), change.path}
+
+  defp place(change, :status),
+    do: {Enum.find_index(@statuses, &(&1 == change.status)), change.path}
+
+  # Those whose lines were not counted are last.
+  defp place(%{added: nil} = change, :most_changed), do: {1, 0, change.path}
+  defp place(change, :most_changed), do: {0, -(change.added + change.removed), change.path}
+
+  defp shown(%{changes: changes, view: %{filter: filter, sort: sort}}) do
     wanted = String.downcase(filter)
 
     changes
     |> Enum.filter(&String.contains?(String.downcase(printable(&1.path)), wanted))
-    |> Enum.sort_by(& &1.path)
+    |> Enum.sort_by(&place(&1, sort))
   end
 
   defp list_row(change, vcs) do

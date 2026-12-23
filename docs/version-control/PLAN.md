@@ -403,3 +403,78 @@ failures (`project_search_test.exs`, an old ripgrep).
 **Not tested:** macOS; a real mouse and a person's typing; the split in
 Alchemical Light and the two Solarized themes by eye; how a narrow window looks;
 submodules, links and large files on screen (their sentences have unit tests).
+
+### 2026-12-23: Phase 1b
+
+Most of phase 1b, and the faults of phase 1a that only a long run of the spex
+showed.
+
+**Mended in phase 1a**
+
+| Fault | Cause and cure |
+|---|---|
+| "Scene exited or crashed before it was done initializing", now and then, in the vcs spex | Opening or closing the sidebar deleted the editor pane, the headers over it and the menu icons, and made new ones; two layout changes in one breath killed the new ones as they started. The pane is now made once, and what must lie above it is raised, not made again |
+| With word wrap on, leaving came back to the line, not the row | The widget keeps the row at its top when it is laid out again (`top_anchor`) |
+| Spex 31 and 33 red after 317 and 319 | They left their theme behind; `AppReset` puts it back |
+| Spex 145 and 240 red now and then | Both races in the spex. 145 looked at a tab another process had yet to change. 240 forbade any Save As, also the rightful one for the tab that is left |
+| "Save Settings as Default" (246, 305, 41, 53) did nothing in a long run | Not reproduced since the pane is no longer re-made. The likely cause is that a re-made pane was put above the dialog and took its click; this was not proved |
+
+**What works, and the spex that shows it**
+
+| Spex | What |
+|---|---|
+| 320 | The base is highlighted as the editor is: a `HighlightStore` per pane |
+| 321 | The changed words of a line are marked on both sides, follow typing, and go with the option; the root scene hears nothing of it |
+| 322 | With a deleted or binary file on show no tab is the selected one, and `Ln, Col` is the base's caret, or nothing. A click on the covered document's tab brings it back |
+| 323 | A mistyped revision is refused in the picker, in words, and the comparison stays as it was |
+| 324 | Any two revisions: a picker for the target, Swap Sides, both sides read-only, in one tab that goes with the comparison |
+| 325 | The list by path, name, status or most changed, which next and previous file follow; "main has moved 412 commits… Compare directly?" |
+
+![Alchemical Dark](images/split_alchemical_dark.png)
+![High Contrast](images/split_high_contrast.png)
+
+The pictures under part 2 are the same files, taken again. Looking at them led to
+two repairs: "vs" stood against the name before it, and in High Contrast and both
+Solarized themes the marked words hardly differed from their line. A unit test now
+holds every theme to a least contrast between the two.
+
+**What a comparison costs a key.** Spex 318 was wrong: it typed every run on the
+same line, which got longer, so what came last was slowest. Each run now has a line
+of its own, and they take turns. 5,000 lines, 80 changes with marked words, three
+runs:
+
+| | median | p95 |
+|---|---|---|
+| A key, no comparison | 12.1 to 13.1 ms | 16.1 to 17.0 |
+| A key, with one on show | 16.1 to 16.3 ms | 20.2 to 20.9 |
+| Enter to the blank row in the base | 80 to 86 ms | 85 to 98 |
+
+So it is 3 to 4 ms, not 2, and most of it is garbage collection in the editor
+pane's process: 4.2 ms a key against 2.4, with twice the full collections. It is not the
+word marks (the same with them off), nor `DiffStore` (the same with it asleep),
+nor the drawing (0.2 ms, by the widget's own performance test). A larger minimum
+heap for the pane would probably buy it back with memory; that was not tried.
+
+**Decisions**
+
+| Decision | Why |
+|---|---|
+| The target's text is a buffer in a tab of its own | Find, copy, `F6` and the caret work on it as on any document. One tab for the whole comparison |
+| The list is emptied when the target becomes the working copy | Its rows are opened as files, and those of two revisions may not be on disk: a click, or the selection itself, opened an empty document |
+| A click on a branch in the list is not looked up first; a typed name is | The list has just come from git |
+| "Has moved" is said above 200 commits, or when the direct comparison has less than a tenth of the files | DESIGN.md section 5 |
+
+**Missing**
+
+- Words are marked between lines that face each other. Pairing the lines of an
+  uneven change by likeness (DIFFING.md 7.3) is not done.
+- Sorting by "recently modified" (needs every file's time), and a list for a
+  repository without commits (needs a revision for the empty tree). It still gets
+  a sentence.
+- "N more changes outside this folder", a switch for finding renames, the base
+  remembered per branch, Staged and recent commits in the picker.
+- All of part 2's "Missing", less base highlighting, the target picker, marks
+  within a line and "has moved N commits".
+
+**Known limits gone:** the first, second and fourth of part 2, and in part 1 the
+one about word wrap.

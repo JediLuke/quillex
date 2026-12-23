@@ -25,6 +25,7 @@ defmodule Quillex.VcsSettingsPersistSpex do
 
       for {option, value} <- VcsStore.initial().options, do: VcsStore.set_option(option, value)
       VcsStore.set_view(:layout, :list)
+      VcsStore.set_view(:sort, :path)
       VcsStore.sync()
       File.rm_rf!(dir)
     end)
@@ -39,6 +40,7 @@ defmodule Quillex.VcsSettingsPersistSpex do
         VcsStore.set_option(:algorithm, :minimal)
         VcsStore.set_option(:whitespace, :amount)
         VcsStore.set_view(:layout, :tree)
+        VcsStore.set_view(:sort, :status)
         settle()
         {:ok, context}
       end
@@ -54,11 +56,12 @@ defmodule Quillex.VcsSettingsPersistSpex do
         {:ok, context}
       end
 
-      then_ "the six choices are in the file, and no comparison is", context do
+      then_ "the seven choices are in the file, and no comparison is", context do
         saved = Quillex.SettingsFile.load()
         assert saved.vcs_algorithm == :minimal
         assert saved.vcs_whitespace == :amount
         assert saved.vcs_changes_view == :tree
+        assert saved.vcs_sort == :status
         assert saved.vcs_ignore_blank_lines == false
         assert saved.vcs_intraline == true
         assert saved.vcs_include_untracked == true

@@ -30,7 +30,7 @@ defmodule Quillex.VcsChangesListSpex do
         assert ["Working copy  vs  main", since, "6 files" <> totals] = header()
         assert since =~ ~r/^since branching · [0-9a-f]{7}/
         assert totals =~ "+4" and totals =~ "−4"
-        assert Query.text_visible?("Working copy  vs  main")
+        assert hd(header()) == "Working copy  vs  main"
         {:ok, context}
       end
 

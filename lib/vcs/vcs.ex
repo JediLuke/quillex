@@ -61,6 +61,14 @@ defmodule Quillex.VCS do
   @doc "Where two lines of history parted; `:none` when they share nothing."
   @callback fork_point(repo(), revspec(), revspec()) :: {:ok, Revision.t()} | :none | error()
 
+  @doc "How many commits `tip` has that `from` has not."
+  @callback commits_since(repo(), from :: revspec(), tip :: revspec()) ::
+              {:ok, non_neg_integer()} | error()
+
+  @doc "How many files differ. Untracked ones are not counted, nor renames told."
+  @callback count_files(repo(), from :: {:rev, revspec()}, to :: side()) ::
+              {:ok, non_neg_integer()} | error()
+
   @callback changes(repo(), from :: {:rev, revspec()}, to :: side(), changes_opts()) ::
               {:ok, [Change.t()]} | error()
 

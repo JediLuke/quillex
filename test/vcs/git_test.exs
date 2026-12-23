@@ -215,6 +215,23 @@ defmodule Quillex.VCS.GitTest do
                Git.fork_point(repo(scratch), "main", "nope")
     end
 
+    test "how far one is from the other, in commits and in files", %{scratch: scratch} do
+      ScratchRepo.commit_files(scratch, %{"a" => "1\n", "b" => "1\n"}, "fork")
+      ScratchRepo.branch(scratch, "work")
+      ScratchRepo.commit_files(scratch, %{"a" => "2\n"}, "one")
+      ScratchRepo.commit_files(scratch, %{"b" => "2\n", "c" => "\n"}, "two")
+      ScratchRepo.write(scratch, "untracked", "x")
+      ScratchRepo.write(scratch, "a", "3\n")
+      repo = repo(scratch)
+
+      assert Git.commits_since(repo, "main", "work") == {:ok, 2}
+      assert Git.commits_since(repo, "work", "main") == {:ok, 0}
+      assert {:error, %Error{}} = Git.commits_since(repo, "main", "nope")
+
+      assert Git.count_files(repo, {:rev, "main"}, {:rev, "work"}) == {:ok, 3}
+      assert Git.count_files(repo, {:rev, "work"}, :working_copy) == {:ok, 1}
+    end
+
     test "fork_point is :none for histories that share nothing", %{scratch: scratch} do
       ScratchRepo.commit_files(scratch, %{"a" => "1\n"}, "one")
       ScratchRepo.git!(scratch, ["checkout", "--quiet", "--orphan", "island"])

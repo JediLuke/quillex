@@ -48,7 +48,34 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
   defp in_tree(vcs, view \\ %{}),
     do: %{vcs | view: Map.merge(vcs.view, Map.merge(%{layout: :tree}, view))}
 
+  test "the order is the one asked for, and by path between equals" do
+    vcs =
+      vcs([
+        change("b/z.ex", :modified, %{added: 5}),
+        change("a/y.ex", :added, %{added: 9}),
+        change("c/A.ex", :modified, %{added: 5}),
+        change("bin", :modified, %{added: nil, removed: nil})
+      ])
+
+    in_order = fn sort -> Model.order(put_in(vcs.view.sort, sort)) end
+    assert in_order.(:path) == ["a/y.ex", "b/z.ex", "bin", "c/A.ex"]
+    assert in_order.(:name) == ["c/A.ex", "bin", "a/y.ex", "b/z.ex"]
+    assert in_order.(:status) == ["b/z.ex", "bin", "c/A.ex", "a/y.ex"]
+    assert in_order.(:most_changed) == ["a/y.ex", "b/z.ex", "c/A.ex", "bin"]
+  end
+
   describe "the header" do
+    test "says how far the base has moved, and leads to the direct comparison" do
+      note = {:base_moved, %{base: "main", commits: 1_412, files: 2}}
+      model = build(put_in(vcs([change("a")]).comparison.note, note), columns: 200)
+
+      assert %{id: :compare_directly, tone: :warning, text: text} = Enum.at(model.header.lines, 1)
+
+      assert text ==
+               "main has moved 1,412 commits since this branch started. " <>
+                 "Compare directly? (2 files)"
+    end
+
     test "spells the comparison out" do
       model =
         build(
@@ -64,7 +91,14 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
                "2 files  +2,140  −318"
              ]
 
-      assert Enum.map(model.header.lines, & &1.id) == [:base, :base, nil]
+      assert Enum.map(model.header.lines, & &1.id) == [nil, :base, nil]
+      # Each name leads to the choice of that side.
+      assert hd(model.header.lines).parts == [
+               {"Working copy", :target},
+               {"  vs  ", nil},
+               {"main", :base}
+             ]
+
       assert model.header.close?
     end
 

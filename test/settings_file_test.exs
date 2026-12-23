@@ -96,6 +96,7 @@ defmodule Quillex.SettingsFileTest do
       |> put_in([:options, :whitespace], :amount)
       |> put_in([:options, :include_untracked], false)
       |> put_in([:view, :layout], :tree)
+      |> put_in([:view, :sort], :name)
       |> put_in([:comparison, :base], "main")
 
     {:ok, path} = SettingsFile.save(VcsStore.saved_settings(snapshot))
@@ -106,7 +107,8 @@ defmodule Quillex.SettingsFileTest do
              vcs_ignore_blank_lines: false,
              vcs_intraline: true,
              vcs_include_untracked: false,
-             vcs_changes_view: :tree
+             vcs_changes_view: :tree,
+             vcs_sort: :name
            }
 
     refute File.read!(path) =~ "main"

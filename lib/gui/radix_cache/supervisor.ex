@@ -15,7 +15,7 @@ defmodule Quillex.RadixCache.Supervisor do
 
   use Supervisor
 
-  alias Quillex.RadixCache.PaneStore
+  alias Quillex.RadixCache.{HighlightStore, PaneStore}
 
   def start_link(opts) do
     Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
@@ -37,12 +37,13 @@ defmodule Quillex.RadixCache.Supervisor do
       {Task.Supervisor, name: Quillex.Search.TaskSupervisor},
       {Quillex.RadixCache.ProjectSearchStore, []},
       # Follows the pane; must start after PaneStore has registered its source.
-      {Quillex.RadixCache.HighlightStore, []},
+      {HighlightStore, pane: :main, name: HighlightStore},
       # Every git command, and the store tasks that wait for them. Nothing is
       # started under it until Version Control is entered.
       {Task.Supervisor, name: Quillex.VCS.TaskSupervisor},
       # The left side of a comparison.
       {PaneStore, pane: :base, follow: :explicit, name: PaneStore.Base},
+      {HighlightStore, pane: :base, name: HighlightStore.Base},
       {Quillex.RadixCache.VcsStore, []},
       # Follows VcsStore and the main pane, and drives the base pane.
       {Quillex.RadixCache.DiffStore, []}

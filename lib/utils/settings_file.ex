@@ -60,6 +60,7 @@ defmodule Quillex.SettingsFile do
     :vcs_ignore_blank_lines,
     :vcs_intraline,
     :vcs_changes_view,
+    :vcs_sort,
     :vcs_include_untracked
   ]
 
@@ -67,7 +68,8 @@ defmodule Quillex.SettingsFile do
   @choices %{
     vcs_algorithm: Quillex.Diff.Options.algorithms(),
     vcs_whitespace: Quillex.Diff.Options.whitespace_choices(),
-    vcs_changes_view: [:list, :tree]
+    vcs_changes_view: [:list, :tree],
+    vcs_sort: [:path, :name, :status, :most_changed]
   }
 
   @doc "The settings file's path, whether or not it exists."

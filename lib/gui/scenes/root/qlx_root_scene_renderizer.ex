@@ -356,6 +356,7 @@ defmodule Quillex.RootScene.Renderizer do
       tab_width: state.tab_width,
       fold_level: state.fold_level,
       gutter_menu_theme: icon_menu_theme(state),
+      highlight_styles: highlight_styles(state),
       font: Quillex.GUI.Theme.editor_font(state.text_size),
       decoration_styles: Quillex.GUI.Palette.decoration_styles(palette(state))
     }
@@ -366,10 +367,11 @@ defmodule Quillex.RootScene.Renderizer do
     alone? = state.compare == :off
 
     Map.merge(text_pane_settings(state, frame), %{
-      highlight_styles: highlight_styles(state),
       wrap_mode: if(state.word_wrap and alone?, do: :word, else: :none),
       folding: alone?,
       scroll_link: not alone?,
+      # Another revision's text is not to be changed.
+      read_only: state.compare == :both and state.vcs.comparison.target != :working_copy,
       host_keys: if(state.vcs.active?, do: @comparison_keys, else: [])
     })
   end
@@ -388,7 +390,7 @@ defmodule Quillex.RootScene.Renderizer do
 
   # ── What to compare against ───────────────────────────────────────────────
 
-  @doc "The \"Compare against\" dialog, drawn over everything there is."
+  @doc "The dialog that asks for one side of the comparison, drawn over everything there is."
   def add_base_picker(graph, state) do
     frame = base_picker_frame(state)
 
@@ -499,7 +501,7 @@ defmodule Quillex.RootScene.Renderizer do
   end
 
   defp create_base_pane(graph, state, settings) do
-    alias Quillex.RadixCache.{PaneStore, Sources}
+    alias Quillex.RadixCache.{HighlightStore, PaneStore, Sources}
     buf = Scenic.PubSub.get!(PaneStore.source(:base))
 
     data =
@@ -511,6 +513,7 @@ defmodule Quillex.RootScene.Renderizer do
         source: PaneStore.source(:base),
         dispatch: PaneStore.Base,
         buffer_id: buf.uuid,
+        highlight_source: HighlightStore.source(:base),
         decoration_source: Sources.decorations(:base),
         # It has a caret, and may be selected in and copied from.
         editable: true,
@@ -539,7 +542,7 @@ defmodule Quillex.RootScene.Renderizer do
 
     sentence =
       case state.compare do
-        :base_only -> "Deleted in the working copy"
+        :base_only -> Quillex.GUI.Comparison.gone(state.diff)
         {:message, sentence} -> sentence
       end
 
@@ -1279,7 +1282,7 @@ defmodule Quillex.RootScene.Renderizer do
         |> ScenicWidgets.CursorPosLabel.add_to_graph(
           %{
             frame: frame,
-            source: Quillex.RadixCache.PaneStore.source(),
+            source: cursor_source(state),
             font: %{name: :ibm_plex_mono, size: scaled(13, state)},
             color: palette(state).chrome_fg,
             background: palette(state).chrome_selected_bg
@@ -1292,9 +1295,19 @@ defmodule Quillex.RootScene.Renderizer do
         if old_state && old_state.frame != state.frame,
           do: Scenic.Scene.put_child(scene, :cursor_pos_label, {:update_frame, frame})
 
+        if old_state && cursor_source(old_state) != cursor_source(state),
+          do:
+            Scenic.Scene.put_child(scene, :cursor_pos_label, {:set_source, cursor_source(state)})
+
         move_component(graph, :cursor_pos_label, frame)
     end
   end
+
+  # Whose caret the label names: the document's, unless a comparison lies over
+  # it. Then it is the base's, or nobody's.
+  defp cursor_source(%{compare: :base_only}), do: Quillex.RadixCache.PaneStore.source(:base)
+  defp cursor_source(%{compare: {:message, _}}), do: nil
+  defp cursor_source(_state), do: Quillex.RadixCache.PaneStore.source()
 
   defp render_tab_bar(graph, scene, old_state, state, frame) do
     needs_update = needs_tab_bar_recreation?(old_state, state)
@@ -1414,9 +1427,7 @@ defmodule Quillex.RootScene.Renderizer do
     buffers_changed = old_uuids != new_uuids
 
     # Compare selected buffer
-    old_selected = old_state.active_buf && old_state.active_buf.uuid
-    new_selected = new_state.active_buf && new_state.active_buf.uuid
-    selection_changed = old_selected != new_selected
+    selection_changed = selected_tab(old_state) != selected_tab(new_state)
 
     # Compare dirty states (tab labels change when dirty flag changes)
     old_dirty = Enum.map(old_state.buffers, & &1.dirty?)
@@ -1463,11 +1474,14 @@ defmodule Quillex.RootScene.Renderizer do
         }
       end)
 
-    # Select the active buffer's tab
-    selected_id = if state.active_buf, do: state.active_buf.uuid, else: nil
-
-    {tabs, selected_id}
+    {tabs, selected_tab(state)}
   end
+
+  # The active buffer's, unless it is out of sight under a comparison.
+  defp selected_tab(%{active_buf: nil}), do: nil
+
+  defp selected_tab(%{active_buf: buf, compare: compare}),
+    do: if(Quillex.GUI.Comparison.covered?(compare), do: nil, else: buf.uuid)
 
   # The external-change marker leads the label, and that position is the whole
   # point of it. The TabBar truncates a label that outgrows its tab by cutting
@@ -1579,6 +1593,8 @@ defmodule Quillex.RootScene.Renderizer do
     ignore: "Whitespace is ignored completely, even where it was added or removed inside a line."
   }
 
+  @sorts [path: "Path", name: "Name", status: "Kind of change", most_changed: "Most changed"]
+
   @vcs_moves [:vcs_next_change, :vcs_previous_change, :vcs_next_file, :vcs_previous_file]
 
   @doc """
@@ -1605,7 +1621,7 @@ defmodule Quillex.RootScene.Renderizer do
             %Divider{id: "vcs_comparing_divider"},
             %Section{id: "vcs_comparing", label: "COMPARING"}
           ] ++
-          base_row(vcs) ++
+          side_rows(vcs) ++
           [
             compare_mode(vcs),
             %Divider{id: "vcs_how_divider"},
@@ -1649,6 +1665,15 @@ defmodule Quillex.RootScene.Renderizer do
               options: [list: "List", tree: "Tree"],
               tooltip: "One row for each file, or the files in their folders."
             },
+            %Select{
+              id: "vcs_sort",
+              label: "Sorted by",
+              value: vcs.view.sort,
+              options: @sorts,
+              option_width: scaled(130, state),
+              closed_caret: :left,
+              tooltip: "The order of the files, which going to the next one follows."
+            },
             %Toggle{
               id: "vcs_include_untracked",
               label: "Include untracked files",
@@ -1675,20 +1700,38 @@ defmodule Quillex.RootScene.Renderizer do
 
   defp no_repository(_vcs, _state), do: []
 
-  # Shown, not chosen, until there is a picker to choose it in.
-  defp base_row(%{active?: true, comparison: %{base: base}}) when base != nil do
+  # What is compared with what, once there is something.
+  defp side_rows(%{active?: true, comparison: %{base: base, target: target}})
+       when base != nil do
     base = ScenicWidgets.DisplayText.visible(base)
+    revision? = target != :working_copy
 
     [
+      %Item{
+        id: "vcs_target",
+        label: "Target  #{Quillex.GUI.ChangesPaneModel.target_name(target)} ▸",
+        tooltip: "Choose a branch, tag or commit to see the changes in, or the working copy."
+      },
       %Item{
         id: "vcs_base",
         label: "Base  #{base} ▸",
         tooltip: "Choose another branch, tag or commit to compare against."
+      },
+      %Item{
+        id: "vcs_swap_sides",
+        label: "Swap Sides",
+        enabled?: revision?,
+        tooltip:
+          if(revision?,
+            do:
+              "Compare the other way round: the target for the base, and the base for the target.",
+            else: "The working copy is always on the right. Choose another target first."
+          )
       }
     ]
   end
 
-  defp base_row(_vcs), do: []
+  defp side_rows(_vcs), do: []
 
   defp compare_mode(vcs) do
     {enabled?, tooltip} =

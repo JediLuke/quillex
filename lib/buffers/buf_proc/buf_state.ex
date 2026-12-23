@@ -3,7 +3,7 @@ defmodule Quillex.Structs.BufState do
 
   @unnamed "unnamed"
 
-  @type source :: %{filepath: String.t()} | nil
+  @type source :: %{filepath: String.t()} | %{revision_of: String.t()} | nil
   @type selection :: %{start: {pos_integer, pos_integer}, end: {pos_integer, pos_integer}} | nil
   @type t :: %__MODULE__{
           uuid: String.t() | nil,
@@ -33,7 +33,8 @@ defmodule Quillex.Structs.BufState do
     name: @unnamed,
     # where the actual contents of the buffer is kept
     data: nil,
-    # Description of where this buffer originally came from, e.g. %{filepath: file_path}
+    # Description of where this buffer originally came from, e.g. %{filepath: file_path},
+    # or %{revision_of: path} for a version of a file that is not the one on disk
     source: nil,
     # Singular document cursor; multi-cursor/Vim scaffolding was removed in 0.7.3.
     cursor: nil,

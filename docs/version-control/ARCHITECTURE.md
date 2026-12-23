@@ -306,11 +306,12 @@ in one column and needs no fillers.
 ### 4.3 Inside a changed line
 
 `Diff.Intraline.ranges(old_line, new_line)` returns the 0-based grapheme spans
-that differ on each side. The pairing of lines within an uneven hunk and the
-tokenising are specified in `DIFFING.md` 7.3. It runs only for lines in the
-visible hunks' `:changed` pairs, is pure Elixir (`String.myers_difference` on
-short token lists: microseconds per line), and is skipped for lines longer
-than 500 characters or hunks longer than 200 lines.
+that differ on each side. The tokenising is specified in `DIFFING.md` 7.3. Lines
+are paired by position, the ones that face each other on screen; pairing the
+lines of an uneven hunk by likeness, as 7.3 has it, is not done. It is pure
+Elixir, part of the diff's task, and is skipped for lines longer than 500
+characters, hunks of more than 200 pairs, and a file with more than 2,000 pairs
+in all.
 
 ### 4.4 Live recomputation
 
@@ -347,7 +348,7 @@ the wrong lines (section 7.1).
     mode: :since_branching | :direct,
     left: %VCS.Revision{} | nil,          # the revision actually on the left (fork point or base)
     right: %VCS.Revision{} | nil,         # nil when the target is the working copy
-    note: nil | {:no_common_ancestor | :shallow | :base_gone | :far_behind, map}
+    note: nil | {:no_common_ancestor | :shallow | :base_gone | :base_moved, map}
   },
   options: %{algorithm:, whitespace:, ignore_blank_lines:, intraline:, renames:, include_untracked:},
   view: %{layout: :list | :tree, filter: "", sort: :path, collapsed: MapSet.t()},
@@ -355,12 +356,16 @@ the wrong lines (section 7.1).
   totals: %{files:, added:, removed:},
   load: :idle | :loading | {:error, %VCS.Error{}},
   selected: path | nil,
-  touched: MapSet.t()                     # paths whose content changed since last shown
+  touched: MapSet.t(),                    # paths whose content changed since last shown
+  refused: nil | %{side:, revspec:, message:}  # what was typed in the picker and is not there
 }
 ```
 
 Actions are casts (`enter/0`, `leave/0`, `set_base/1`, `set_target/1`,
-`set_mode/1`, `set_option/2`, `set_view/2`, `select/1`, `refresh/0`). Every
+`set_mode/1`, `set_option/2`, `set_view/2`, `select/1`, `refresh/0`). `choose/2`
+is `set_base/1` or `set_target/1` for a name somebody typed: it is looked up
+first, and one that is not there goes into `refused` and changes nothing else.
+`swap_sides/0` needs two revisions; the working copy is no base. Every
 mutation funnels through one `publish/1`. Loading follows
 `ProjectSearchStore`: a task per refresh, a reference to recognise the current
 one, stale replies dropped, the previous list kept and `load: :loading`
@@ -389,6 +394,11 @@ It follows `:radix_vcs` (which file is selected, which comparison, which
 options) and `:radix_pane_main` (the live text). It owns the base document's
 `Buffer.Process` and tells `PaneStore(:base)` which buffer to show.
 
+When the target is a revision there is no file to open. `DiffStore` then reads
+that side too, into a read-only buffer in a tab of its own, one tab for whichever
+file is on show; it closes the tab, and goes back to the one before it, when the
+target is the working copy again or the mode is left.
+
 The decoration sources publish `nil` when no diff is on show; a TextField
 with a `nil` decoration draws exactly as it does today.
 
@@ -404,8 +414,10 @@ PaneStore.show(PaneStore.Base, uuid | nil)
 ```
 
 This is the "splits are one more PaneStore" promise of `docs/ARCHITECTURE.md`,
-cashed. `HighlightStore` gets the same treatment in phase 1c so the base side
-is syntax-highlighted.
+cashed. `HighlightStore` is started per pane in the same way
+(`HighlightStore.Base` publishes `highlights(:base)`), so both sides are
+highlighted. A document that is a version of a file has `%{revision_of: path}`
+for its source, which gives it the file's language and not its identity.
 
 ### 5.4 Sources
 
@@ -417,9 +429,9 @@ Added to `Quillex.RadixCache.Sources`, the only place they are minted:
 
 ```
 Quillex.RadixCache.Supervisor
- ├ ViewStore, PaneStore(:main), Search.TaskSupervisor, ProjectSearchStore, HighlightStore   (as today)
+ ├ ViewStore, PaneStore(:main), Search.TaskSupervisor, ProjectSearchStore, HighlightStore(:main)   (as today)
  ├ {Task.Supervisor, name: Quillex.VCS.TaskSupervisor}
- ├ PaneStore(:base)
+ ├ PaneStore(:base), HighlightStore(:base)
  ├ VcsStore
  └ DiffStore            # after VcsStore and both PaneStores: it subscribes to their sources
 ```

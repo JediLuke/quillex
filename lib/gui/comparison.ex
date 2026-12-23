@@ -67,9 +67,6 @@ defmodule Quillex.GUI.Comparison do
   defp sentence(:path_not_text, _shown, _change),
     do: "The editor cannot open a file whose name is not text."
 
-  defp sentence(:not_the_working_copy, _shown, _change),
-    do: "Comparing two revisions side by side is not built yet."
-
   # All zeros is git's way to say "not looked at": it is what is on disk.
   defp commit(nil), do: "nothing"
 
@@ -88,7 +85,7 @@ defmodule Quillex.GUI.Comparison do
 
   @doc """
   A side's header: what the side is, and what is to be noted about it.
-  `line` is the caret's, in the working copy.
+  `line` is the caret's, on the right.
   """
   @spec header(map(), :base | :working, pos_integer()) :: {String.t(), String.t()}
   def header(%{path: nil}, _side, _line), do: {"", ""}
@@ -103,14 +100,24 @@ defmodule Quillex.GUI.Comparison do
 
   def header(diff, :working, line) do
     name = diff.path |> Path.basename() |> printable()
-    {"Working copy · #{name}", diff |> notes(line) |> Enum.join(" · ")}
+    {"#{target(diff)} · #{name}", diff |> notes(line) |> Enum.join(" · ")}
   end
 
-  # The base's name: what is before it in the label is the commit.
-  defp base(%{label: label}) do
-    [_commit, base] = String.split(label, " · ", parts: 2)
-    printable(base)
+  defp target(%{target: :working_copy}), do: "Working copy"
+  defp target(%{target: label}), do: printable(label)
+
+  defp base(%{label: label}), do: revspec(label)
+
+  # A side's name: what is before it in the label is the commit.
+  defp revspec(label) do
+    [_commit, revspec] = String.split(label, " · ", parts: 2)
+    printable(revspec)
   end
+
+  @doc "What stands where a file's text would, on the side it is gone from."
+  @spec gone(map()) :: String.t()
+  def gone(%{target: :working_copy}), do: "Deleted in the working copy"
+  def gone(%{target: label}), do: "Not in #{revspec(label)}"
 
   # Between two files the counts are the last one's, or nobody's.
   defp notes(%{right: nil}, _line), do: []
@@ -147,10 +154,15 @@ defmodule Quillex.GUI.Comparison do
 
   defp no_newline(_this, _other), do: ""
 
-  @doc "What the status line says when the base is typed into."
-  @spec refusal(map()) :: String.t()
-  def refusal(%{left: left}),
-    do: "This side is #{base(left)} as of #{left.revision.short} and cannot be edited"
+  @doc "What the status line says when a side that is a revision is typed into."
+  @spec refusal(map(), :base | :target) :: String.t()
+  def refusal(%{left: left}, :base), do: refused(left.label)
+  def refusal(%{target: target}, :target), do: refused(target)
+
+  defp refused(label) do
+    [commit, _name] = String.split(label, " · ", parts: 2)
+    "This side is #{revspec(label)} as of #{commit} and cannot be edited"
+  end
 
   # ── Moving ──
 

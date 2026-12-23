@@ -16,8 +16,10 @@ defmodule Quillex.RadixCache.Sources do
   @doc "Project-wide search: query, scope, results (`Quillex.RadixCache.ProjectSearchStore`)."
   def project_search, do: :radix_project_search
 
-  @doc "Token spans for the pane's document (`Quillex.RadixCache.HighlightStore`)."
-  def highlights, do: :radix_highlights
+  @doc "Token spans for a pane's document (`Quillex.RadixCache.HighlightStore`)."
+  def highlights(pane_id \\ :main)
+  def highlights(:main), do: :radix_highlights
+  def highlights(pane_id) when is_atom(pane_id), do: :"radix_highlights_#{pane_id}"
 
   @doc "Version control: the comparison and its changed files (`Quillex.RadixCache.VcsStore`)."
   def vcs, do: :radix_vcs
