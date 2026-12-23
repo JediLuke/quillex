@@ -14,6 +14,9 @@ defmodule Quillex.VCS.Error do
           | :no_common_ancestor
           | :locked
           | :stale_patch
+          | :refused
+          | :no_identity
+          | :commit_failed
           | :failed
           | :timeout
   @type t :: %__MODULE__{kind: kind(), message: String.t(), detail: String.t()}

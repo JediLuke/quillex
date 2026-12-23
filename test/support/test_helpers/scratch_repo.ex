@@ -9,6 +9,8 @@ defmodule Quillex.TestHelpers.ScratchRepo do
 
   Identity and dates are fixed and passed by environment, and the machine's
   own git configuration is not read, so a repository is the same everywhere.
+  The repository has the identity in its own configuration too, with hooks of its
+  own and no signing, for the commits Quillex makes in it.
   Commits are one minute apart, in the order they are made.
   """
 
@@ -25,6 +27,17 @@ defmodule Quillex.TestHelpers.ScratchRepo do
   def create! do
     repo = %__MODULE__{path: folder!(), clock: :counters.new(1, [])}
     git!(repo, ["init", "--quiet", "-b", "main"])
+
+    # For the commands Quillex itself runs here, which do read the machine's
+    # configuration: what the repository says goes before it.
+    for {key, value} <- [
+          {"user.name", "Scratch Author"},
+          {"user.email", "author@example.invalid"},
+          {"core.hooksPath", path(repo, ".git/hooks")},
+          {"commit.gpgSign", "false"}
+        ],
+        do: git!(repo, ["config", "--local", key, value])
+
     repo
   end
 
@@ -89,6 +102,21 @@ defmodule Quillex.TestHelpers.ScratchRepo do
   def commit_files(%__MODULE__{} = repo, files, message) do
     Enum.each(files, fn {relative, content} -> write(repo, relative, content) end)
     commit(repo, message)
+  end
+
+  @doc "Give the repository a hook: the lines of a shell script."
+  def hook(%__MODULE__{} = repo, name, script) do
+    write(repo, ".git/hooks/#{name}", "#!/bin/sh\n" <> script)
+    File.chmod!(path(repo, ".git/hooks/#{name}"), 0o755)
+    repo
+  end
+
+  @doc "The bytes the index has for a file, or nil if it has none."
+  def staged(%__MODULE__{} = repo, relative) do
+    case git(repo, ["cat-file", "blob", ":0:" <> relative]) do
+      {content, 0} -> content
+      {_error, 128} -> nil
+    end
   end
 
   @doc "The id HEAD names."

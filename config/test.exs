@@ -14,6 +14,10 @@ config :quillex,
   test_window_size: {2000, 1200},
   default_buffer_mode: :edit
 
+# No test may write to a real repository. Quillex.VCS.Git.Exec refuses to, for
+# any folder but the ones Quillex.TestHelpers.ScratchRepo makes.
+config :quillex, vcs_writes_only_in: "quillex-scratch-"
+
 # scenic_mcp port for the test environment. 9987 is the default, so spex can
 # run beside a dev instance (Quillex=9997, Flamelex=9999). SCENIC_MCP_TEST_PORT
 # overrides it so several checkouts (fast-worktree worktrees) can run spex at

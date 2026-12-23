@@ -1,6 +1,6 @@
 defmodule Quillex.VCS.Git do
   @moduledoc """
-  `Quillex.VCS` for git, 2.31 or newer. Reads only.
+  `Quillex.VCS` for git, 2.31 or newer. What writes is in `Quillex.VCS.Git.Write`.
 
   Output is handled as bytes and split on NUL: a path may hold a newline, or
   not be text at all. Revisions are resolved to full ids before they are used
@@ -12,7 +12,7 @@ defmodule Quillex.VCS.Git do
 
   alias Quillex.Diff.Options
   alias Quillex.VCS.{Change, Error, Ref, Repo, Revision, Status}
-  alias Quillex.VCS.Git.{DiffArgs, Exec}
+  alias Quillex.VCS.Git.{DiffArgs, Exec, Write}
 
   # Reading a large working copy is allowed longer than a lookup.
   @changes_timeout_ms 30_000
@@ -45,7 +45,25 @@ defmodule Quillex.VCS.Git do
   end
 
   @impl true
-  def capabilities(%Repo{}), do: MapSet.new()
+  def capabilities(%Repo{}), do: MapSet.new([:staging])
+
+  @impl true
+  defdelegate stage(repo, what), to: Write
+
+  @impl true
+  defdelegate unstage(repo, what), to: Write
+
+  @impl true
+  defdelegate discard(repo, what), to: Write
+
+  @impl true
+  defdelegate undo_discard(repo, discards), to: Write
+
+  @impl true
+  defdelegate saved(repo, discard), to: Write
+
+  @impl true
+  defdelegate commit(repo, message, opts), to: Write
 
   @impl true
   def status(%Repo{} = repo) do
@@ -344,7 +362,7 @@ defmodule Quillex.VCS.Git do
   end
 
   @impl true
-  def changes(%Repo{} = repo, {:rev, from}, to, opts) do
+  def changes(%Repo{} = repo, from, to, opts) do
     with {:ok, output} <-
            Exec.run(repo.root, diff_args(from, to, opts), timeout: @changes_timeout_ms),
          {:ok, unmerged} <- unmerged(repo, to),
@@ -352,7 +370,7 @@ defmodule Quillex.VCS.Git do
       {:ok,
        output
        |> parse_changes()
-       |> mark_unmerged(unmerged)
+       |> mark_unmerged(to, unmerged)
        |> add_untracked(untracked)
        |> Enum.sort_by(& &1.path)}
     end
@@ -364,8 +382,13 @@ defmodule Quillex.VCS.Git do
     ["diff", "--raw", "--numstat", "-z", "--no-abbrev", "--ignore-submodules=dirty"] ++
       renames(Keyword.get(opts, :renames, true), Keyword.get(opts, :copies, false)) ++
       DiffArgs.for_options(Keyword.get(opts, :diff, %Options{})) ++
-      ["--end-of-options", from] ++ to_revision(to) ++ ["--"]
+      sides(from, to) ++ ["--"]
   end
+
+  # Without a revision, git compares the index with the working copy.
+  defp sides(:index, :working_copy), do: []
+  defp sides({:rev, from}, :index), do: ["--cached", "--end-of-options", from]
+  defp sides({:rev, from}, to), do: ["--end-of-options", from] ++ to_revision(to)
 
   defp renames(false, false), do: ["--no-renames"]
   defp renames(true, false), do: ["--find-renames"]
@@ -376,8 +399,6 @@ defmodule Quillex.VCS.Git do
 
   # A diff from a commit shows a conflicted file as merely modified, so the
   # conflicts are asked for by name.
-  defp unmerged(_repo, {:rev, _revspec}), do: {:ok, []}
-
   defp unmerged(repo, :working_copy) do
     with {:ok, output} <- Exec.run(repo.root, ["ls-files", "--unmerged", "-z", "--"]) do
       {:ok,
@@ -391,6 +412,8 @@ defmodule Quillex.VCS.Git do
     end
   end
 
+  defp unmerged(_repo, _revision_or_index), do: {:ok, []}
+
   defp untracked(repo, :working_copy, true) do
     args = ["ls-files", "--others", "--exclude-standard", "-z", "--"]
 
@@ -400,7 +423,11 @@ defmodule Quillex.VCS.Git do
 
   defp untracked(_repo, _to, _include_untracked), do: {:ok, []}
 
-  defp mark_unmerged(changes, unmerged) do
+  # A conflict is not staged, whatever the index holds of it: it is listed with
+  # what there is still to do.
+  defp mark_unmerged(changes, :index, []), do: Enum.reject(changes, &(&1.status == :unmerged))
+
+  defp mark_unmerged(changes, _to, unmerged) do
     marked =
       Enum.map(changes, fn change ->
         if change.path in unmerged, do: %{change | status: :unmerged}, else: change
@@ -527,39 +554,50 @@ defmodule Quillex.VCS.Git do
   defp id(id), do: if(id =~ ~r/^0+$/, do: nil, else: id)
 
   @impl true
-  def read_file(%Repo{} = repo, {:rev, revspec}, path) do
-    args = ["cat-file", "blob", "--end-of-options", <<revspec::binary, ":", path::binary>>]
-
-    case Exec.run_status(repo.root, args) do
-      {:ok, %{status: 0, stdout: content}} -> {:ok, content}
-      {:ok, %{status: 128} = result} -> absent_or_failed(repo, revspec, path, result)
-      {:ok, result} -> {:error, Exec.failure(result)}
-      {:error, %Error{}} = error -> error
-    end
+  def read_file(%Repo{} = repo, side, path) do
+    cat_file(repo, ["blob"], side, path)
   end
 
   @impl true
-  def file_size(%Repo{} = repo, {:rev, revspec}, path) do
-    args = ["cat-file", "-s", "--end-of-options", <<revspec::binary, ":", path::binary>>]
+  def file_size(%Repo{} = repo, side, path) do
+    with {:ok, size} <- cat_file(repo, ["-s"], side, path),
+         do: {:ok, size |> chomp() |> String.to_integer()}
+  end
+
+  defp cat_file(repo, how, side, path) do
+    args = ["cat-file"] ++ how ++ ["--end-of-options", object(side, path)]
 
     case Exec.run_status(repo.root, args) do
-      {:ok, %{status: 0, stdout: size}} -> {:ok, size |> chomp() |> String.to_integer()}
-      {:ok, %{status: 128} = result} -> absent_or_failed(repo, revspec, path, result)
+      {:ok, %{status: 0, stdout: stdout}} -> {:ok, stdout}
+      {:ok, %{status: 128} = result} -> absent_or_failed(repo, side, path, result)
       {:ok, result} -> {:error, Exec.failure(result)}
       {:error, %Error{}} = error -> error
     end
   end
 
-  # cat-file exits 128 for a missing file and for everything else that can go
-  # wrong; ls-tree prints nothing, and succeeds, only for a missing file.
-  defp absent_or_failed(repo, revspec, path, result) do
-    args = ["ls-tree", "--full-tree", "-z", "--end-of-options", revspec, "--", path]
+  defp object({:rev, revspec}, path), do: <<revspec::binary, ":", path::binary>>
+  defp object(:index, path), do: <<":0:", path::binary>>
 
-    case Exec.run(repo.root, args) do
+  # cat-file exits 128 for a missing file and for everything else that can go
+  # wrong; a listing prints nothing, and succeeds, only for a missing file.
+  defp absent_or_failed(repo, side, path, result) do
+    case Exec.run(repo.root, listing(side) ++ ["--", path]) do
       {:ok, ""} -> {:error, :absent}
       {:ok, _listed} -> {:error, Exec.failure(result)}
       {:error, %Error{}} = error -> error
     end
+  end
+
+  defp listing({:rev, revspec}),
+    do: ["ls-tree", "--full-tree", "-z", "--end-of-options", revspec]
+
+  defp listing(:index), do: ["ls-files", "--stage", "-z"]
+
+  @impl true
+  def last_message(%Repo{} = repo) do
+    with {:ok, output} <-
+           Exec.run(repo.root, ["log", "-1", "--no-show-signature", "--no-color", "--format=%B"]),
+         do: {:ok, output |> chomp() |> text()}
   end
 
   # ── Bytes ──

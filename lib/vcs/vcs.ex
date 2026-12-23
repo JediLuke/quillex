@@ -8,16 +8,23 @@ defmodule Quillex.VCS do
   resolves to one (a branch, a tag, an id, something the user typed); a *ref*
   is a named pointer. `:working_copy` is a distinguished side, not a revision,
   and its content is never read through here: Quillex has it already, in the
-  buffer or on disk.
+  buffer or on disk. `:index` is what the next commit will hold, in a system
+  that has such a thing (the `:staging` capability).
+
+  What writes is called from one place, `Quillex.RadixCache.VcsStore`, which
+  lets one write finish before the next begins.
 
   See `docs/version-control/ARCHITECTURE.md`, section 3.
   """
 
-  alias Quillex.VCS.{Change, Error, Ref, Repo, Revision, Status}
+  alias Quillex.VCS.{Change, Discard, Error, Part, Ref, Repo, Revision, Status}
 
   @type repo :: Repo.t()
   @type revspec :: String.t()
-  @type side :: {:rev, revspec()} | :working_copy
+  @type side :: {:rev, revspec()} | :index | :working_copy
+
+  @typedoc "Whole files, as `c:changes/4` lists them, or part of one."
+  @type what :: {:files, [Change.t()]} | {:part, Part.t()}
   @type error :: {:error, Error.t()}
 
   @typedoc """
@@ -69,19 +76,54 @@ defmodule Quillex.VCS do
   @callback count_files(repo(), from :: {:rev, revspec()}, to :: side()) ::
               {:ok, non_neg_integer()} | error()
 
-  @callback changes(repo(), from :: {:rev, revspec()}, to :: side(), changes_opts()) ::
+  @callback changes(repo(), from :: {:rev, revspec()} | :index, to :: side(), changes_opts()) ::
               {:ok, [Change.t()]} | error()
 
-  @doc "The committed bytes of a file, with no conversion applied."
-  @callback read_file(repo(), {:rev, revspec()}, path :: binary()) ::
+  @doc "The committed or staged bytes of a file, with no conversion applied."
+  @callback read_file(repo(), {:rev, revspec()} | :index, path :: binary()) ::
               {:ok, binary()} | {:error, :absent} | error()
 
-  @doc "The size in bytes of a committed file, without reading it."
-  @callback file_size(repo(), {:rev, revspec()}, path :: binary()) ::
+  @doc "The size in bytes of such a file, without reading it."
+  @callback file_size(repo(), {:rev, revspec()} | :index, path :: binary()) ::
               {:ok, non_neg_integer()} | {:error, :absent} | error()
 
   @doc "A cheap term that differs once the repository has moved. Starts no process."
   @callback fingerprint(repo()) :: term()
+
+  # ── Writing, for a repository with the `:staging` capability ──
+
+  @doc "Put changes of the working copy into the index."
+  @callback stage(repo(), what()) :: :ok | error()
+
+  @doc "Take changes out of the index. The working copy is not touched."
+  @callback unstage(repo(), what()) :: :ok | error()
+
+  @doc """
+  Put the index's text back in the working copy. What is lost is saved first,
+  and the answer names where. An untracked file is deleted.
+  """
+  @callback discard(repo(), what()) :: {:ok, [Discard.t()]} | error()
+
+  @doc "Put back all that was lost, or nothing if any of the files moved on."
+  @callback undo_discard(repo(), [Discard.t()]) :: :ok | error()
+
+  @doc "The file as it was before a discard."
+  @callback saved(repo(), Discard.t()) :: {:ok, binary()} | error()
+
+  @doc "Commit what is staged. The repository's hooks run. `amend: true` replaces the last one."
+  @callback commit(repo(), message :: String.t(), amend: boolean()) ::
+              {:ok, Revision.t()} | error()
+
+  @doc "The message of the last commit."
+  @callback last_message(repo()) :: {:ok, String.t()} | error()
+
+  @optional_callbacks stage: 2,
+                      unstage: 2,
+                      discard: 2,
+                      undo_discard: 2,
+                      saved: 2,
+                      commit: 3,
+                      last_message: 1
 
   @implementations [Quillex.VCS.Git]
 

@@ -24,7 +24,22 @@ defmodule Quillex.VCS.Git.Exec do
   alias Quillex.VCS.Error
 
   @type result :: %{status: non_neg_integer(), stdout: binary(), stderr: binary()}
-  @type opts :: [kind: :read | :write, timeout: pos_integer()]
+  @typedoc """
+    * `:kind` - a `:read` (the default) never takes a lock; a `:write` may
+    * `:timeout` - in milliseconds
+    * `:inputs` - files for git to read, name to content. They are written to
+      the private folder, and `{:input, name}` among the arguments stands for
+      where: a port cannot close stdin, so a git reading it would never finish
+    * `:hooks` - `:user` for the one command that is the user's own act, a
+      commit: the repository's hooks run, in the user's own locale
+  """
+  @type opts :: [
+          kind: :read | :write,
+          timeout: pos_integer(),
+          inputs: %{String.t() => iodata()},
+          hooks: :none | :user
+        ]
+  @type argument :: binary() | {:input, String.t()}
 
   @minimum_version {2, 31}
   @default_timeout_ms 2_000
@@ -43,15 +58,13 @@ defmodule Quillex.VCS.Git.Exec do
     "-c",
     "core.fsmonitor=false",
     "-c",
-    "core.safecrlf=false",
-    # The editor's own commands fire no hooks.
-    "-c",
-    "core.hooksPath=/dev/null"
+    "core.safecrlf=false"
   ]
 
+  # The editor's own commands fire none.
+  @no_hooks ["-c", "core.hooksPath=/dev/null"]
+
   @environment [
-    {~c"LC_ALL", ~c"C"},
-    {~c"LANGUAGE", false},
     {~c"GIT_TERMINAL_PROMPT", ~c"0"},
     {~c"GIT_PAGER", ~c"cat"},
     {~c"GIT_EDITOR", ~c"false"},
@@ -62,7 +75,7 @@ defmodule Quillex.VCS.Git.Exec do
   ]
 
   @doc "Run git in `dir`. Any exit status but 0 is an error, in git's own words."
-  @spec run(Path.t(), [binary()], opts()) :: {:ok, binary()} | {:error, Error.t()}
+  @spec run(Path.t(), [argument()], opts()) :: {:ok, binary()} | {:error, Error.t()}
   def run(dir, args, opts \\ []) do
     case run_status(dir, args, opts) do
       {:ok, %{status: 0, stdout: stdout}} -> {:ok, stdout}
@@ -75,17 +88,42 @@ defmodule Quillex.VCS.Git.Exec do
   Run git in `dir` and return whatever it exited with, for the commands whose
   exit status is an answer. An error here means git did not finish.
   """
-  @spec run_status(Path.t(), [binary()], opts()) :: {:ok, result()} | {:error, Error.t()}
+  @spec run_status(Path.t(), [argument()], opts()) :: {:ok, result()} | {:error, Error.t()}
   def run_status(dir, args, opts \\ []) do
+    if opts[:kind] == :write, do: assert_writable!(dir)
+
     if File.dir?(dir),
       do: execute({:folder, dir}, args, opts),
       else: {:error, %Error{kind: :failed, message: "No such folder: #{printable(dir)}"}}
   end
 
   @doc """
+  Raises for a folder that is not to be written to. Where the application's
+  `:vcs_writes_only_in` names a prefix, as it does in the tests, that is every
+  folder but those directly in the temporary directory with such a name.
+  """
+  @spec assert_writable!(Path.t()) :: :ok
+  def assert_writable!(dir) do
+    case Application.get_env(:quillex, :vcs_writes_only_in) do
+      nil ->
+        :ok
+
+      prefix ->
+        if String.starts_with?(Path.basename(dir), prefix) and in_temporary_folder?(dir),
+          do: :ok,
+          else: raise(ArgumentError, "not a scratch repository: #{inspect(dir)}")
+    end
+  end
+
+  # The same folder, whatever links lead to it.
+  defp in_temporary_folder?(dir) do
+    identity = fn path -> path |> File.stat!() |> Map.take([:inode, :major_device]) end
+    identity.(Path.dirname(dir)) == identity.(System.tmp_dir!())
+  end
+
+  @doc """
   Run git over `files` (name to content), written to a private folder that is
-  its working directory and is gone when this returns. Also the way to hand git
-  any input: a port cannot close stdin, so a git reading it would never finish.
+  its working directory and is gone when this returns.
   """
   @spec run_on_files(%{String.t() => iodata()}, [binary()], opts()) ::
           {:ok, result()} | {:error, Error.t()}
@@ -101,7 +139,7 @@ defmodule Quillex.VCS.Git.Exec do
 
       detail ->
         [message | _] = String.split(detail, "\n", parts: 2)
-        %Error{kind: kind(message), message: message, detail: detail}
+        %Error{kind: kind(message, detail), message: message, detail: detail}
     end
   end
 
@@ -144,19 +182,25 @@ defmodule Quillex.VCS.Git.Exec do
       git ->
         caller = self()
         timeout = Keyword.get(opts, :timeout, @default_timeout_ms)
-        environment = @environment ++ kind_environment(Keyword.get(opts, :kind, :read))
+        hooks = Keyword.get(opts, :hooks, :none)
+
+        environment =
+          @environment ++ kind_environment(Keyword.get(opts, :kind, :read)) ++ locale(hooks)
+
+        flags = if hooks == :user, do: @flags, else: @flags ++ @no_hooks
+        run = %{git: git, flags: flags, args: args, inputs: Keyword.get(opts, :inputs, %{})}
 
         # Not linked: it has to outlive a cancelled caller for as long as it
         # takes to stop git and clear up.
         Quillex.VCS.TaskSupervisor
         |> Task.Supervisor.async_nolink(fn ->
-          own_port(caller, git, where, args, environment, timeout)
+          own_port(caller, run, where, environment, timeout)
         end)
         |> Task.await(:infinity)
     end
   end
 
-  defp own_port(caller, git, where, args, environment, timeout) do
+  defp own_port(caller, run, where, environment, timeout) do
     # So that the supervisor stopping us is a message, handled like a cancel.
     Process.flag(:trap_exit, true)
     caller_ref = Process.monitor(caller)
@@ -168,13 +212,14 @@ defmodule Quillex.VCS.Git.Exec do
       # is mistaken for input.
       stderr_file = Path.join(private, "stderr")
       {cwd, extra_environment} = working_folder(where, private)
+      args = Enum.map(run.args, &argument(&1, run.inputs, private))
 
       port =
         Port.open({:spawn_executable, System.find_executable("sh")}, [
           :binary,
           :exit_status,
           :hide,
-          args: ["-c", @script, stderr_file, git] ++ @flags ++ args,
+          args: ["-c", @script, stderr_file, run.git] ++ run.flags ++ args,
           cd: cwd,
           env: environment ++ extra_environment
         ])
@@ -195,6 +240,14 @@ defmodule Quillex.VCS.Git.Exec do
       File.rm_rf!(private)
     end
   end
+
+  defp argument({:input, name}, inputs, private) do
+    path = Path.join(private, "input-" <> name)
+    File.write!(path, Map.fetch!(inputs, name))
+    path
+  end
+
+  defp argument(argument, _inputs, _private), do: argument
 
   defp working_folder({:folder, dir}, _private), do: {dir, []}
 
@@ -293,12 +346,28 @@ defmodule Quillex.VCS.Git.Exec do
     "#{major}.#{minor}"
   end
 
-  # Matched under LC_ALL=C, and only to say WHICH failure it was.
-  defp kind(message) do
-    if message =~
-         ~r/bad revision|bad object|ambiguous argument|[Nn]ot a valid object name|invalid object name/,
-       do: :bad_revision,
-       else: :failed
+  # What a repository's hooks print, and how they read file names, is the
+  # user's affair; what the editor reads has to be in one language.
+  defp locale(:user), do: []
+  defp locale(:none), do: [{~c"LC_ALL", ~c"C"}, {~c"LANGUAGE", false}]
+
+  # Matched under LC_ALL=C, and only to say WHICH failure it was. The name of
+  # the lock is the same in every language.
+  defp kind(message, detail) do
+    cond do
+      message =~ ~r/index\.lock|^fatal: .*\.lock'/ ->
+        :locked
+
+      detail =~ ~r/^error: .*: patch does not apply$/m ->
+        :stale_patch
+
+      message =~
+          ~r/bad revision|bad object|ambiguous argument|[Nn]ot a valid object name|invalid object name/ ->
+        :bad_revision
+
+      true ->
+        :failed
+    end
   end
 
   defp printable(bytes), do: bytes |> String.replace_invalid() |> String.trim()
