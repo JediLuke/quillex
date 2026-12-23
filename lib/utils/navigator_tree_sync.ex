@@ -51,7 +51,10 @@ defmodule Quillex.Files.NavigatorTreeSync do
     path = view.file_nav_path || File.cwd!()
     # The project pane's scope tree is this tree too, rooted at the same path
     # (QA B-278).
-    visible? = view.show_file_nav or view.show_project_search
+    # Under version control's list neither is drawn, and each is read afresh
+    # when it comes back.
+    visible? =
+      view.side_mode == :search or (view.side_mode == :files and view.show_file_nav)
 
     state =
       cond do

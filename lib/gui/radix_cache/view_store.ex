@@ -69,8 +69,11 @@ defmodule Quillex.RadixCache.ViewStore do
     file_nav_path: nil,
     file_nav_width: 250,
     file_nav_revision: 0,
-    # Project-search results pane. Shares the sidebar slot (and width) with the
-    # file navigator and takes precedence over it while open.
+    # What the sidebar slot holds: the file navigator (if `show_file_nav` says
+    # it is on), the project search, or version control's changed files. The
+    # last two open the slot by themselves, over the navigator.
+    side_mode: :files,
+    # `side_mode == :search`, kept for its many readers. Set by put_side/2 only.
     show_project_search: false,
     # Search bar (flags owned here from Phase 6b)
     show_search_bar: false,
@@ -159,6 +162,12 @@ defmodule Quillex.RadixCache.ViewStore do
 
   @doc "Hide the project-search pane; the file navigator (if on) shows again."
   def close_project_search, do: GenServer.cast(__MODULE__, :close_project_search)
+
+  @doc "Show version control's changed files, remembering what the sidebar held."
+  def open_changes, do: GenServer.cast(__MODULE__, :open_changes)
+
+  @doc "Give the sidebar back what it held before `open_changes/0`, and its width."
+  def close_changes, do: GenServer.cast(__MODULE__, :close_changes)
 
   @doc "Match Case and Regex, as the find bar's toggles set them."
   def set_search_opts([case_sensitive: case_sensitive, regex: regex] = opts)
@@ -255,7 +264,7 @@ defmodule Quillex.RadixCache.ViewStore do
         | file_nav_path: File.cwd!(),
           primary_modifier: Quillex.Shortcuts.default_primary_modifier()
       }
-      |> Map.merge(Quillex.SettingsFile.load())
+      |> Map.merge(Map.take(Quillex.SettingsFile.load(), Map.keys(@initial)))
 
     # Whatever the setting turned out to be — platform default or saved
     # choice — the widgets have to be told before they see a keystroke.
@@ -266,7 +275,8 @@ defmodule Quillex.RadixCache.ViewStore do
     # cannot erase a newer message — bookkeeping, deliberately NOT published.
     # status_about is {status_ref, buffer uuid} for a status about one buffer:
     # any newer status re-stamps status_ref, so a stale pair never matches.
-    {:ok, %{view: view, status_ref: nil, status_about: nil}}
+    # side_before is what the changes list took the slot from, while it is open.
+    {:ok, %{view: view, status_ref: nil, status_about: nil, side_before: nil}}
   end
 
   def handle_call(:sync, _from, state), do: {:reply, :ok, state}
@@ -369,15 +379,59 @@ defmodule Quillex.RadixCache.ViewStore do
 
   # Results rows are wider than file names: give the pane room the first time,
   # but never shrink a width the user chose.
-  @project_search_min_width 360
+  @rows_min_width 360
 
   def handle_cast(:open_project_search, state) do
-    width = max(state.view.file_nav_width, @project_search_min_width)
-    {:noreply, publish(state, %{state.view | show_project_search: true, file_nav_width: width})}
+    width = max(state.view.file_nav_width, @rows_min_width)
+    {:noreply, publish(state, %{put_side(state.view, :search) | file_nav_width: width})}
   end
 
-  def handle_cast(:close_project_search, state) do
-    {:noreply, publish(state, %{state.view | show_project_search: false})}
+  # A search opened over the changes list gives way to it again. Closed there,
+  # it is closed: leaving version control does not bring it back.
+  def handle_cast(:close_project_search, %{view: %{side_mode: :search}} = state) do
+    case state.side_before do
+      nil ->
+        {:noreply, publish(state, put_side(state.view, :files))}
+
+      before ->
+        state = %{state | side_before: %{before | side_mode: :files}}
+        {:noreply, publish(state, put_side(state.view, :changes))}
+    end
+  end
+
+  def handle_cast(:close_project_search, state), do: {:noreply, state}
+
+  def handle_cast(:open_changes, %{side_before: nil} = state) do
+    width = max(state.view.file_nav_width, @rows_min_width)
+
+    before = %{
+      side_mode: state.view.side_mode,
+      width: state.view.file_nav_width,
+      widened_to: width
+    }
+
+    {:noreply,
+     publish(
+       %{state | side_before: before},
+       %{put_side(state.view, :changes) | file_nav_width: width}
+     )}
+  end
+
+  def handle_cast(:open_changes, state),
+    do: {:noreply, publish(state, put_side(state.view, :changes))}
+
+  def handle_cast(:close_changes, %{side_before: nil} = state), do: {:noreply, state}
+
+  # A width the user chose meanwhile is kept.
+  def handle_cast(:close_changes, %{side_before: before, view: view} = state) do
+    width =
+      if view.file_nav_width == before.widened_to, do: before.width, else: view.file_nav_width
+
+    {:noreply,
+     publish(
+       %{state | side_before: nil},
+       %{put_side(view, before.side_mode) | file_nav_width: width}
+     )}
   end
 
   def handle_cast({:set_search_opts, opts}, state) do
@@ -469,6 +523,9 @@ defmodule Quillex.RadixCache.ViewStore do
   def handle_info({:clear_status, _stale_ref}, state), do: {:noreply, state}
 
   # ── Internals ──
+
+  defp put_side(view, mode),
+    do: %{view | side_mode: mode, show_project_search: mode == :search}
 
   # The single commit point: every mutation publishes the full view map.
   defp publish(state, new_view) do
