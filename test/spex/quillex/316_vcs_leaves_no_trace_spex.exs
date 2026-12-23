@@ -96,6 +96,13 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
         assert working().folds == MapSet.new()
         assert working().wrap_mode == :none
         assert level?()
+        # With all that staging brings.
+        layout = Renderizer.editor_layout(root_state())
+        assert layout.margin != nil and layout.commit_box != nil
+        Probes.send_keys("c", ["ctrl", "alt"])
+        assert wait_until(fn -> root_state().keyboard_owner == :commit_box end)
+        Probes.send_text("a message")
+        settle()
         row = menu_item(:view, "word_wrap")
         refute row.enabled?
         assert row.tooltip == "Not available while comparing side by side."
@@ -110,7 +117,7 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
         settle()
         assert child_state(:base_pane) == nil
 
-        for id <- [:base_header, :working_header, :overview],
+        for id <- [:base_header, :working_header, :overview, :margin_actions, :commit_box],
             do: assert(Scenic.Scene.child(root_scene(), id) == {:ok, []}, "#{id}")
 
         assert wait_until(fn ->
@@ -122,6 +129,9 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
                  Quillex.BufferRegistry,
                  {context.base_uuid, Quillex.Buffer.Process}
                ) == []
+
+        for row <- ~w(vcs_stage vcs_unstage vcs_discard vcs_undo_discard vcs_commit),
+            do: refute(menu_item(:vcs, row).enabled?, row)
 
         now = editor()
         for {key, was} <- context.before, do: assert({key, now[key]} == {key, was})

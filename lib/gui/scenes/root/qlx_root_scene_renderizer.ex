@@ -203,6 +203,7 @@ defmodule Quillex.RootScene.Renderizer do
       graph
       |> maybe_update_file_nav(state, file_nav_frame)
       |> maybe_move_side_pane(old_state, state, file_nav_frame)
+      |> render_commit_box(scene, state, layout.commit_box)
       |> maybe_create_status_bar(state, status_bar_frame)
       |> then(fn graph ->
         if recreate_search_bar?,
@@ -244,6 +245,7 @@ defmodule Quillex.RootScene.Renderizer do
       |> render_comparison(scene, old_state, state, layout)
       |> maybe_update_file_nav(state, file_nav_frame)
       |> maybe_move_side_pane(old_state, state, file_nav_frame)
+      |> render_commit_box(scene, state, layout.commit_box)
       |> maybe_update_status_bar(state, status_bar_frame)
       |> maybe_update_search_bar(scene, state, search_bar_frame)
       |> update_base_picker(scene, old_state, state)
@@ -278,9 +280,15 @@ defmodule Quillex.RootScene.Renderizer do
         {content, nil}
       end
 
+    {side_pane, commit_box} =
+      if commit_box?(state),
+        do: split_off_commit_box(side_pane, changes_pane_theme(state)),
+        else: {side_pane, nil}
+
     %{
       top_bar: top_bar,
       side_pane: side_pane,
+      commit_box: commit_box,
       status_bar: status_bar,
       editor: editor
     }
@@ -293,6 +301,16 @@ defmodule Quillex.RootScene.Renderizer do
         if(margin_actions(state) == [], do: 0, else: scaled(@margin_width, state))
       )
     )
+  end
+
+  @doc "Is there a box to commit from, at the foot of the list of changes?"
+  def commit_box?(state),
+    do: state.side_mode == :changes and state.vcs.active? and state.vcs.staging != nil
+
+  # In a window too low for both the list keeps a third.
+  defp split_off_commit_box(slot, theme) do
+    list = slot.size.height - Quillex.GUI.CommitBox.height(theme)
+    slot |> Widgex.Frame.v_split(px: max(list, div(slot.size.height, 3))) |> List.to_tuple()
   end
 
   @no_sides %{
@@ -504,6 +522,30 @@ defmodule Quillex.RootScene.Renderizer do
     |> render_margin(scene, state, layout.margin)
     |> render_overview(scene, state, layout.overview)
     |> render_cover(state, layout.cover)
+  end
+
+  defp render_commit_box(graph, _scene, _state, nil), do: Scenic.Graph.delete(graph, :commit_box)
+
+  # What it says it hears of by itself.
+  defp render_commit_box(graph, scene, state, frame) do
+    data = %{frame: frame, theme: changes_pane_theme(state)}
+
+    if Scenic.Graph.get(graph, :commit_box) == [] do
+      # Below what floats over the panes, with the two sides of a comparison.
+      Scenic.Graph.add_to(
+        graph,
+        @comparison_layer,
+        &Quillex.GUI.CommitBox.add_to_graph(
+          &1,
+          Map.put(data, :focused, state.keyboard_owner == :commit_box),
+          id: :commit_box,
+          translate: frame.pin.point
+        )
+      )
+    else
+      Scenic.Scene.put_child(scene, :commit_box, {:update, data})
+      move_component(graph, :commit_box, frame)
+    end
   end
 
   @doc """
@@ -787,7 +829,7 @@ defmodule Quillex.RootScene.Renderizer do
 
   defp side_pane_geometry_changed?(old_state, state) do
     old_state.file_nav_width != state.file_nav_width or old_state.frame != state.frame or
-      old_state.chrome_zoom != state.chrome_zoom
+      old_state.chrome_zoom != state.chrome_zoom or commit_box?(old_state) != commit_box?(state)
   end
 
   defp apply_file_nav_frame(_scene, _old_state, _state, nil), do: :ok
@@ -798,7 +840,8 @@ defmodule Quillex.RootScene.Renderizer do
   defp apply_file_nav_frame(scene, old_state, state, frame) do
     if old_state.file_nav_width != state.file_nav_width or old_state.frame != state.frame or
          old_state.file_nav_path != state.file_nav_path or old_state.theme != state.theme or
-         old_state.chrome_zoom != state.chrome_zoom do
+         old_state.chrome_zoom != state.chrome_zoom or
+         commit_box?(old_state) != commit_box?(state) do
       if state.side_mode != :files do
         Scenic.Scene.put_child(scene, side_pane_id(state), {:update_frame, frame})
       else

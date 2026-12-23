@@ -485,9 +485,9 @@ defmodule Quillex.RootScene do
   defp route_input(
          {:key, {key, 1, [:ctrl]}},
          _context,
-         %{assigns: %{state: %{keyboard_owner: :side_pane}}} = scene
+         %{assigns: %{state: %{keyboard_owner: owner}}} = scene
        )
-       when key in [:key_f, :key_h, :key_g, :key_s] do
+       when owner in [:side_pane, :commit_box] and key in [:key_f, :key_h, :key_g, :key_s] do
     case key do
       :key_f -> show_search_bar(scene)
       :key_h -> show_search_bar(scene, replace_mode: true)
@@ -995,7 +995,7 @@ defmodule Quillex.RootScene do
     # case it survives the re-render rather than being recreated.
     new_state =
       case merge_view(old_state, view) do
-        %{keyboard_owner: :side_pane} = merged ->
+        %{keyboard_owner: owner} = merged when owner in [:side_pane, :commit_box] ->
           if side_pane_open?(old_state) and not side_pane_open?(merged),
             do: %{merged | keyboard_owner: :buffer},
             else: merged
@@ -1043,7 +1043,7 @@ defmodule Quillex.RootScene do
     {:noreply, drawn} = result
     drawn = drawn |> forget_file_nav() |> put_changes()
     drawn = if entering?, do: grant_keyboard(drawn, :side_pane), else: drawn
-    drawn = put_picker(drawn)
+    drawn = drawn |> put_picker() |> settle_commit_box()
 
     case {:noreply, drawn} do
       {:noreply, new_scene} when old_state.file_nav_revision != new_state.file_nav_revision ->
@@ -1104,8 +1104,13 @@ defmodule Quillex.RootScene do
     # that changes, or every refresh would draw everything.
     target_changed? = vcs.comparison.target != old_state.vcs.comparison.target
 
+    # Nor is there always a box to commit from.
+    box_changed? =
+      Quillex.RootScene.Renderizer.commit_box?(%{old_state | vcs: vcs}) !=
+        Quillex.RootScene.Renderizer.commit_box?(old_state)
+
     scene =
-      if vcs.active? != old_state.vcs.active? or target_changed?,
+      if vcs.active? != old_state.vcs.active? or target_changed? or box_changed?,
         do: render_snapshot(scene, %{old_state | vcs: vcs}),
         else: assign(scene, state: %{old_state | vcs: vcs})
 
@@ -1126,6 +1131,7 @@ defmodule Quillex.RootScene do
          |> select_if_new(old_state)
          |> put_changes()
          |> put_picker()
+         |> settle_commit_box()
          |> tell_outcome(old_state)
          |> put_trust_prompt()}
     end
@@ -2554,6 +2560,9 @@ defmodule Quillex.RootScene do
     {:noreply, grant_keyboard(scene, :side_pane)}
   end
 
+  def handle_event({:focus_taken, :commit_box}, _from, scene),
+    do: {:noreply, grant_keyboard(scene, :commit_box)}
+
   def handle_event({:focus_taken, _other}, _from, scene), do: {:noreply, scene}
 
   # ── The two sides of a comparison ──
@@ -2581,6 +2590,21 @@ defmodule Quillex.RootScene do
   # A button between the two sides: about the change at that line of the right one.
   def handle_event({:margin_action, :margin_actions, action, line}, _from, scene),
     do: {:noreply, act_on(scene, action, {:line, :right, line})}
+
+  def handle_event({:commit_box, :escape}, _from, scene),
+    do: {:noreply, grant_keyboard(scene, :side_pane)}
+
+  # A tab like any other, but for being read only.
+  def handle_event({:commit_box, :output, text}, _from, scene) do
+    {:ok, _ref} =
+      Quillex.Buffer.BufferManager.new_buffer(%{
+        name: "Commit output",
+        data: String.split(text, "\n"),
+        read_only?: true
+      })
+
+    {:noreply, scene}
+  end
 
   # Lines hidden as unchanged: clicked, or come upon by a caret.
   def handle_event({:collapsed_clicked, pane, line}, _from, scene) do
@@ -5119,6 +5143,7 @@ defmodule Quillex.RootScene do
   # The sidebar goes last: see close_changes_once_off/1.
   defp leave_version_control(scene) do
     scene = scene |> close_picker() |> close_prompt()
+    scene = assign(scene, state: %{scene.assigns.state | commit_due?: false})
     close_menu(scene)
 
     state = %{
@@ -5416,11 +5441,37 @@ defmodule Quillex.RootScene do
 
   # ── Staging ──
 
-  # What is staged is what the last commit has not got.
+  # What is staged is what the last commit has not got. The box is there once
+  # that is what is compared.
   defp go_to_commit(scene) do
-    VcsStore.set_target(:working_copy)
-    VcsStore.set_base("HEAD")
-    scene
+    state = scene.assigns.state
+
+    if Quillex.RootScene.Renderizer.commit_box?(state) do
+      grant_keyboard(scene, :commit_box)
+    else
+      VcsStore.set_target(:working_copy)
+      VcsStore.set_base("HEAD")
+      ViewStore.open_changes()
+      assign(scene, state: %{state | commit_due?: true})
+    end
+  end
+
+  # The box has just come, for somebody who asked for it; or it has gone, and the
+  # keyboard must not be left with it.
+  defp settle_commit_box(scene) do
+    state = scene.assigns.state
+    there? = Quillex.RootScene.Renderizer.commit_box?(state)
+
+    cond do
+      there? and state.commit_due? and not keyboard_overlay_open?(state) ->
+        grant_keyboard(assign(scene, state: %{state | commit_due?: false}), :commit_box)
+
+      not there? and state.keyboard_owner == :commit_box ->
+        grant_keyboard(scene, if(state.side_mode == :changes, do: :side_pane, else: :buffer))
+
+      true ->
+        scene
+    end
   end
 
   # From a key or the menu: of the file on show, the change the caret is in or
@@ -5624,8 +5675,11 @@ defmodule Quillex.RootScene do
   # The keyboard off both sides; and both told what lies over the editor area.
   # `overlay` is as the text field takes it, a rectangle counted from the
   # corner of the whole area: each pane is given it as it lies over that pane.
+  # And the message of a commit, which is typed in as they are.
   defp blur_editors(scene) do
-    for id <- [:buffer_pane, :base_pane], do: Scenic.Scene.put_child(scene, id, :blur)
+    for id <- [:buffer_pane, :base_pane, :commit_box],
+        do: Scenic.Scene.put_child(scene, id, :blur)
+
     :ok
   end
 
@@ -5712,12 +5766,17 @@ defmodule Quillex.RootScene do
   end
 
   defp grant_keyboard(scene, owner)
-       when owner in [:buffer, :base_pane, :side_pane, :search_bar] do
+       when owner in [:buffer, :base_pane, :side_pane, :commit_box, :search_bar] do
     scene = give_keyboard(scene, owner)
     assign(scene, state: %{scene.assigns.state | keyboard_due?: false})
   end
 
-  @keyboard_children %{buffer: :buffer_pane, base_pane: :base_pane, search_bar: :search_bar}
+  @keyboard_children %{
+    buffer: :buffer_pane,
+    base_pane: :base_pane,
+    commit_box: :commit_box,
+    search_bar: :search_bar
+  }
 
   defp give_keyboard(scene, owner) do
     state = scene.assigns.state
@@ -5736,7 +5795,7 @@ defmodule Quillex.RootScene do
     # the newly opened document despite its focus flag. The find bar is over
     # the document, and its clicks are its own.
     case owner do
-      :side_pane ->
+      sidebar when sidebar in [:side_pane, :commit_box] ->
         :ok
 
       :search_bar ->

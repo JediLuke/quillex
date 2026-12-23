@@ -93,6 +93,8 @@ defmodule Quillex.RootScene.State do
             # The question that is up about writing to the repository, and who had
             # the keyboard: %{about: :trust | {:discard, what}, back_to:} or nil.
             vcs_prompt: nil,
+            # Asked to go to the commit box, which the comparison on its way has.
+            commit_due?: false,
             # Project search: layout flag mirrors ViewStore; the snapshot
             # (query, scope, results) mirrors ProjectSearchStore.
             show_project_search: false,

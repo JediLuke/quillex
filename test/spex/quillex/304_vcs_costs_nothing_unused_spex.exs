@@ -77,12 +77,28 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
         assert layout.buffer_pane == layout.editor
         assert pane.frame.size.width == layout.editor.size.width
 
-        for id <- [:overview, :base_pane, :base_header, :working_header],
+        for id <- [
+              :overview,
+              :base_pane,
+              :base_header,
+              :working_header,
+              :margin_actions,
+              :commit_box
+            ],
             do: assert(Scenic.Scene.child(root_scene(), id) == {:ok, []}, "#{id}")
 
-        Probes.send_keys("r", ["ctrl", "alt"])
+        # Revert, stage, unstage, discard, commit.
+        for key <- ~w(r s u k c), do: Probes.send_keys(key, ["ctrl", "alt"])
         settle()
         assert working().lines == pane.lines
+        assert root_state().vcs_prompt == nil
+        assert root_state().keyboard_owner == :buffer
+        assert Exec.call_count() == context.calls
+
+        for row <- ~w(vcs_stage vcs_unstage vcs_discard vcs_undo_discard vcs_commit),
+            do: refute(menu_item(:vcs, row).enabled?, row)
+
+        assert ScratchRepo.git!(context.scratch, ["diff", "--cached", "--name-only"]) == ""
         refute menu_item(:vcs, "vcs_revert_change").enabled?
         VcsStore.set_option(:collapse_unchanged, false)
         {:ok, context}
