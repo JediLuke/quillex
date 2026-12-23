@@ -23,6 +23,21 @@ defmodule Quillex.Buffer.PathIdentity do
     a == b or physical(a) == physical(b)
   end
 
+  @doc """
+  The path below `root`, whichever links lead to either, or `:outside`. The
+  file itself is not resolved: a link in the folder is a file of the folder.
+  """
+  @spec below(String.t(), String.t()) :: {:ok, String.t()} | :outside
+  def below(path, root) when is_binary(path) and is_binary(root) do
+    folder = physical(root)
+    path = path |> Path.dirname() |> physical() |> Path.join(Path.basename(path))
+
+    case Path.relative_to(path, folder) do
+      ^path -> :outside
+      relative -> {:ok, relative}
+    end
+  end
+
   # Every symlink on the way resolved, a link at a time (40 at most, so a
   # loop ends). A part that does not exist yet is kept as written.
   defp physical(path) do

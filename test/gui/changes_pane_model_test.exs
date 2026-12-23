@@ -1,0 +1,321 @@
+defmodule Quillex.GUI.ChangesPaneModelTest do
+  use ExUnit.Case, async: true
+
+  alias Quillex.GUI.ChangesPaneModel, as: Model
+  alias Quillex.RadixCache.VcsStore
+  alias Quillex.VCS.{Change, Error, Repo, Revision, Status}
+
+  @now ~U[2026-06-10 12:00:00Z]
+  @left %Revision{
+    id: String.duplicate("a", 40),
+    short: "a4465ae",
+    subject: "s",
+    author: "x",
+    committed_at: ~U[2026-06-07 11:00:00Z]
+  }
+
+  defp vcs(changes, extra \\ %{}) do
+    counted = Enum.reject(changes, &is_nil(&1.added))
+
+    VcsStore.initial()
+    |> Map.merge(%{
+      active?: true,
+      repo: %Repo{system: :git, root: "/r", impl: Quillex.VCS.Git},
+      availability: :ok,
+      status: %Status{head: @left, branch: "work"},
+      changes: changes,
+      totals: %{
+        files: length(changes),
+        added: Enum.sum_by(counted, & &1.added),
+        removed: Enum.sum_by(counted, & &1.removed)
+      }
+    })
+    |> put_in([:comparison, :base], "main")
+    |> put_in([:comparison, :left], @left)
+    |> Map.merge(extra)
+  end
+
+  defp build(vcs, opts \\ []) do
+    Model.build(vcs, Keyword.merge([folder: "/p", columns: 40, now: @now], opts))
+  end
+
+  defp change(path, status \\ :modified, extra \\ %{}),
+    do: struct!(%Change{path: path, status: status, added: 1, removed: 1}, extra)
+
+  defp texts(model), do: Enum.map(model.header.lines, & &1.text)
+  defp labels(model), do: Enum.map(model.rows, &{&1.depth, &1.label})
+
+  defp in_tree(vcs, view \\ %{}),
+    do: %{vcs | view: Map.merge(vcs.view, Map.merge(%{layout: :tree}, view))}
+
+  describe "the header" do
+    test "spells the comparison out" do
+      model =
+        build(
+          vcs([
+            change("a", :modified, %{added: 2_140, removed: 318}),
+            change("b", :added, %{added: 0, removed: 0})
+          ])
+        )
+
+      assert texts(model) == [
+               "Working copy  vs  main",
+               "since branching · a4465ae (3 days)",
+               "2 files  +2,140  −318"
+             ]
+
+      assert Enum.map(model.header.lines, & &1.id) == [:base, :base, nil]
+      assert model.header.close?
+    end
+
+    test "says when the comparison is direct, and why" do
+      note = {:no_common_ancestor, %{base: "main", target: :working_copy}}
+
+      model =
+        vcs([change("a")])
+        |> put_in([:comparison, :mode], :direct)
+        |> put_in([:comparison, :note], note)
+        |> build()
+
+      text = Enum.join(texts(model), " ")
+      assert text =~ "main and this branch share no history; comparing directly"
+      assert text =~ "directly · a4465ae"
+      assert Enum.all?(texts(model), &(String.length(&1) <= 40)), "a sentence is wrapped, not cut"
+    end
+
+    test "names a base that is gone, over an empty list" do
+      model =
+        vcs([])
+        |> put_in([:comparison, :left], nil)
+        |> put_in([:comparison, :note], {:base_gone, %{base: "main"}})
+        |> build()
+
+      assert "The base 'main' no longer exists" in texts(model)
+      assert model.empty == nil
+    end
+
+    test "asks for a base when there is none" do
+      model =
+        vcs([])
+        |> put_in([:comparison, :base], nil)
+        |> put_in([:comparison, :left], nil)
+        |> build()
+
+      assert Enum.join(texts(model), " ") == "No base chosen. Pick what to compare against."
+      assert Enum.all?(model.header.lines, &(&1.id == :base))
+    end
+
+    test "gives ages in one unit" do
+      for {seconds, words} <- [
+            {5, "just now"},
+            {60, "1 minute"},
+            {7_300, "2 hours"},
+            {86_400, "1 day"},
+            {20 * 86_400, "2 weeks"},
+            {100 * 86_400, "3 months"},
+            {800 * 86_400, "2 years"}
+          ],
+          do: assert(Model.age(DateTime.add(@now, -seconds), @now) == words)
+
+      # A commit from a machine whose clock is ahead.
+      assert Model.age(DateTime.add(@now, 500), @now) == "just now"
+    end
+  end
+
+  describe "the list" do
+    test "has a letter for every kind of change, so it reads without colour" do
+      statuses = [
+        :modified,
+        :added,
+        :deleted,
+        :renamed,
+        :copied,
+        :type_changed,
+        :unmerged,
+        :untracked
+      ]
+
+      rows = build(vcs(for s <- statuses, do: change("#{s}", s))).rows
+      letters = Map.new(rows, &{&1.id, &1.badge.text})
+
+      assert letters == %{
+               "modified" => "M",
+               "added" => "A",
+               "deleted" => "D",
+               "renamed" => "R",
+               "copied" => "C",
+               "type_changed" => "T",
+               "unmerged" => "U",
+               "untracked" => "?"
+             }
+
+      assert for(%{struck?: true, id: id} <- rows, do: id) == ["deleted"]
+    end
+
+    test "is sorted by path, with the folder beneath the name" do
+      rows = build(vcs([change("z.ex"), change("lib/b/y.ex"), change("lib/a.ex")])).rows
+
+      assert Enum.map(rows, &{&1.label, &1.sublabel}) == [
+               {"a.ex", "lib"},
+               {"y.ex", "lib/b"},
+               {"z.ex", nil}
+             ]
+    end
+
+    test "counts lines, leaves zeroes out, and says bin where there are none" do
+      rows =
+        build(
+          vcs([
+            change("a", :modified, %{added: 1_200, removed: 0}),
+            change("b", :modified, %{added: nil, removed: nil, binary?: true}),
+            change("c", :untracked, %{added: nil, removed: nil}),
+            change("d", :modified, %{added: nil, removed: nil, new_mode: 0o160000})
+          ])
+        ).rows
+
+      assert Enum.map(rows, fn row -> Enum.map(row.trailing, & &1.text) end) ==
+               [["+1,200"], ["bin"], [], ["module"]]
+    end
+
+    test "says what a renamed file was" do
+      rows =
+        build(
+          vcs([
+            change("lib/new.ex", :renamed, %{old_path: "lib/old.ex"}),
+            change("lib/x/same.ex", :renamed, %{old_path: "lib/y/same.ex"})
+          ])
+        ).rows
+
+      assert Enum.map(rows, & &1.label) == ["new.ex ← old.ex", "same.ex ← lib/y/same.ex"]
+    end
+
+    test "dots what was touched, and lights what is selected" do
+      vcs = vcs([change("a"), change("b")], %{touched: MapSet.new(["b"])})
+      assert Enum.map(build(vcs).rows, & &1.marker) == [nil, :dot]
+      assert build(%{vcs | selected: "b"}).selected_id == "b"
+      assert build(%{vcs | selected: "gone"}).selected_id == nil
+    end
+
+    test "lights the first file, not a folder, until one is chosen" do
+      vcs = vcs([change("lib/b"), change("lib/a")])
+      assert build(vcs).selected_id == "lib/a"
+      assert build(in_tree(vcs)).selected_id == "lib/a"
+      assert build(vcs([])).selected_id == nil
+    end
+
+    test "narrows by any part of the path, whatever its case" do
+      vcs = vcs([change("lib/One.ex"), change("test/two.ex")])
+      narrowed = put_in(vcs.view.filter, "LIB/o")
+      assert Enum.map(build(narrowed).rows, & &1.id) == ["lib/One.ex"]
+
+      nothing = build(put_in(vcs.view.filter, "xyz"))
+      assert nothing.empty.text == "No changed file matches 'xyz'."
+      assert nothing.empty.action.id == :clear_filter
+      assert nothing.header.filter, "the field must stay, or the filter could not be changed"
+    end
+
+    test "can draw, and find again, a path that is not text" do
+      odd = change(<<"caf", 0xE9, "/a", 0xFF, ".txt">>)
+      vcs = vcs([odd])
+      %{rows: [row], selected_id: lit} = build(%{vcs | selected: odd.path})
+      assert lit == row.id
+      assert row.label == "a\\377.txt"
+      assert row.sublabel == "caf\\351"
+      assert Model.find(vcs, row.id) == odd
+      refute Model.openable?(odd)
+    end
+
+    test "knows which rows have a file to open" do
+      assert Model.openable?(change("a"))
+      assert Model.openable?(change("a", :untracked))
+      refute Model.openable?(change("a", :deleted))
+      refute Model.openable?(change("a", :modified, %{new_mode: 0o160000}))
+      refute Model.openable?(change("a", :added, %{new_mode: 0o120000}))
+    end
+  end
+
+  describe "the tree" do
+    @paths ~w(lib/gui/scenes/root/a.ex lib/gui/scenes/root/b.ex lib/vcs/c.ex test/vcs/d.ex top.txt)
+
+    test "gives a chain of single folders one row, and counts files" do
+      model = @paths |> Enum.map(&change/1) |> vcs() |> in_tree() |> build()
+
+      assert labels(model) == [
+               {0, "lib"},
+               {1, "gui/scenes/root"},
+               {2, "a.ex"},
+               {2, "b.ex"},
+               {1, "vcs"},
+               {2, "c.ex"},
+               {0, "test/vcs"},
+               {1, "d.ex"},
+               {0, "top.txt"}
+             ]
+
+      assert hd(model.rows).trailing == [%{text: "3", tone: :dim}]
+      assert Enum.all?(model.rows, &(&1.sublabel == nil))
+      ids = Enum.map(model.rows, & &1.id)
+      assert ids == Enum.uniq(ids)
+    end
+
+    test "leaves out what is under a shut folder, until a filter finds it" do
+      vcs = @paths |> Enum.map(&change/1) |> vcs()
+      shut = in_tree(vcs, %{collapsed: MapSet.new(["lib/"])})
+      assert labels(build(shut)) == [{0, "lib"}, {0, "test/vcs"}, {1, "d.ex"}, {0, "top.txt"}]
+      refute hd(build(shut).rows).expanded?
+
+      found = in_tree(vcs, %{collapsed: MapSet.new(["lib/"]), filter: "c.ex"})
+      assert labels(build(found)) == [{0, "lib/vcs"}, {1, "c.ex"}]
+    end
+  end
+
+  describe "nothing to list" do
+    test "is always a sentence" do
+      for {vcs, expected} <- [
+            {%{VcsStore.initial() | active?: true, load: :loading}, "Comparing…"},
+            {%{VcsStore.initial() | active?: true, availability: :no_repository},
+             "No repository found at /p"},
+            {vcs([]), "No differences between the working copy and main."},
+            {vcs([], %{status: %Status{}, comparison: VcsStore.initial().comparison}),
+             "This repository has no commits yet, so there is nothing to compare with."}
+          ],
+          do: assert(build(vcs).empty.text == expected)
+    end
+
+    test "is git's own words when git failed, with the rest a click away" do
+      error = %Error{kind: :failed, message: "fatal: bad", detail: "fatal: bad\nmore"}
+      empty = build(vcs([], %{load: {:error, error}})).empty
+      assert empty == %{text: "fatal: bad", action: %{id: :error_details, label: "Details"}}
+
+      missing = %Error{kind: :not_installed, message: "Quillex needs git"}
+      initial = VcsStore.initial()
+
+      vcs = %{
+        initial
+        | active?: true,
+          availability: {:unavailable, missing},
+          load: {:error, missing}
+      }
+
+      assert build(vcs).empty == %{text: "Quillex needs git", action: nil}
+    end
+  end
+
+  test "is busy only while a comparison runs" do
+    assert build(vcs([change("a")], %{load: :loading})).busy?
+    refute build(vcs([change("a")])).busy?
+  end
+
+  test "the model is one the pane accepts" do
+    model = ["a", "lib/b"] |> Enum.map(&change/1) |> vcs() |> in_tree() |> build()
+
+    state =
+      ScenicWidgets.RowPane.State.new(%{
+        id: :p,
+        frame: Widgex.Frame.new(pin: {0, 0}, size: {300, 300}),
+        model: model
+      })
+
+    assert ScenicWidgets.RowPane.State.row_count(state) == 3
+  end
+end

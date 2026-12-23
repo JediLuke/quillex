@@ -55,6 +55,7 @@ defmodule Quillex.App do
       {Quillex.Buffers.TopSupervisor, []},
       {Quillex.Files.ExternalFileSync, []},
       {Quillex.Files.NavigatorTreeSync, []},
+      {Quillex.Files.WorkingCopySync, []},
       {Quillex.Lifecycle.Coordinator, []},
       {Quillex.CLI, []},
       {Scenic, [scenic_config()]}
@@ -66,7 +67,8 @@ defmodule Quillex.App do
       {Quillex.RadixCache.Supervisor, []},
       {Quillex.Buffers.TopSupervisor, []},
       {Quillex.Files.ExternalFileSync, []},
-      {Quillex.Files.NavigatorTreeSync, []}
+      {Quillex.Files.NavigatorTreeSync, []},
+      {Quillex.Files.WorkingCopySync, []}
     ]
   end
 
