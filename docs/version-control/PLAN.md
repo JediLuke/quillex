@@ -193,4 +193,67 @@ push last, each with its own safety design.
 
 ## Status and known limits
 
-*(Kept up to date as phases land. Empty at the time of planning.)*
+*(Kept up to date as phases land.)*
+
+### 2026-12-23: Phase 1a backend
+
+Slices 1, 2 and 5, and the store half of 8 and 9. No screen uses any of it yet:
+no menu, sidebar, second text field or shortcut.
+
+**What exists.** `Quillex.VCS` and its structs; `Quillex.VCS.Git` and
+`Git.Exec`; `Quillex.Diff` (`Options`, `Hunk`, `Engine.GitNoIndex`,
+`Alignment`, `Decorations`, `Intraline`); `PaneStore` as instances;
+`VcsStore`; `DiffStore`; `ScratchRepo` for tests. Each store's moduledoc has
+its exact snapshot.
+
+**One claim in ARCHITECTURE.md is wrong, and needs a decision.** Section 8 says
+phase 1 runs no program the repository chooses, because git never reads a
+working file. Listing the changes against the working copy does read them, and
+a `clean` filter set in the repository's own `.git/config` runs (**Measured**
+in a scratch repository). A clone does not bring such a config with it; a
+copied or unpacked repository can. Turning filters off by name would show every
+LFS file as changed. So the trust question planned for phase 2 is already open
+in phase 1. Hooks, fsmonitor, external diff and textconv do not run.
+
+**Where the code differs from ARCHITECTURE.md**
+
+| Difference | Why |
+|---|---|
+| The list is one `git diff --raw --numstat`, not `--name-status` beside `--numstat` | `Change` needs modes and ids, which only `--raw` has; and one process is one moment |
+| Conflicted files come from `ls-files --unmerged` | A diff against a commit lists them as merely modified |
+| `status/1` uses `symbolic-ref`, `rev-parse` and `log`, not `git status` | `git status` reads working files, and is slow until the index is refreshed |
+| A fourth stderr text is recognised, "not a git repository" | Exit 128 also means refused ownership, a broken repository and more |
+| Temporary folders are one per call, not one per session | Nothing is left to clear up at exit, and a cancelled call still removes its files |
+| Cancelling needs no call: `Git.Exec` watches whoever asked | A store shuts its task down as usual, and git goes with it |
+| Every editor line is given to the engine with a newline, the last included | Git's line numbers are then the editor's. A lost final newline is one empty line fewer, where `git diff` shows the last line changed |
+| "Ignore blank lines" is applied after the engine, not by it | Git leaves those hunks out, and the rows below them could not be levelled |
+| With no common ancestor the mode published is `:direct`, with a note | DESIGN.md section 5 |
+| `DiffStore` has a `:waiting` state, and `change_starts` | The main pane may show another tab; next and previous change need the lines |
+| `side` has no `:index`, and `capabilities/1` is empty | Both belong to staging, phase 2 |
+
+**Known limits**
+
+- A save, or an outside edit to a file, does not refresh the list (slice 13).
+  The poll sees commits, staging, checkouts and fetches; `VcsStore.refresh/0`
+  sees everything.
+- `touched` compares listed facts (kind, counts, ids), so an edit that leaves a
+  working file's line counts the same is missed.
+- Untracked files have no line counts and add nothing to the totals.
+- A target that is a revision is listed, but `DiffStore` answers
+  `{:unshowable, :not_the_working_copy}` for its files (1b).
+- Symlinks are `{:unshowable, :symlink}`, not one line of text as in DESIGN.md.
+- `Intraline` pairs nothing and is not called: `ranges` is always empty (1b).
+- The method is not initialised from the user's `diff.algorithm`, and options
+  are not saved (slice 14).
+- A project folder below the repository's root lists the whole repository.
+- The refs for the base picker are not in the snapshot. `refs/1` starts a
+  process, so call it from a task.
+
+**Not tested:** a real shallow clone (the `:shallow` note), any git but 2.43
+(the version check is tested with a stand-in), macOS, a store killed while its
+base document is up, and typing latency with a diff on show.
+
+**Measured** on this repository, warm: 527 files against `HEAD~60` in 55 ms
+(untracked included), over the 30 ms expected and inside the 150 ms budget;
+one diff of the 5,359-line root scene, 219 hunks, in 6.7 ms; the poll's
+fingerprint in 0.08 ms.
