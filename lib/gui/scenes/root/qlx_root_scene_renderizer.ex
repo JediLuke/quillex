@@ -1693,6 +1693,11 @@ defmodule Quillex.RootScene.Renderizer do
           end ++
           [
             %Item{command_item(:vcs_other_side) | enabled?: state.compare == :both},
+            %Divider{id: "vcs_change_divider"},
+            %Item{
+              command_item(:vcs_revert_change)
+              | enabled?: state.compare == :both and vcs.comparison.target == :working_copy
+            },
             %Divider{id: "vcs_refresh_divider"},
             %Item{command_item(:vcs_refresh) | enabled?: vcs.active?}
           ]

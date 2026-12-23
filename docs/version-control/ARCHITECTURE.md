@@ -408,6 +408,10 @@ come to (`{:hidden_line_reached, id, line}`), and RootScene passes that on to
 `DiffStore.show_lines/3`. What was opened is kept in lines of the base, whose
 numbers typing does not change.
 
+`DiffStore.reversal(line)` answers with the edit that puts the base's lines back
+for one change, or why there is none. The edit names the lines it expects to find
+and how many the document has; a buffer that has gone on meanwhile ignores it.
+
 The decoration sources publish `nil` when no diff is on show; a TextField
 with a `nil` decoration draws exactly as it does today.
 

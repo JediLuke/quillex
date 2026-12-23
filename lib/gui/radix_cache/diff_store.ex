@@ -84,7 +84,7 @@ defmodule Quillex.RadixCache.DiffStore do
   alias Quillex.Buffer.{BufferManager, PathIdentity}
   alias Quillex.BufferSupervisor
   alias Quillex.Diff
-  alias Quillex.Diff.{Collapse, Decorations}
+  alias Quillex.Diff.{Collapse, Decorations, Revert}
   alias Quillex.Files.TextFile
   alias Quillex.RadixCache.{PaneStore, Sources, VcsStore}
   alias Quillex.Structs.BufState
@@ -129,6 +129,16 @@ defmodule Quillex.RadixCache.DiffStore do
   def show_lines(side, line, how)
       when side in [:left, :right] and is_integer(line) and how in [:run, :around],
       do: GenServer.cast(__MODULE__, {:show_lines, side, line, how})
+
+  @doc """
+  The buffer action that puts the base's text back for the change that `line` of
+  the working copy is in (`Quillex.Diff.Revert`). Or why there is none:
+
+    * `:no_change` - the line is in no change
+    * `:not_in_base` - the whole file is new: there is no text to put back
+    * `:comparing` - the text was edited a moment ago, and is being compared
+  """
+  def reversal(line) when is_integer(line), do: GenServer.call(__MODULE__, {:reversal, line})
 
   @doc "Block until nothing is loading, comparing or waiting to (tests)."
   def await_idle(timeout \\ 5_000), do: GenServer.call(__MODULE__, :await_idle, timeout)
@@ -189,6 +199,9 @@ defmodule Quillex.RadixCache.DiffStore do
   end
 
   @impl true
+  def handle_call({:reversal, line}, _from, state),
+    do: {:reply, if(current?(state), do: reversal(state, line), else: :comparing), state}
+
   def handle_call(:await_idle, from, state),
     do: {:noreply, notify_waiters(%{state | waiters: [from | state.waiters]})}
 
@@ -725,12 +738,15 @@ defmodule Quillex.RadixCache.DiffStore do
 
   # The comparison may be of the text before the last key. Then there is another
   # on its way, and that one is drawn as is wanted now.
-  defp redraw_if_current(
-         %{aligned: %{}, live: %{}, loading: nil, comparing: nil, debounce: nil} = state
-       ),
-       do: redraw(state)
+  defp redraw_if_current(state), do: if(current?(state), do: redraw(state), else: state)
 
-  defp redraw_if_current(state), do: state
+  defp current?(%{aligned: %{}, live: %{}, loading: nil, comparing: nil, debounce: nil}), do: true
+  defp current?(_state), do: false
+
+  defp reversal(%{base: %{absent?: true}}, _line), do: :not_in_base
+
+  defp reversal(%{base: base, live: live, aligned: aligned}, line),
+    do: Revert.action(aligned.hunks, base.lines, live.lines, line)
 
   defp target(%{right: nil}), do: :working_copy
   defp target(%{right: right, target: target}), do: "#{right.short} · #{target}"

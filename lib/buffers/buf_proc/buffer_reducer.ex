@@ -139,6 +139,26 @@ defmodule Quillex.Buffer.Process.Reducer do
     }
   end
 
+  # Whole lines for whole lines, from line `first` on, in one undo step: a change
+  # put back to what it was in another version. It was worked out from a copy of
+  # the text, so nothing is done to one that has changed since. A document is
+  # never without a line.
+  def process(%BufState{} = buf, {:replace_lines, first, was, lines, line_count}) do
+    {before, rest} = Enum.split(buf.data, first - 1)
+    {found, rest} = Enum.split(rest, length(was))
+
+    if found == was and length(buf.data) == line_count do
+      [_ | _] = data = before ++ lines ++ rest
+
+      buf
+      |> History.push()
+      |> Map.merge(%{data: data, selection: nil, dirty?: true})
+      |> Navigation.move_cursor({min(first, length(data)), 1})
+    else
+      buf
+    end
+  end
+
   # Replace a clean document after its backing file changes. External reloads
   # are a new baseline, not an undoable user edit. Preserve the cursor where
   # possible, clamp it into the new document, and clear stale selection/history.

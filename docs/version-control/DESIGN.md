@@ -106,6 +106,10 @@ do not appear before it is built: there are no greyed-out promises.
 │   Previous Change                              Alt+↑  │ ①
 │   Next Changed File                       Alt+PageDn  │ ①
 │   Previous Changed File                   Alt+PageUp  │ ①
+│   Other Side                                     F6   │ ①
+│ ───────────────────────────────────────────────────── │
+│   Revert This Change                       Ctrl+Alt+R │ ①c
+│ ───────────────────────────────────────────────────── │
 │   Refresh                                        F5   │ ①
 │ ───────────────────────────────────────────────────── │
 │   Stage Change                                         │ ②
@@ -395,7 +399,11 @@ the same buffer through the same store as before the mode was entered. So:
   between the panes with `F6`, or by clicking.
 - **Copying a change across** (phase 1c): with the cursor in a change,
   "Revert This Change" replaces the working side's lines with the base's. It is
-  an ordinary buffer edit, so undo undoes it.
+  an ordinary buffer edit, so undo undoes it, and nothing is saved. Any line of
+  the change will do. Removed lines are not there to be stood on, so for them it
+  is the line after, where `Alt+↓` goes, or the one before. Away from a change,
+  in a file the base does not have, and on a side that is only read, it does
+  nothing and says why.
 
 ### Moving between changes
 
@@ -584,6 +592,7 @@ Only the first is live outside the mode.
 | `Alt+PageDown` / `Alt+PageUp` | Next / previous changed file | 1 |
 | `F5` | Refresh the comparison | 1 |
 | `F6` | Move focus between base pane and working pane | 1 |
+| `Mod+Alt+R` | Revert this change (with `Mod`: Option and a letter types a character on a Mac) | 1c |
 | `Escape` (changes list focused) | Leave the mode | 1 |
 | `Alt+S` / `Alt+U` / `Alt+K` | Stage / unstage / discard | 2 |
 | `Mod+Enter` (in the commit box) | Commit | 2 |

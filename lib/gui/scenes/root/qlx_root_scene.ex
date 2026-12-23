@@ -532,6 +532,17 @@ defmodule Quillex.RootScene do
        ),
        do: {:noreply, unless_overlaid(scene, &other_side/1)}
 
+  # Mod+Alt+R — the base's text back for the change the caret is in.
+  defp route_input(
+         {:key, {:key_r, 1, mods}},
+         _context,
+         %{assigns: %{state: %{vcs: %{active?: true}}}} = scene
+       ) do
+    if :alt in mods and :shift not in mods and Enum.any?(mods, &(&1 in [:ctrl, :meta, :super])),
+      do: {:noreply, unless_overlaid(scene, &revert_change/1)},
+      else: {:noreply, scene}
+  end
+
   # Alt with an arrow or a page key — to another change, or changed file. Held,
   # it goes on through the changes; a file at a time is enough for the files.
   @change_steps %{key_down: :next, key_up: :previous}
@@ -2227,6 +2238,9 @@ defmodule Quillex.RootScene do
 
       "vcs_previous_file" ->
         {:noreply, step_file(scene, :previous, :first)}
+
+      "vcs_revert_change" ->
+        {:noreply, revert_change(scene)}
 
       "vcs_other_side" ->
         {:noreply, other_side(scene)}
@@ -5260,6 +5274,33 @@ defmodule Quillex.RootScene do
       line ->
         Scenic.Scene.put_child(scene, :buffer_pane, {:go_to, {line, 1}})
         grant_keyboard(scene, :buffer)
+    end
+  end
+
+  # An edit of the document at its caret, so it goes by way of the pane, as all
+  # of them do; and in the base there is nothing to write.
+  defp revert_change(%{assigns: %{state: %{compare: :off}}} = scene), do: scene
+
+  defp revert_change(%{assigns: %{state: %{compare: compare}}} = scene)
+       when is_covering(compare),
+       do: say_covered(scene)
+
+  defp revert_change(%{assigns: %{state: %{keyboard_owner: :base_pane}}} = scene),
+    do: refuse_edit(scene)
+
+  defp revert_change(%{assigns: %{state: %{diff: %{right: %{editable?: false}}}}} = scene),
+    do: refuse_edit(scene, :target)
+
+  defp revert_change(scene) do
+    %{cursor: %{line: line}} = Scenic.PubSub.get!(PaneStore.source())
+
+    case DiffStore.reversal(line) do
+      {:ok, action} ->
+        to_working(scene, action)
+
+      reason ->
+        ViewStore.show_status(Comparison.not_reverted(reason, scene.assigns.state.diff), :info)
+        scene
     end
   end
 

@@ -440,6 +440,23 @@ defmodule Quillex.RadixCache.DiffStoreTest do
     eventually(fn -> hidden(:main) == %{6 => 43, 56 => 47} end)
   end
 
+  test "it knows the edit that reverts a change, once the text has been compared", %{
+    scratch: scratch
+  } do
+    {ref, _view} = show(scratch, "a.txt")
+    assert DiffStore.reversal(1) == :no_change
+    assert {:ok, {:replace_lines, 2, ["TWO"], ["two"], 5} = action} = DiffStore.reversal(2)
+
+    edit(ref, [{:set_cursor, {1, 1}}, {:insert, "zero\n", :at_cursor}])
+    # Worked out for the text before that line.
+    edit(ref, [action])
+    eventually(fn -> decorations(:main).line_count == 6 end)
+    assert {:ok, {:replace_lines, 3, ["TWO"], ["two"], 6}} = DiffStore.reversal(3)
+
+    show(scratch, "new.txt")
+    assert DiffStore.reversal(1) == :not_in_base
+  end
+
   test "a click that is late, or with nothing collapsed, shows nothing and harms nothing", %{
     scratch: scratch
   } do

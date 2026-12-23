@@ -276,6 +276,7 @@ defmodule Quillex.Buffer.Process do
 
   defp mutating_action?({:insert, _, _, _}), do: true
   defp mutating_action?({:replace_matches, _, _, _}), do: true
+  defp mutating_action?({:replace_lines, _, _, _, _}), do: true
   defp mutating_action?({:paste, _}), do: true
   defp mutating_action?({:paste, _, _}), do: true
   defp mutating_action?(:delete_line), do: true

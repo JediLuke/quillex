@@ -164,6 +164,16 @@ defmodule Quillex.GUI.Comparison do
     "This side is #{revspec(label)} as of #{commit} and cannot be edited"
   end
 
+  @doc "Why the change under the caret was not reverted: see `DiffStore.reversal/1`."
+  @spec not_reverted(:no_change | :not_in_base | :comparing, map()) :: String.t()
+  def not_reverted(:no_change, _diff), do: "There is no change here to revert"
+
+  def not_reverted(:not_in_base, %{left: left} = diff),
+    do:
+      "#{printable(Path.basename(diff.path))} is not in #{base(left)}: there is no text to put back"
+
+  def not_reverted(:comparing, _diff), do: "The text has just changed. Try again"
+
   # ── Moving ──
 
   @doc "The working copy's line of the change after or before `line`, or nil."

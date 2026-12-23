@@ -217,6 +217,13 @@ defmodule Quillex.Commands do
       description: "Open the previous file in the list of changes."
     },
     %{
+      id: :vcs_revert_change,
+      label: "Revert This Change",
+      shortcut: "Mod+Alt+R",
+      menu: :vcs,
+      description: "Put the base's text back for the change the caret is in. Undo takes it back."
+    },
+    %{
       id: :vcs_other_side,
       label: "Other Side",
       shortcut: "F6",
