@@ -4,7 +4,8 @@ defmodule Quillex.Diff.Decorations do
 
     * `line_count` - lines in the document this was computed for
     * `fill` - blank rows before a line; `line_count + 1` is after the last
-    * `line_bg` - what happened to a line: `:added`, `:removed` or `:changed`
+    * `line_bg` - what happened to a line: `:added`, `:removed` or `:changed`; or
+      `:staged`, whichever it was, where that is told apart
     * `ranges` - `{from, to_exclusive, kind}` spans of a line, in graphemes from 0
     * `marks` - the character beside a line's number
     * `collapsed` - runs of lines drawn as one row, by the first of them
@@ -13,7 +14,7 @@ defmodule Quillex.Diff.Decorations do
   @enforce_keys [:line_count]
   defstruct [:line_count, fill: %{}, line_bg: %{}, ranges: %{}, marks: %{}, collapsed: %{}]
 
-  @type kind :: :added | :removed | :changed
+  @type kind :: :added | :removed | :changed | :staged
   @type t :: %__MODULE__{
           line_count: non_neg_integer(),
           fill: %{pos_integer() => pos_integer()},
@@ -23,7 +24,7 @@ defmodule Quillex.Diff.Decorations do
           collapsed: %{pos_integer() => %{count: pos_integer(), label: String.t()}}
         }
 
-  @marks %{added: "+", removed: "−", changed: "~"}
+  @marks %{added: "+", removed: "−", changed: "~", staged: "✓"}
 
   @doc "Give `count` lines from `first` a background and its gutter mark."
   @spec mark(t(), pos_integer(), non_neg_integer(), kind()) :: t()
@@ -44,6 +45,23 @@ defmodule Quillex.Diff.Decorations do
   def ranges(%__MODULE__{} = decorations, line, spans, kind) do
     spans = for {from, to} <- spans, do: {from, to, kind}
     %{decorations | ranges: Map.put(decorations.ranges, line, spans)}
+  end
+
+  @doc "Those of `lines` that are marked, marked as staged instead."
+  @spec as_staged(t(), [pos_integer()]) :: t()
+  def as_staged(%__MODULE__{} = decorations, lines) do
+    Enum.reduce(lines, decorations, fn line, acc ->
+      acc = if is_map_key(acc.line_bg, line), do: mark(acc, line, 1, :staged), else: acc
+
+      case acc.ranges do
+        %{^line => spans} ->
+          spans = for {from, to, _kind} <- spans, do: {from, to, :staged}
+          %{acc | ranges: Map.put(acc.ranges, line, spans)}
+
+        _none ->
+          acc
+      end
+    end)
   end
 
   @doc "Put `count` blank rows before `line`."

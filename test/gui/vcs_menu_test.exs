@@ -10,39 +10,43 @@ defmodule Quillex.GUI.VcsMenuTest do
     Map.new(Renderizer.vcs_menu(state).items, &{&1.id, &1})
   end
 
-  defp comparison(changes), do: Map.merge(VcsStore.initial().comparison, changes)
+  test "the first row is the switch for all of it, whatever else there is to say" do
+    for vcs <- [%{}, %{active?: true, availability: :no_repository}] do
+      state = %State{vcs: Map.merge(VcsStore.initial(), vcs), file_nav_path: "/some/folder"}
+      assert %{id: "vcs_compare", label: "Show File Diffs"} = hd(Renderizer.vcs_menu(state).items)
+    end
 
-  test "off, it can be turned on, and only that and the options work" do
-    items = items(%{})
-    refute items["vcs_compare"].checked?
-    refute items["vcs_mode"].enabled?
-    refute items["vcs_refresh"].enabled?
-    refute Map.has_key?(items, "vcs_base")
-    refute Map.has_key?(items, "vcs_no_repository")
+    refute items(%{})["vcs_compare"].checked?
+    refute items(%{})["vcs_refresh"].enabled?
+    refute Map.has_key?(items(%{}), "vcs_no_repository")
+    on = items(%{active?: true, repo: %{}})
+    assert on["vcs_compare"].checked?
+    assert on["vcs_refresh"].enabled?
   end
 
-  test "on, it names the base and the comparison can be changed" do
-    items = items(%{active?: true, repo: %{}, comparison: comparison(%{base: "main"})})
-    assert items["vcs_compare"].checked?
-    assert items["vcs_mode"].enabled?
-    assert items["vcs_refresh"].enabled?
-    assert items["vcs_base"].label == "Base  main…"
-    assert items["vcs_base"].enabled?
+  test "what is chosen in the list itself is not in the menu too" do
+    items = items(%{active?: true, repo: %{}, showing: :branches})
+
+    for id <- ~w(vcs_base vcs_target vcs_mode vcs_swap_sides vcs_changes_view),
+        do: refute(Map.has_key?(items, id))
   end
 
-  test "with no repository it says so, and there is nothing to choose between" do
+  test "with no repository it says so" do
     items = items(%{active?: true, availability: :no_repository})
     assert items["vcs_no_repository"].label == "No repository found at /some/folder"
-    refute items["vcs_mode"].enabled?
   end
 
-  test "with no common ancestor only the direct comparison is left" do
-    note = {:no_common_ancestor, "main"}
+  @checklist ~w(vcs_reviewed vcs_next_unreviewed vcs_hide_reviewed)
 
-    items =
-      items(%{active?: true, repo: %{}, comparison: comparison(%{base: "main", note: note})})
+  test "the rows of the review checklist are there with it, and not without" do
+    off = items(%{active?: true, repo: %{}})
+    refute off["vcs_review_checklist"].checked?
+    for id <- @checklist, do: refute(Map.has_key?(off, id))
 
-    refute items["vcs_mode"].enabled?
+    view = %{VcsStore.initial().view | checklist?: true}
+    on = items(%{active?: true, repo: %{}, view: view})
+    assert on["vcs_review_checklist"].checked?
+    for id <- @checklist, do: assert(Map.has_key?(on, id))
   end
 
   describe "the rows of a bisect" do

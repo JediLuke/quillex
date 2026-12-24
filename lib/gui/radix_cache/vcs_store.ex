@@ -17,6 +17,10 @@ defmodule Quillex.RadixCache.VcsStore do
         availability: :unknown | :ok | :no_repository | {:unavailable, VCS.Error},
         capabilities: MapSet of atoms,
         status: Quillex.VCS.Status | nil,
+        showing: :uncommitted | :branches, # which of the two the user has chosen
+        over: nil | :commit | :step,     # what is on show in its place for now: a commit
+                                         # that was opened, or what a bisect is at
+        branches: %{base:, target:, mode:}, # the sides of Branches, on show or not
         comparison: %{
           base: revspec | nil,           # as chosen, or the default; nil: ask
           target: :working_copy | revspec,
@@ -28,7 +32,11 @@ defmodule Quillex.RadixCache.VcsStore do
         options: %{algorithm:, whitespace:, ignore_blank_lines:, intraline:,
                    collapse_unchanged:, renames:, include_untracked:},
         view: %{layout: :list | :tree, filter:, collapsed: MapSet,
-                sort: :path | :name | :status | :most_changed, hide_reviewed?: boolean},
+                sort: :path | :name | :status | :most_changed,
+                show_unmodified?: boolean, # every file, see TreeStore
+                opened: MapSet,            # folders of it with no change in them
+                checklist?: boolean,       # are files ticked as reviewed at all
+                hide_reviewed?: boolean},
         changes: [VCS.Change],           # every one; filtering is the pane's job
         totals: %{files:, added:, removed:},
         load: :idle | :loading | {:error, VCS.Error},
@@ -65,6 +73,12 @@ defmodule Quillex.RadixCache.VcsStore do
   the working copy: `changes` is then empty until the answer comes, for rows are
   opened as files, and those of two revisions may not be on disk.
 
+  Uncommitted is the last commit against the working copy, in two steps: what is
+  staged and what is not. Branches is any two revisions, or one and the working
+  copy; choosing a side goes there, and each of the two is as it was left when it
+  is shown again. HEAD against the working copy is Uncommitted however it is asked
+  for: there are not two of it.
+
   When two histories share nothing, "since branching" has no meaning. The mode
   in the snapshot is then `:direct` and the note says why, so the comparison on
   screen is always the one named. The user's own choice is remembered and comes
@@ -93,13 +107,29 @@ defmodule Quillex.RadixCache.VcsStore do
     note: nil
   }
 
+  @branches %{base: nil, target: :working_copy, mode: :since_branching}
+
+  # As remember/1 has them: what compare_as/2 compares.
+  @nothing_chosen %{select: {nil, nil}, blame: nil, over: nil, back: nil}
+  @as_uncommitted Map.merge(@nothing_chosen, %{
+                    showing: :uncommitted,
+                    base: "HEAD",
+                    target: :working_copy,
+                    mode: :direct
+                  })
+
+  @uncommitted %{@no_comparison | base: "HEAD", mode: :direct}
+
   @initial %{
     active?: false,
     repo: nil,
     availability: :unknown,
     capabilities: MapSet.new(),
     status: nil,
-    comparison: @no_comparison,
+    showing: :uncommitted,
+    over: nil,
+    branches: @branches,
+    comparison: @uncommitted,
     options: %{
       algorithm: :patience,
       whitespace: :all,
@@ -114,6 +144,9 @@ defmodule Quillex.RadixCache.VcsStore do
       filter: "",
       sort: :path,
       collapsed: MapSet.new(),
+      show_unmodified?: false,
+      opened: MapSet.new(),
+      checklist?: false,
       hide_reviewed?: false
     },
     changes: [],
@@ -155,15 +188,24 @@ defmodule Quillex.RadixCache.VcsStore do
     vcs_collapse_unchanged: [:options, :collapse_unchanged],
     vcs_include_untracked: [:options, :include_untracked],
     vcs_changes_view: [:view, :layout],
-    vcs_sort: [:view, :sort]
+    vcs_sort: [:view, :sort],
+    vcs_show_unmodified: [:view, :show_unmodified?],
+    vcs_review_checklist: [:view, :checklist?],
+    vcs_showing: [:showing]
   }
 
   @doc """
   A snapshot's part of "Save Settings as Default": how the user likes to
-  compare. What is compared is not in it. A stale base is worse than none.
+  compare, and which branches, with the repository those are of: anywhere else
+  they would be names of nothing.
   """
-  def saved_settings(snapshot),
-    do: Map.new(@saved, fn {setting, where} -> {setting, get_in(snapshot, where)} end)
+  def saved_settings(snapshot) do
+    settings = Map.new(@saved, fn {setting, where} -> {setting, get_in(snapshot, where)} end)
+
+    if snapshot.repo != nil and snapshot.branches != @branches,
+      do: Map.put(settings, :vcs_branches, Map.put(snapshot.branches, :root, snapshot.repo.root)),
+      else: settings
+  end
 
   defp with_settings(snapshot, settings) do
     for {setting, where} <- @saved, is_map_key(settings, setting), reduce: snapshot do
@@ -190,6 +232,10 @@ defmodule Quillex.RadixCache.VcsStore do
 
   @doc "Turn the mode off: stop whatever is running, and the poll."
   def leave, do: GenServer.cast(__MODULE__, :leave)
+
+  @doc "Show what is not committed yet, or the comparison of branches as it was left."
+  def show(which) when which in [:uncommitted, :branches],
+    do: GenServer.cast(__MODULE__, {:show, which})
 
   @doc "Compare against `revspec`; nil goes back to the repository's default."
   def set_base(revspec) when is_binary(revspec) or is_nil(revspec),
@@ -243,8 +289,19 @@ defmodule Quillex.RadixCache.VcsStore do
 
   defp valid_option?(_option, _value), do: false
 
+  @view_fields [
+    :layout,
+    :filter,
+    :sort,
+    :collapsed,
+    :show_unmodified?,
+    :opened,
+    :checklist?,
+    :hide_reviewed?
+  ]
+
   @doc "Set one of the snapshot's `view` fields: how the list is drawn."
-  def set_view(field, value) when field in [:layout, :filter, :sort, :collapsed, :hide_reviewed?],
+  def set_view(field, value) when field in @view_fields,
     do: GenServer.cast(__MODULE__, {:set_view, field, value})
 
   @doc """
@@ -369,7 +426,9 @@ defmodule Quillex.RadixCache.VcsStore do
   @impl true
   def init(:ok) do
     Scenic.PubSub.register(Sources.vcs())
-    view = with_settings(@initial, Quillex.SettingsFile.load())
+    settings = Quillex.SettingsFile.load()
+    saved_branches = settings[:vcs_branches]
+    {view, kept} = @initial |> with_settings(settings) |> begin(nil, saved_branches)
     Scenic.PubSub.publish(Sources.vcs(), view)
 
     {:ok,
@@ -377,7 +436,11 @@ defmodule Quillex.RadixCache.VcsStore do
        view: view,
        folder: nil,
        # The mode asked for, which a missing common ancestor can override.
-       mode: @initial.comparison.mode,
+       mode: view.comparison.mode,
+       # Uncommitted and Branches as they were left, the one on show excepted.
+       kept: kept,
+       # The branches that were compared in the repository at `root`, or nil.
+       saved_branches: saved_branches,
        task: nil,
        refs_task: nil,
        # The name being looked up: {side, revspec, task}.
@@ -449,6 +512,7 @@ defmodule Quillex.RadixCache.VcsStore do
       |> cancel_poll()
       |> Map.put(:asked_for, nil)
       |> to_the_first()
+      |> Map.put(:select_then, nil)
 
     {:noreply,
      state
@@ -468,29 +532,34 @@ defmodule Quillex.RadixCache.VcsStore do
      |> notify_waiters()}
   end
 
-  # It is chosen instead of what a bisect is at, too, and stays when that ends.
-  def handle_cast({:compare, chosen}, %{before_steps: %{}} = state),
-    do: handle_cast({:compare, chosen}, %{state | before_steps: nil})
+  def handle_cast({:show, which}, state) do
+    state = state |> cancel_opening() |> to_the_first()
 
-  # Whoever chooses what to compare is not on the way back from a commit any more.
-  def handle_cast({:compare, chosen}, %{before: [_ | _]} = state),
-    do: handle_cast({:compare, chosen}, forget_before(state))
-
-  def handle_cast({:compare, %{mode: mode}}, state) do
-    comparison = %{state.view.comparison | mode: mode}
-    {:noreply, run_or_publish(put_view(%{state | mode: mode}, %{comparison: comparison}))}
+    if state.view.showing == which,
+      do: {:noreply, run_or_publish(state)},
+      else: {:noreply, state |> keep() |> compare_as(state.kept[which]) |> run_or_publish()}
   end
 
-  def handle_cast({:compare, chosen}, state) do
-    before = state.view.comparison
-    comparison = Map.merge(before, chosen)
+  # Whoever chooses what to compare is not on the way back from a commit any more,
+  # nor at a commit of a bisect: it stays when that ends.
+  def handle_cast({:compare, chosen}, %{view: %{over: over}} = state) when over != nil,
+    do: handle_cast({:compare, chosen}, state |> to_the_first() |> Map.put(:select_then, nil))
 
-    changes =
-      if comparison.target == :working_copy and before.target != :working_copy,
-        do: %{changes: [], totals: @no_totals},
-        else: %{}
+  def handle_cast({:compare, chosen}, %{view: view} = state) do
+    branches = Map.merge(view.branches, chosen)
 
-    {:noreply, state |> put_view(Map.put(changes, :comparison, comparison)) |> run_or_publish()}
+    cond do
+      not is_map_key(chosen, :mode) and uncommitted?(branches) ->
+        handle_cast({:show, :uncommitted}, tell_uncommitted(state))
+
+      view.showing == :uncommitted ->
+        state = keep(state)
+        as = Map.merge(state.kept.branches, branches)
+        {:noreply, state |> compare_as(as) |> run_or_publish()}
+
+      true ->
+        {:noreply, state |> compare_branches(branches) |> run_or_publish()}
+    end
   end
 
   # Nothing to look it up in.
@@ -516,7 +585,11 @@ defmodule Quillex.RadixCache.VcsStore do
       {:noreply,
        state |> cancel_choice() |> put_view(%{refused: nil}) |> publish() |> notify_waiters()}
 
-  def handle_cast(:swap_sides, %{view: %{comparison: %{base: base, target: target}}} = state)
+  def handle_cast(
+        :swap_sides,
+        %{view: %{showing: :branches, over: nil, comparison: %{base: base, target: target}}} =
+          state
+      )
       when is_binary(base) and is_binary(target),
       do: handle_cast({:compare, %{base: target, target: base}}, state)
 
@@ -533,6 +606,12 @@ defmodule Quillex.RadixCache.VcsStore do
       option in [:intraline, :collapse_unchanged] -> {:noreply, publish(state)}
       true -> {:noreply, run_or_publish(state)}
     end
+  end
+
+  # Ticks are read only while there are any to show.
+  def handle_cast({:set_view, :checklist?, on?}, state) do
+    view = %{state.view.view | checklist?: on?}
+    {:noreply, state |> put_view(%{view: view, reviews: %{}}) |> run_or_publish()}
   end
 
   def handle_cast({:set_view, field, value}, state),
@@ -592,7 +671,13 @@ defmodule Quillex.RadixCache.VcsStore do
   def handle_cast({:follow_step, nil}, %{before_steps: nil} = state), do: {:noreply, state}
 
   def handle_cast({:follow_step, nil}, state),
-    do: {:noreply, state |> cancel_opening() |> to_the_first() |> run_or_publish()}
+    do:
+      {:noreply,
+       state
+       |> cancel_opening()
+       |> to_the_first()
+       |> Map.put(:select_then, nil)
+       |> run_or_publish()}
 
   def handle_cast({:follow_step, _step}, %{view: %{active?: false}} = state),
     do: {:noreply, state}
@@ -607,6 +692,8 @@ defmodule Quillex.RadixCache.VcsStore do
       mode: :direct,
       select: :first,
       blame: state.view.blame.pane,
+      showing: state.view.showing,
+      over: :step,
       back: nil
     }
 
@@ -753,8 +840,9 @@ defmodule Quillex.RadixCache.VcsStore do
     case result do
       {:ok, _parent} ->
         state = remember(state)
-        to = Map.take(hd(state.before), [:base, :target])
-        {:noreply, state |> compare_as(of_commit(commit, path, blame, to)) |> run()}
+        to = Map.take(hd(state.before), [:base, :target, :showing, :over])
+        as = commit |> of_commit(path, blame, to) |> Map.put(:showing, state.view.showing)
+        {:noreply, state |> compare_as(as) |> run()}
 
       {:error, %Error{kind: :bad_revision}} ->
         {:noreply, tell(state, nothing_before(state.view.status, commit))}
@@ -813,22 +901,84 @@ defmodule Quillex.RadixCache.VcsStore do
       mode: :direct,
       select: {path, nil},
       blame: blame,
+      over: :commit,
       back: %{commit: commit, to: to}
     }
   end
 
   # What is compared now, for compare_as/2 to compare again.
-  defp remember(%{view: view} = state) do
-    now = %{
+  defp remember(state), do: %{state | before: [now(state) | state.before]}
+
+  defp now(%{view: view} = state) do
+    %{
+      showing: view.showing,
       base: view.comparison.base,
       target: view.comparison.target,
       mode: state.mode,
       select: {view.selected, view.area},
       blame: view.blame.pane,
+      over: view.over,
       back: view.back
     }
+  end
 
-    %{state | before: [now | state.before]}
+  # ── Uncommitted and Branches ──
+
+  # Whichever is on show is left as it is now, for show/1 to come back to. A base
+  # that was found and not chosen is found again.
+  defp keep(%{view: view} = state) do
+    as = Map.merge(now(state), if(view.showing == :branches, do: view.branches, else: %{}))
+    %{state | kept: Map.put(state.kept, view.showing, as)}
+  end
+
+  # The snapshot to begin with in a folder, and what is kept of the other view.
+  defp begin(view, folder, saved) do
+    branches =
+      if saved != nil and within?(folder, saved.root),
+        do: Map.delete(saved, :root),
+        else: @branches
+
+    kept = %{
+      uncommitted: @as_uncommitted,
+      branches: @nothing_chosen |> Map.merge(branches) |> Map.put(:showing, :branches)
+    }
+
+    as = kept[view.showing]
+    comparison = %{@no_comparison | base: as.base, target: as.target, mode: as.mode}
+    {%{view | branches: branches, comparison: comparison}, kept}
+  end
+
+  defp within?(nil, _root), do: false
+  defp within?(folder, root), do: String.starts_with?(folder <> "/", root <> "/")
+
+  # The last commit, by a name that always means it. That of the branch one is on
+  # may be the first half of another question, whose other side comes next: there
+  # the list leads to Uncommitted, and nothing is switched.
+  defp uncommitted?(%{target: :working_copy, base: base}), do: base in ["HEAD", "@"]
+  defp uncommitted?(_sides), do: false
+
+  defp tell_uncommitted(%{view: %{showing: :branches, active?: true}} = state),
+    do: put_review_news(state, true, "What is new since the last commit is under Uncommitted")
+
+  defp tell_uncommitted(state), do: state
+
+  defp compare_branches(state, branches) do
+    before = state.view.comparison
+    comparison = Map.merge(before, branches)
+
+    # One that was found is that one still.
+    comparison =
+      if branches.base == nil and state.view.branches.base == nil,
+        do: %{comparison | base: before.base},
+        else: comparison
+
+    changes =
+      if comparison.target == :working_copy and before.target != :working_copy,
+        do: %{changes: [], totals: @no_totals},
+        else: %{}
+
+    %{state | mode: branches.mode}
+    |> put_view(Map.merge(changes, %{comparison: comparison, branches: branches}))
   end
 
   # The file is chosen once the list is there: of the comparison that is still on
@@ -846,11 +996,19 @@ defmodule Quillex.RadixCache.VcsStore do
     %{state | mode: as.mode, select_then: as.select}
     |> put_view(changes)
     |> put_view(%{
+      showing: as.showing,
+      over: as.over,
+      branches: branches_of(as, state.view.branches),
       comparison: comparison,
       blame: %{state.view.blame | pane: as.blame},
       back: as.back
     })
   end
+
+  defp branches_of(%{showing: :branches, over: nil} = as, _branches),
+    do: Map.take(as, [:base, :target, :mode])
+
+  defp branches_of(_as, branches), do: branches
 
   # Left while a commit is on show, it is what the user had chosen that is
   # compared the next time.
@@ -860,12 +1018,8 @@ defmodule Quillex.RadixCache.VcsStore do
   defp to_the_first(%{before: []} = state), do: state
 
   defp to_the_first(%{before: before} = state) do
-    first = List.last(before)
-    %{state | before: []} |> compare_as(first) |> Map.put(:select_then, nil)
+    compare_as(%{state | before: []}, List.last(before))
   end
-
-  defp forget_before(state),
-    do: put_view(%{state | before: [], select_then: nil}, %{back: nil})
 
   defp nothing_before(%{shallow?: true}, commit),
     do: "What was before #{commit.short} is not in this shallow clone"
@@ -908,6 +1062,10 @@ defmodule Quillex.RadixCache.VcsStore do
   end
 
   defp perform(repo, {:unstage, what}, _given), do: answer(repo.impl.unstage(repo, what))
+
+  # Asked for twice before the first had been done.
+  defp perform(_repo, {:undo_discard, :last}, %{discards: []}),
+    do: refused("There is no discard to undo")
 
   defp perform(repo, {:undo_discard, :last}, %{discards: discards}) do
     with {:ok, _} <- answer(repo.impl.undo_discard(repo, discards)) do
@@ -1096,7 +1254,8 @@ defmodule Quillex.RadixCache.VcsStore do
       base: state.view.comparison.base,
       target: state.view.comparison.target,
       mode: state.mode,
-      options: state.view.options
+      options: state.view.options,
+      checklist?: state.view.view.checklist?
     }
 
     task =
@@ -1125,7 +1284,7 @@ defmodule Quillex.RadixCache.VcsStore do
          staging? = staging?(repo, comparison),
          {:ok, changes} <- changes(request, comparison, staging?),
          {:ok, comparison} <- moved_on(repo, comparison, changes),
-         {:ok, reviews} <- Reviews.load(repo.root) do
+         {:ok, reviews} <- reviews(request, comparison, changes) do
       {:ok,
        %{
          repo: repo,
@@ -1136,11 +1295,19 @@ defmodule Quillex.RadixCache.VcsStore do
          staging: if(staging?, do: %{index: fingerprint}),
          changes: changes,
          totals: totals(changes),
-         reviews: Reviews.states(repo.root, reviews, changes, &on_disk?(comparison, &1))
+         reviews: reviews
        }, fingerprint}
     else
       {:error, error} -> {:error, repo, error}
     end
+  end
+
+  # Nobody asked, so nothing is read; what was ticked is still in its file.
+  defp reviews(%{checklist?: false}, _comparison, _changes), do: {:ok, %{}}
+
+  defp reviews(%{repo: repo}, comparison, changes) do
+    with {:ok, reviews} <- Reviews.load(repo.root),
+         do: {:ok, Reviews.states(repo.root, reviews, changes, &on_disk?(comparison, &1))}
   end
 
   defp base(%{base: nil, repo: repo}) do
@@ -1155,6 +1322,10 @@ defmodule Quillex.RadixCache.VcsStore do
   # No base to compare with is something to ask the user, not an error.
   defp sides(request, nil, _status),
     do: {:ok, %{@no_comparison | target: request.target, mode: request.mode}}
+
+  # Before the first commit there is none to compare with.
+  defp sides(request, "HEAD", %{head: nil}),
+    do: {:ok, %{@no_comparison | base: "HEAD", target: request.target, mode: request.mode}}
 
   defp sides(%{repo: repo} = request, base, status) do
     comparison = %{@no_comparison | base: base, target: request.target, mode: request.mode}
@@ -1361,20 +1532,16 @@ defmodule Quillex.RadixCache.VcsStore do
     })
   end
 
+  # What the user has chosen to compare stays chosen.
   defp forget_repo(state) do
+    nothing =
+      Map.take(@initial, [:repo, :capabilities, :status, :staging, :changes, :reviews, :totals])
+
+    comparison = %{state.view.comparison | left: nil, right: nil, note: nil}
+
     %{state | answered: nil, fingerprint: nil}
-    |> put_view(
-      Map.take(@initial, [
-        :repo,
-        :capabilities,
-        :status,
-        :comparison,
-        :staging,
-        :changes,
-        :reviews,
-        :totals
-      ])
-    )
+    |> put_view(nothing)
+    |> put_view(%{comparison: comparison})
   end
 
   defp touched(%{changes: before} = view, changes) do
@@ -1400,10 +1567,15 @@ defmodule Quillex.RadixCache.VcsStore do
       |> cancel_amend()
       |> cancel_opening()
 
+    # What is on show for now goes with the folder, not what was chosen.
+    of_the_user = Map.take(state.view, [:options, :view, :showing])
+    {view, kept} = @initial |> Map.merge(of_the_user) |> begin(folder, state.saved_branches)
+
     %{
       state
       | folder: folder,
-        mode: @initial.comparison.mode,
+        kept: kept,
+        mode: view.comparison.mode,
         answered: nil,
         fingerprint: nil,
         asked_for: nil,
@@ -1413,7 +1585,7 @@ defmodule Quillex.RadixCache.VcsStore do
         before_steps: nil,
         select_then: nil
     }
-    |> put_view(%{@initial | options: state.view.options, view: state.view.view})
+    |> put_view(view)
   end
 
   defp moved?(%{task: nil, fingerprint: fingerprint, view: %{repo: %VCS.Repo{} = repo}})

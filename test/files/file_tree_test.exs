@@ -73,6 +73,24 @@ defmodule Quillex.Utils.FileTreeTest do
     assert walks > 0
   end
 
+  @tag :tmp_dir
+  test "a folder by itself, and the files below, are those of the tree", %{tmp_dir: root} do
+    for path <- ~w(B.txt a.txt .hidden .gitignore lib/x/y.ex deps/one.ex _build/z sub/deps/two.ex) do
+      File.mkdir_p!(Path.dirname(Path.join(root, path)))
+      File.write!(Path.join(root, path), "")
+    end
+
+    File.ln_s!("..", Path.join(root, "lib/up"))
+
+    assert FileTree.entries(root) ==
+             [{"lib", :folder}, {"sub", :folder}] ++
+               [{".gitignore", :file}, {"a.txt", :file}, {"B.txt", :file}]
+
+    assert Enum.map(FileTree.build(root), & &1.title) == ~w(lib sub .gitignore a.txt B.txt)
+    assert Enum.sort(FileTree.files(root)) == ~w(.gitignore B.txt a.txt lib/x/y.ex)
+    assert FileTree.entries(Path.join(root, "gone")) == []
+  end
+
   # Each churner makes all of its folders, then removes them all, so a folder
   # exists half the time and a removal can land inside a walker's
   # `File.dir?` → stat gap. (mkdir-then-rmdir of ONE folder at a time left it

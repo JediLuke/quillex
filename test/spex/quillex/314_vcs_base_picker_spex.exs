@@ -40,16 +40,17 @@ defmodule Quillex.VcsBasePickerSpex do
     settle()
   end
 
+  defp said, do: Enum.join(header(), " ")
+
   defp gone?, do: picker() == nil
   defp short(scratch, rev), do: String.slice(ScratchRepo.git!(scratch, ["rev-parse", rev]), 0, 7)
 
   spex "What to compare against" do
     scenario "opening it" do
-      then_ "the menu names the base, and its row opens the list of names", context do
-        enter!()
-        open_menu()
-        assert menu_item(:vcs, "vcs_base").label =~ "main"
-        Probes.click_element("icon_menu_vcs_vcs_base")
+      then_ "the button names the base, and opens the list of names", context do
+        enter_branches!()
+        assert %{caption: "From", label: "main"} = side(:base)
+        Probes.click_element("row_pane_header_base")
         picker_open!()
         ids = picker_ids()
         assert {:suggested, "main"} in ids
@@ -80,15 +81,15 @@ defmodule Quillex.VcsBasePickerSpex do
 
     scenario "choosing" do
       then_ "another branch: the list and the headers follow", context do
-        # The header's first line opens it as well.
         Probes.click_element("row_pane_header_base")
         picker_open!()
         click_row("suggested_half")
         assert wait_until(&gone?/0)
         assert wait_until(fn -> row_ids() == ["later.txt", "notes.txt"] end), inspect(row_ids())
         settle()
-        assert Enum.join(header(), " ") =~ "vs  half"
-        assert Enum.join(header(), " ") =~ short(context.scratch, "half")
+        assert side(:base).label == "half"
+        assert said() =~ "What work added since it left half"
+        assert said() =~ "left at " <> short(context.scratch, "half")
         show!("later.txt")
         assert says(:base_header) == "Not in half"
         {:ok, context}
@@ -119,17 +120,18 @@ defmodule Quillex.VcsBasePickerSpex do
       end
     end
 
-    scenario "since branching, or directly" do
+    scenario "what was added, or everything that differs" do
       then_ "the list changes, and the header names the commit really used", context do
         VcsStore.set_base("side")
         settle()
-        assert Enum.join(header(), " ") =~ "since branching · #{short(context.scratch, "main")}"
+        assert said() =~ "left at #{short(context.scratch, "main")}"
         refute "only_on_side.txt" in row_ids()
 
         VcsStore.set_mode(:direct)
         settle()
         assert wait_until(fn -> "only_on_side.txt" in row_ids() end)
-        assert Enum.join(header(), " ") =~ "directly · #{short(context.scratch, "side")}"
+        assert said() =~ "Everything that differs between side and your files"
+        assert said() =~ "now at #{short(context.scratch, "side")}"
 
         VcsStore.set_mode(:since_branching)
         settle()
@@ -142,7 +144,7 @@ defmodule Quillex.VcsBasePickerSpex do
     scenario "no base to begin with" do
       then_ "the list of names opens by itself", context do
         use_project(context.strangers.path)
-        enter!()
+        enter_branches!()
         assert VcsStore.get_state().comparison.base == nil
         picker_open!()
         {:ok, context}

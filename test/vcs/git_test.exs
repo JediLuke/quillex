@@ -458,6 +458,43 @@ defmodule Quillex.VCS.GitTest do
     end
   end
 
+  describe "what there is in a revision" do
+    setup %{scratch: scratch} do
+      odd = <<"odd ", 0xE9>>
+      paths = ["a", "dir/b", "dir/sub/c", "dir/sub/deeper/d", "-x/new\nline", "*/star", odd]
+      ScratchRepo.commit_files(scratch, Map.new(paths, &{&1, "1\n"}), "one")
+      ScratchRepo.delete(scratch, "a")
+      {:ok, paths: paths, odd: odd}
+    end
+
+    test "every file", %{scratch: scratch, paths: paths} do
+      assert {:ok, files} = Git.files(repo(scratch), "HEAD")
+      assert Enum.sort(files) == Enum.sort(paths)
+      assert {:error, %Error{kind: :bad_revision}} = Git.files(repo(scratch), "x")
+    end
+
+    test "or what is in some folders, one of them in another", %{scratch: scratch, odd: odd} do
+      asked = ["", "dir/", "dir/sub/", "-x/", "*/", "gone/"]
+      assert {:ok, inside} = Git.folders(repo(scratch), "HEAD", asked)
+
+      assert Map.new(inside, fn {folder, entries} -> {folder, Enum.sort(entries)} end) == %{
+               "" =>
+                 Enum.sort([
+                   {"a", :file},
+                   {"dir", :folder},
+                   {"-x", :folder},
+                   {"*", :folder},
+                   {odd, :file}
+                 ]),
+               "dir/" => [{"b", :file}, {"sub", :folder}],
+               "dir/sub/" => [{"c", :file}, {"deeper", :folder}],
+               "-x/" => [{"new\nline", :file}],
+               "*/" => [{"star", :file}],
+               "gone/" => []
+             }
+    end
+  end
+
   test "file_size is the committed size, or absent", %{scratch: scratch} do
     ScratchRepo.commit_files(scratch, %{"a" => <<0, 1, 2>>}, "one")
     ScratchRepo.write(scratch, "a", "longer than that")

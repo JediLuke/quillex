@@ -98,6 +98,7 @@ defmodule Quillex.SettingsFileTest do
       |> put_in([:options, :collapse_unchanged], true)
       |> put_in([:view, :layout], :tree)
       |> put_in([:view, :sort], :name)
+      |> put_in([:view, :show_unmodified?], true)
       |> put_in([:comparison, :base], "main")
 
     {:ok, path} = SettingsFile.save(VcsStore.saved_settings(snapshot))
@@ -110,10 +111,39 @@ defmodule Quillex.SettingsFileTest do
              vcs_collapse_unchanged: true,
              vcs_include_untracked: false,
              vcs_changes_view: :tree,
-             vcs_sort: :name
+             vcs_sort: :name,
+             vcs_showing: :uncommitted,
+             vcs_show_unmodified: true,
+             vcs_review_checklist: false
            }
 
     refute File.read!(path) =~ "main"
+  end
+
+  test "the branches that were chosen are saved with the repository they are of" do
+    repo = %Quillex.VCS.Repo{system: :git, root: "/some/where", impl: Quillex.VCS.Git}
+
+    for branches <- [
+          %{base: "main", target: :working_copy, mode: :direct},
+          %{base: nil, target: "feature/x", mode: :since_branching}
+        ] do
+      snapshot = %{
+        Quillex.RadixCache.VcsStore.initial()
+        | repo: repo,
+          branches: branches,
+          showing: :branches
+      }
+
+      {:ok, _path} = SettingsFile.save(Quillex.RadixCache.VcsStore.saved_settings(snapshot))
+      saved = SettingsFile.load()
+      assert saved.vcs_branches == Map.put(branches, :root, "/some/where")
+      assert saved.vcs_showing == :branches
+    end
+
+    for odd <- [~s("main"), ~s({"root": 3, "mode": "direct"}), ~s({"root": "/x", "mode": "x"})] do
+      File.write!(SettingsFile.path(), ~s({"vcs_branches": #{odd}, "tab_width": 3}))
+      assert SettingsFile.load() == %{tab_width: 3}
+    end
   end
 
   test "a method or whitespace choice there is no such thing as is dropped" do

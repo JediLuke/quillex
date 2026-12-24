@@ -58,6 +58,8 @@ defmodule Quillex.RootScene.State do
             # Version control: VcsStore's snapshot. The mode is on when
             # `vcs.active?`, whatever the sidebar shows.
             vcs: Quillex.RadixCache.VcsStore.initial(),
+            # The files there are, when all are listed: TreeStore's snapshot.
+            tree: Quillex.RadixCache.TreeStore.initial(),
             # The search for a bad commit: BisectStore's snapshot.
             bisect: Quillex.RadixCache.BisectStore.initial(),
             # Entering the mode gives the keyboard to the list, which is there

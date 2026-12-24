@@ -21,6 +21,16 @@ defmodule Quillex.Diff do
   @spec compute([String.t()], [String.t()], Options.t(), module()) ::
           {:ok, Alignment.t()} | {:error, term()}
   def compute(left, right, %Options{} = options, engine \\ Engine.GitNoIndex) do
+    with {:ok, {hunks, ignored}} <- hunks(left, right, options, engine) do
+      aligned = Alignment.build(hunks, length(left), length(right), ignored)
+      {:ok, if(options.intraline, do: mark_words(aligned, left, right), else: aligned)}
+    end
+  end
+
+  @doc "Every hunk of a comparison, and those of them that are not to be marked."
+  @spec hunks([String.t()], [String.t()], Options.t(), module()) ::
+          {:ok, {[Hunk.t()], MapSet.t(Hunk.t())}} | {:error, term()}
+  def hunks(left, right, %Options{} = options, engine \\ Engine.GitNoIndex) do
     # Asked to ignore blank lines, an engine leaves those hunks out, and then
     # nothing says where the two sides stopped being level. So it is asked for
     # all of them, and the blank ones are left unmarked here.
@@ -28,14 +38,16 @@ defmodule Quillex.Diff do
 
     with {:ok, hunks} <- engine.diff(text(left), text(right), all) do
       ignored = if options.ignore_blank_lines, do: blank_hunks(hunks, left, right), else: []
-
-      aligned = Alignment.build(hunks, length(left), length(right), MapSet.new(ignored))
-      {:ok, if(options.intraline, do: mark_words(aligned, left, right), else: aligned)}
+      {:ok, {hunks, MapSet.new(ignored)}}
     end
   end
 
-  # The lines of a hunk that face each other are the ones that are compared.
-  defp mark_words(aligned, left, right) do
+  @doc """
+  An alignment with the words that differ marked, in the lines of each hunk that
+  face each other.
+  """
+  @spec mark_words(Alignment.t(), [String.t()], [String.t()]) :: Alignment.t()
+  def mark_words(aligned, left, right) do
     {left, right} = {List.to_tuple(left), List.to_tuple(right)}
 
     pairs =
@@ -69,19 +81,8 @@ defmodule Quillex.Diff do
   """
   @spec all_added([String.t()]) :: Alignment.t()
   def all_added(lines) do
-    count = written(lines)
-
-    left =
-      Decorations.fill(%Decorations{line_count: 1}, 1, min(count, length(lines) - 1))
-
-    %Alignment{
-      hunks: whole(count, &%Hunk{old_start: 0, old_count: 0, new_start: 1, new_count: &1}),
-      left: left,
-      right: Decorations.mark(%Decorations{line_count: length(lines)}, 1, count, :added),
-      change_starts: whole(count, fn _count -> {1, 1} end),
-      rows: length(lines),
-      change_rows: whole(count, &{1, &1})
-    }
+    hunks = whole(written(lines), &%Hunk{old_start: 0, old_count: 0, new_start: 1, new_count: &1})
+    Alignment.with_nothing(hunks, length(lines), MapSet.new())
   end
 
   @doc "How a document that is gone from the other side is drawn, by itself."
@@ -92,8 +93,8 @@ defmodule Quillex.Diff do
   defp whole(0, _one), do: []
   defp whole(count, one), do: [one.(count)]
 
-  # The empty line after a final newline is not one anybody wrote.
-  defp written(lines), do: if(List.last(lines) == "", do: length(lines) - 1, else: length(lines))
+  @doc "How many lines somebody wrote: not the empty one after a final newline."
+  def written(lines), do: if(List.last(lines) == "", do: length(lines) - 1, else: length(lines))
 
   defp text(lines), do: IO.iodata_to_binary(Enum.map(lines, &[&1, ?\n]))
 

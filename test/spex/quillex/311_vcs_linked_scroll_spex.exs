@@ -29,7 +29,7 @@ defmodule Quillex.VcsLinkedScrollSpex do
   spex "Linked scrolling" do
     scenario "down and up" do
       given_ "a changed file side by side", context do
-        enter!()
+        enter_branches!()
         show!("lib/calc.ex")
         {:ok, Map.put(context, :state, root_state())}
       end

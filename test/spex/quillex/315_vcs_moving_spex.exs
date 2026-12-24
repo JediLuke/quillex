@@ -43,7 +43,7 @@ defmodule Quillex.VcsMovingSpex do
   spex "Moving between changes" do
     scenario "in one file" do
       then_ "a file opened from the list is at its first change", context do
-        enter!()
+        enter_branches!()
         show!("lib/calc.ex")
         assert_at("lib/calc.ex", 20)
         assert says(:working_header) =~ "change 1 of 2"

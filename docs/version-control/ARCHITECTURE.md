@@ -355,6 +355,9 @@ the wrong lines (section 7.1).
   availability: :unknown | :ok | {:unavailable, %VCS.Error{}} | :no_repository,
   capabilities: MapSet.t(),
   status: %VCS.Status{} | nil,
+  showing: :uncommitted | :branches,      # the switch over the list
+  over: nil | :commit | :step,            # what is on show in place of either: 5.6, 5.8
+  branches: %{base:, target:, mode:},     # Branches' own sides, while the other is on show
   comparison: %{
     base: revspec | nil,                  # what the user chose, as typed/picked
     target: :working_copy | :index | revspec,
@@ -364,7 +367,9 @@ the wrong lines (section 7.1).
     note: nil | {:no_common_ancestor | :shallow | :base_gone | :base_moved, map}
   },
   options: %{algorithm:, whitespace:, ignore_blank_lines:, intraline:, renames:, include_untracked:},
-  view: %{layout: :list | :tree, filter: "", sort: :path, collapsed: MapSet.t()},
+  view: %{layout: :list | :tree, filter: "", sort: :path, collapsed: MapSet.t(),
+          show_unmodified?: false, opened: MapSet.t(),   # 5.9
+          checklist?: false, hide_reviewed?: false},
   changes: [%VCS.Change{}],               # the full list; filtering is the pane model's job
   totals: %{files:, added:, removed:},
   load: :idle | :loading | {:error, %VCS.Error{}},
@@ -389,6 +394,9 @@ Actions are casts (`enter/0`, `leave/0`, `set_base/1`, `set_target/1`,
 `set_mode/1`, `set_option/2`, `set_view/2`, `select/1`, `refresh/0`). `choose/2`
 is `set_base/1` or `set_target/1` for a name somebody typed: it is looked up
 first, and one that is not there goes into `refused` and changes nothing else.
+`show/1` goes between Uncommitted and Branches, each with its own sides and selection;
+`set_base/1` and the others are about Branches and go there, but for HEAD against the
+working copy, which is Uncommitted.
 `swap_sides/0` needs two revisions; the working copy is no base. Every
 mutation funnels through one `publish/1`. Loading follows
 `ProjectSearchStore`: a task per refresh, a reference to recognise the current
@@ -399,8 +407,7 @@ published so the pane can fade it.
 are queued and done one at a time in a monitored task. The first in a repository
 that `Quillex.VCS.Trust` does not know waits in `asking`. Leaving the mode does
 not stop what is queued. After each, good or bad, the list is read again, and
-`outcome` has what to tell the user. `staging` is there when the base is `"HEAD"`
-by name and the target the working copy; a file may then be in `changes` twice,
+`outcome` has what to tell the user. `staging` is there in Uncommitted alone; a file may then be in `changes` twice,
 and `Change.key/1` tells the two apart.
 
 Options live here rather than in `ViewStore` because the comparison must be
@@ -418,6 +425,7 @@ reproducible from one snapshot; the six persisted ones are mirrored to
   right: %{label: "Working copy", editable?: true, buffer_uuid:},
   hunks: [%Hunk{}],
   change_count: n,
+  areas: [:staged | :unstaged | :partly],   # of each change; [] where nothing is staged
   generation: n
 }
 ```
@@ -444,10 +452,26 @@ numbers typing does not change.
 for one change, or why there is none. The edit names the lines it expects to find
 and how many the document has; a buffer that has gone on meanwhile ignores it.
 
-The snapshot's `area` and `target` say which pair is on show: index and file, or
-HEAD and index. `DiffStore.part/1` answers with the `Quillex.VCS.Part` at a line
-or a selection: the hunks and the text of both sides as the user saw them, which
-is what the writer checks against before it touches anything.
+The snapshot's `area` and `target` say which pair is on show: with `:unstaged` the last
+commit and the file, with what is staged told apart; with `:staged` the last commit and
+the index, which is what will be committed. `DiffStore.part/2` answers with the
+`Quillex.VCS.Part` at a line, a selection or a change's key, for `:stage`, `:unstage` or
+`:discard`: the hunks and the text of the two sides that action is between (index and
+file, or commit and index) as the user saw them, which is what the writer checks
+against before it touches anything.
+
+**What is staged of a file** is `Quillex.Diff.Staged`, pure, from three texts. The index's
+text is read along with the commit's. Commit against index is compared once for each text
+read, index against file after each pause in typing, and the two are laid over each other
+in the index's lines, which both count in. A line of the file is not staged if the index
+has not got it, and is staged if the index has it and the commit has not; a line of the
+commit is staged, as gone, if the index has not got it. Changes that only touch each
+other stay apart. One made to what another had made is one section, `:partly` staged, in
+which each line still says its own; if all of it is added lines, or all removed, it is cut
+into runs of one kind. Property tests hold it to this: every line says what it is, the
+sections of one kind together make the file or the commit, and one section or some lines
+staged leave the others as they were. An unmerged file is not told apart, for its index
+has no one text.
 
 `:radix_diff_overview` (`Sources.overview/0`) has where each change is in the
 whole file and of what kind, in the rows the panes draw, collapsed ones and all.
@@ -478,7 +502,7 @@ for its source, which gives it the file's language and not its identity.
 ### 5.4 Sources
 
 Added to `Quillex.RadixCache.Sources`, the only place they are minted:
-`vcs/0 → :radix_vcs`, `diff/0 → :radix_diff`, `decorations/1 →
+`vcs/0 → :radix_vcs`, `diff/0 → :radix_diff`, `tree/0 → :radix_tree`, `decorations/1 →
 :"radix_decor_<pane>"`, `annotations/1 → :"radix_annotations_<pane>"`. `pane(:base)`
 already works.
 
@@ -491,11 +515,12 @@ Quillex.RadixCache.Supervisor
  ├ PaneStore(:base), HighlightStore(:base)
  ├ VcsStore
  ├ DiffStore            # after VcsStore and both PaneStores: it subscribes to their sources
+ ├ TreeStore            # after VcsStore: it subscribes to its source
  ├ BlameStore           # after DiffStore, for the same reason
  └ BisectStore          # after VcsStore: it subscribes to its source
 ```
 
-All four new stores start idle and do nothing until `VcsStore.enter/0`.
+All these stores start idle and do nothing until `VcsStore.enter/0`.
 
 ### 5.6 `BlameStore` — `:radix_annotations_main`, `:radix_annotations_base`
 
@@ -552,6 +577,23 @@ the oldest go first. `VcsStore` writes them; a list on its way is made again.
   when whoever asked goes, all it started is killed. The store waits for that before
   the copy is deleted. The last 200 kB of output are in the tab, renewed at most every
   200 ms; no command, no timer.
+
+### 5.9 `TreeStore` — `:radix_tree`
+
+The files that are not changed, for "Show unmodified files". Off, it does nothing.
+
+- `Quillex.Utils.FileTree.entries/1` says what is in one folder, for the navigator's tree
+  too, so the two cannot differ. For a revision it is `VCS.folders/3` (`git ls-tree` of all
+  the folders asked for at once) with the same names left out.
+- **Only folders that are open are read**, in a task. `ChangesPaneModel.open_folders/1` says
+  which: those with a change in them unless they are in `view.collapsed`, others if they
+  are in `view.opened`. Every two seconds the open ones of the working copy get a `stat`,
+  and are read again if their time has moved, or was too near to the last reading to tell.
+- **A filter** needs all the paths: one walk in a task, kept while there is a filter, 500
+  matches at most published.
+- `ChangesPaneModel` puts the changes among them; a change is never missing because a
+  folder has not been read. The scene builds rows for open folders only, and `RowPane`
+  draws those in sight.
 
 ## 6. RootScene's part
 
@@ -663,8 +705,13 @@ host supplies is generic:
   badge: %{text: "M", tone: :changed},         # status letter
   trailing: [%{text: "+12", tone: :added}, %{text: "−3", tone: :removed}],
   marker: nil | :dot,                           # changed since last shown
-  actions: [%{id: :stage, glyph: "+", tooltip: "Stage"}]}   # phase 2, shown on hover
+  actions: [%{id: :stage, glyph: "+", tooltip: "Stage"}]}   # on hover, or `actions: :always`
 ```
+
+The header may have `controls` (a `:segmented` choice, `:picker`s with a button beside
+them), `lines`, `toggles`, a filter and buttons, and a row may be a `:note`, which only
+says something. All of it wraps or gives way in a narrow pane: first the counts, then
+all of a row's buttons but the last, until the pointer is on it.
 
 `Quillex.GUI.ChangesPaneModel.build/1` turns the `VcsStore` snapshot into rows
 (filter, sort, tree building, compacting single-child folders), as
@@ -789,6 +836,17 @@ rev-parse --show-toplevel --git-dir --is-shallow-repository
 → /home/luke/workbench/flx/quillex\n.git\nfalse\n
 ```
 
+**What is in some folders of a revision, and every file in it**
+
+```
+ls-tree -z --full-tree --end-of-options <commit id> lib/ lib/gui/
+ls-tree -z --full-tree -r --end-of-options <commit id>
+→ 040000 tree 42c677870d1fc37f1a89bd98682014785f3c33d6\tlib/api\0100644 blob …\tlib/app.ex\0
+```
+
+Asked for a folder and one inside it, git goes into the second and leaves its own entry
+out; it is put back. `--` after the revision would be taken for a path.
+
 **Where am I**
 
 ```
@@ -896,7 +954,8 @@ that uses them.
 | Enter the mode in a 500-file comparison | ≤ 300 ms to the list on screen | `CHANGES_SIDEBAR.md` |
 | Select a file | ≤ 100 ms to both panes drawn | cat-file + diff + render |
 | Scroll with linked panes | no added frame cost beyond a second pane's own scroll | `WIDGET_SPIKE.md` |
-| Idle, mode on | 3 `stat` calls per 2 s | section 2 |
+| Idle, mode on | 3 `stat` calls per 2 s, and one for each open folder with "Show unmodified files" | sections 2, 5.9 |
+| "Show unmodified files" in 20,000 files | ≤ 300 ms to the list, and the editor answering within 50 ms meanwhile | spex 375 |
 | Idle, mode off | nothing | section 2 |
 
 A budget that is missed in practice is a bug to be recorded in `PLAN.md`, not

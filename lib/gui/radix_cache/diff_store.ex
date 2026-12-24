@@ -27,7 +27,7 @@ defmodule Quillex.RadixCache.DiffStore do
              | {:unshowable, reason}
              | {:error, VCS.Error},
         left: nil | %{
-          label: "a4465ae · main" | :index,
+          label: "a4465ae · main",
           mode: :since_branching | :direct | nil,  # nil: with area
           revision: VCS.Revision | nil,
           path: path,                  # the old name, for a rename
@@ -43,9 +43,19 @@ defmodule Quillex.RadixCache.DiffStore do
         hunks: [Diff.Hunk],
         change_starts: [{left_line, right_line}],
         change_count: n,
+        areas: [:staged | :unstaged | :partly],  # of each change, where area is :unstaged
         generation: n                  # which text this is a diff of: goes up
                                        # with every edit, option and reload
       }
+
+  ## What is staged
+
+  The `:unstaged` entry of a file is shown as all that was done to it since the
+  last commit: that is on the left, and the working copy on the right. The index
+  is read as well, and `Quillex.Diff.Staged` tells from the three what of it is
+  staged. The `:staged` entry is what a commit would take: the last commit against
+  the index. A file with conflicts has no text in the index, and its changes are
+  told apart by nothing.
 
   An unshowable `reason` is one of:
 
@@ -87,7 +97,7 @@ defmodule Quillex.RadixCache.DiffStore do
   alias Quillex.Buffer.{BufferManager, PathIdentity}
   alias Quillex.BufferSupervisor
   alias Quillex.Diff
-  alias Quillex.Diff.{Alignment, Collapse, Decorations, Hunk, Pick, Revert}
+  alias Quillex.Diff.{Alignment, Collapse, Decorations, Hunk, Pick, Revert, Staged}
   alias Quillex.Files.TextFile
   alias Quillex.RadixCache.{PaneStore, Sources, VcsStore}
   alias Quillex.Structs.BufState
@@ -110,6 +120,7 @@ defmodule Quillex.RadixCache.DiffStore do
     hunks: [],
     change_starts: [],
     change_count: 0,
+    areas: [],
     generation: 0
   }
 
@@ -152,15 +163,14 @@ defmodule Quillex.RadixCache.DiffStore do
 
   @doc """
   Part of what was done to the file on show, for `VcsStore.stage/1` and the
-  others, and how many lines are added or removed by it. Of `side`:
+  others, and how many lines are added or removed by it. `action` is `:stage`,
+  `:unstage` or `:discard`, and `pick` as `Quillex.Diff.Staged.pick/4` has it.
 
-    * `{:line, side, line}` - the change that line is in
-    * `{:lines, side, first, last}` - what those lines have of any change
-    * `:all` - every change
-
-  Or `:no_change`, or `:comparing` as for `reversal/1`.
+  Or `:no_change`; `{:only, :staged | :unstaged}` when it is all of the kind the
+  action is not for; `:comparing` as for `reversal/1`.
   """
-  def part(pick), do: GenServer.call(__MODULE__, {:part, pick})
+  def part(pick, action) when action in [:stage, :unstage, :discard],
+    do: GenServer.call(__MODULE__, {:part, pick, action})
 
   @doc "Block until nothing is loading, comparing or waiting to (tests)."
   def await_idle(timeout \\ 5_000), do: GenServer.call(__MODULE__, :await_idle, timeout)
@@ -191,7 +201,8 @@ defmodule Quillex.RadixCache.DiffStore do
        # What VcsStore asks for: see wanted/1. nil when that is nothing.
        wanted: nil,
        options: nil,
-       # The base document, once read: %{of: wanted, uuid:, lines:, ...}
+       # The base document, once read: %{uuid:, lines:, absent?:, line_ending:};
+       # with it `index`, see read_index/1, and `read`, another for each reading.
        base: nil,
        # The target document while the target is a revision, once read:
        # %{ref:, path:, name:, text:}; and the tab that was in front before it.
@@ -204,6 +215,10 @@ defmodule Quillex.RadixCache.DiffStore do
        # The comparison on show, before anything in it is collapsed; whether
        # anything is to be, and the runs of the base's lines that are not.
        aligned: nil,
+       # Of it, by change: Quillex.Diff.Staged.Section. nil where there are none.
+       sections: nil,
+       # What is staged, as last worked out: `{{read, options}, hunks}`.
+       staged: nil,
        collapse?: false,
        opened: [],
        # {uuid, source, wanted path} => is it the wanted file; see showing?/2.
@@ -226,8 +241,8 @@ defmodule Quillex.RadixCache.DiffStore do
   def handle_call({:reversal, line}, _from, state),
     do: {:reply, if(current?(state), do: reversal(state, line), else: :comparing), state}
 
-  def handle_call({:part, pick}, _from, state),
-    do: {:reply, if(current?(state), do: part(state, pick), else: :comparing), state}
+  def handle_call({:part, pick, action}, _from, state),
+    do: {:reply, if(current?(state), do: part(state, pick, action), else: :comparing), state}
 
   def handle_call(:await_idle, from, state),
     do: {:noreply, notify_waiters(%{state | waiters: [from | state.waiters]})}
@@ -354,15 +369,18 @@ defmodule Quillex.RadixCache.DiffStore do
     unlisted = %Change{path: path, status: :modified, area: vcs.area}
     listed = Enum.find(vcs.changes, &(Change.key(&1) == {vcs.area, path}))
     change = listed || unlisted
+    staged = staged_entry(vcs, change)
 
     vcs
     |> sides(change)
     |> Map.merge(%{
       repo: vcs.repo,
       path: path,
-      old_path: change.old_path || path,
+      old_path: change.old_path || (staged && staged.old_path) || path,
       area: vcs.area,
       change: change,
+      # The file's other entry, when this is the one that is not staged.
+      staged: staged,
       # The index is no revision: another text in it is another thing to load.
       index: index(vcs, listed),
       deleted?: change.status == :deleted,
@@ -387,12 +405,17 @@ defmodule Quillex.RadixCache.DiffStore do
   defp sides(%{comparison: %{left: head}, area: :staged}, _change),
     do: %{revision: head, right: :index, base: "HEAD", target: :index, mode: nil}
 
-  # The index has both sides of a conflict, and no text of its own.
-  defp sides(%{comparison: %{left: head}, area: :unstaged}, %{status: :unmerged}),
+  defp sides(%{comparison: %{left: head}, area: :unstaged}, _change),
     do: %{revision: head, right: nil, base: "HEAD", target: :working_copy, mode: nil}
 
-  defp sides(%{area: :unstaged}, _change),
-    do: %{revision: :index, right: nil, base: :index, target: :working_copy, mode: nil}
+  defp staged_entry(%{area: :unstaged, changes: changes}, %{path: path}),
+    do: Enum.find(changes, &(Change.key(&1) == {:staged, path}))
+
+  defp staged_entry(_vcs, _change), do: nil
+
+  # The index has both sides of a conflict, and no text of its own.
+  defp told_apart?(%{area: area, change: change}),
+    do: area == :unstaged and change.status != :unmerged
 
   defp index(%{staging: nil}, _listed), do: nil
   defp index(%{staging: %{index: index}}, nil), do: index
@@ -471,8 +494,9 @@ defmodule Quillex.RadixCache.DiffStore do
     task =
       Task.Supervisor.async_nolink(Quillex.VCS.TaskSupervisor, fn ->
         with {:ok, _absent?, _text} = base <- read_base(wanted),
+             {:ok, index} <- read_index(wanted),
              {:ok, target} <- read_target(wanted),
-             do: {base, target}
+             do: {base, index, target}
       end)
 
     state = next_generation(%{state | wanted: wanted, loading: task})
@@ -506,6 +530,17 @@ defmodule Quillex.RadixCache.DiffStore do
 
       {:error, %Error{} = error} ->
         {:error, error}
+    end
+  end
+
+  # What is staged, as `%{text: lines}` or nil for a file that is not in the
+  # index; `:not_told` where nobody asks.
+  defp read_index(wanted) do
+    if told_apart?(wanted) do
+      with {:ok, text} <- read_target(%{wanted | right: :index, deleted?: false}),
+           do: {:ok, %{text: text && elem(text, 0)}}
+    else
+      {:ok, :not_told}
     end
   end
 
@@ -582,12 +617,13 @@ defmodule Quillex.RadixCache.DiffStore do
   defp refuse_too_large({:ok, _absent?, {lines, _line_ending}} = read),
     do: if(too_large?(lines), do: {:unshowable, :too_large}, else: read)
 
-  defp loaded(state, {{:ok, absent?, {lines, line_ending}}, target}) do
+  defp loaded(state, {{:ok, absent?, {lines, line_ending}}, index, target}) do
     # Not in the list, and not in the target either: gone all the same.
     gone? = state.wanted.deleted? or (state.wanted.right != nil and target == nil)
     state = put_in(state.wanted.deleted?, gone?)
     %{wanted: wanted} = state
     base = %{lines: lines, absent?: absent?, line_ending: line_ending}
+    base = Map.merge(base, %{index: index, read: make_ref()})
 
     state =
       if state.base && state.base.lines == lines do
@@ -702,7 +738,7 @@ defmodule Quillex.RadixCache.DiffStore do
         do: {{:unshowable, :absent}, payload(Diff.all_removed(state.base.lines), state.base)},
         else: {:waiting, nil}
 
-    %{state | aligned: nil}
+    %{state | aligned: nil, sections: nil}
     |> stop_comparing()
     |> decorate(base, nil)
     # Of the same file it may be the other of its two entries that is shown now.
@@ -722,29 +758,57 @@ defmodule Quillex.RadixCache.DiffStore do
   defp compare(state) do
     state = stop_comparing(state)
     %{base: base, live: live, options: options, view: %{generation: generation}} = state
+    known = state.staged
 
     task =
       Task.Supervisor.async_nolink(Quillex.VCS.TaskSupervisor, fn ->
-        {generation, diff(base, live.lines, options)}
+        {generation, diff(base, live.lines, options, known)}
       end)
 
     %{state | comparing: task}
   end
 
   # Runs in the task.
-  defp diff(%{absent?: absent?, lines: left}, right, options) do
+  defp diff(%{absent?: absent?, lines: left} = base, right, options, known) do
     cond do
       too_large?(left) or too_large?(right) -> {:unshowable, :too_large}
+      base.index != :not_told -> told_apart(base, right, options, known)
       # Compared with an empty document, a blank line would match its only one.
       absent? -> {:ok, Diff.all_added(right)}
       true -> Diff.compute(left, right, options)
     end
   end
 
+  # What is staged stays as it is while the file is edited, so it is worked out
+  # once.
+  defp told_apart(%{index: %{text: index}} = base, right, options, known) do
+    head = if base.absent?, do: nil, else: base.lines
+    of = {base.read, options}
+
+    with {:ok, staged} <- known_or(known, of, fn -> Staged.staged(head, index, options) end),
+         {:ok, unstaged} <- Staged.since(head, index, right, options) do
+      {aligned, sections} =
+        staged |> Staged.sections(unstaged) |> Staged.align(head, right, options)
+
+      {:ok, aligned, sections, {of, staged}}
+    end
+  end
+
+  defp known_or({of, staged}, of, _find), do: {:ok, staged}
+  defp known_or(_of_another, _of, find), do: find.()
+
   defp too_large?(lines),
     do: length(lines) > @max_lines or IO.iodata_length(lines) > @max_bytes
 
-  defp compared(state, {:ok, aligned}) do
+  defp compared(state, {:ok, aligned}), do: compared(%{state | sections: nil}, aligned)
+
+  defp compared(state, {:ok, aligned, sections, staged}),
+    do: compared(%{state | sections: sections, staged: staged}, aligned)
+
+  defp compared(state, {:unshowable, reason}), do: unshowable_now(state, reason)
+  defp compared(state, {:error, %Error{} = error}), do: failed(state, error)
+
+  defp compared(state, %Alignment{} = aligned) do
     %{state | aligned: aligned}
     |> redraw()
     |> publish(%{
@@ -760,15 +824,16 @@ defmodule Quillex.RadixCache.DiffStore do
         line_ending: state.live.line_ending,
         final_newline?: final_newline?(state.live.lines)
       },
-      hunks: aligned.hunks,
+      hunks: with_lines(aligned.hunks),
       change_starts: aligned.change_starts,
-      change_count: length(aligned.change_starts)
+      change_count: length(aligned.change_starts),
+      areas: Enum.map(state.sections || [], & &1.area)
     })
     |> notify_waiters()
   end
 
-  defp compared(state, {:unshowable, reason}), do: unshowable_now(state, reason)
-  defp compared(state, {:error, %Error{} = error}), do: failed(state, error)
+  # Where staged text is gone from the file there is nothing on either side.
+  defp with_lines(hunks), do: Enum.reject(hunks, &(&1.old_count == 0 and &1.new_count == 0))
 
   # What the two panes are given of the comparison there is.
   defp redraw(%{aligned: aligned} = state) do
@@ -778,9 +843,36 @@ defmodule Quillex.RadixCache.DiffStore do
       state,
       payload(drawn.left, state.base),
       payload(drawn.right, state.live),
-      Alignment.overview(drawn)
+      drawn |> Alignment.overview() |> with_buttons(state)
     )
   end
+
+  # What can be done with a change goes with it, by its kind. Of what a commit
+  # would take all is staged.
+  defp with_buttons(%{marks: marks} = overview, %{sections: nil} = state) do
+    actions = if state.wanted.area == :staged, do: [:unstage], else: []
+    %{overview | marks: Enum.map(marks, &Map.put(&1, :actions, actions))}
+  end
+
+  defp with_buttons(%{marks: marks} = overview, %{sections: sections}) do
+    marks =
+      Enum.zip_with(marks, sections, fn mark, section ->
+        staged? = section.area == :staged or Staged.gone?(section)
+
+        Map.merge(mark, %{
+          key: {:section, Staged.key(section)},
+          kind: if(staged?, do: :staged, else: mark.kind),
+          narrow?: staged?,
+          actions: actions(section.area)
+        })
+      end)
+
+    %{overview | marks: marks}
+  end
+
+  defp actions(:unstaged), do: [:stage, :discard]
+  defp actions(:staged), do: [:unstage]
+  defp actions(:partly), do: [:stage, :unstage]
 
   # The caret is never among the lines that are hidden, and where it has been
   # stays open.
@@ -809,9 +901,36 @@ defmodule Quillex.RadixCache.DiffStore do
   defp reversal(%{base: %{absent?: true}}, _line), do: :not_in_base
 
   defp reversal(%{base: base, live: live, aligned: aligned}, line),
-    do: Revert.action(aligned.hunks, base.lines, live.lines, line)
+    do: Revert.action(with_lines(aligned.hunks), base.lines, live.lines, line)
 
-  defp part(%{wanted: wanted, base: base, live: live} = state, pick) do
+  # The two steps are between other texts than the two on show.
+  defp part(%{sections: [_ | _]} = state, pick, action) do
+    %{base: base, live: live} = state
+    area = if action == :unstage, do: :staged, else: :unstaged
+    head = if base.absent?, do: nil, else: base.lines
+
+    # The index may have been read just after the list was.
+    {change, left, right} =
+      if area == :staged,
+        do: {state.wanted.staged, head, base.index.text},
+        else: {state.wanted.change, base.index.text, live.lines}
+
+    case Staged.pick(state.sections, area, pick, {length(base.lines), length(live.lines)}) do
+      :none ->
+        :no_change
+
+      {:only, _area} = only ->
+        only
+
+      {:ok, _hunks} when change == nil ->
+        :comparing
+
+      {:ok, hunks} ->
+        {:ok, %Part{change: change, hunks: hunks, left: left, right: right}, size(hunks)}
+    end
+  end
+
+  defp part(%{wanted: wanted, base: base, live: live} = state, pick, _action) do
     case picked(state, pick) do
       [] ->
         :no_change
@@ -824,9 +943,12 @@ defmodule Quillex.RadixCache.DiffStore do
           right: live.lines
         }
 
-        {:ok, part, Enum.sum_by(hunks, fn %Hunk{} = hunk -> hunk.old_count + hunk.new_count end)}
+        {:ok, part, size(hunks)}
     end
   end
+
+  defp size(hunks),
+    do: Enum.sum_by(hunks, fn %Hunk{} = hunk -> hunk.old_count + hunk.new_count end)
 
   defp picked(%{aligned: %{hunks: hunks}}, :all), do: hunks
 
@@ -849,7 +971,6 @@ defmodule Quillex.RadixCache.DiffStore do
   defp revision(%Revision{} = revision), do: revision
   defp revision(_index_or_working_copy), do: nil
 
-  defp label(%{revision: :index}), do: :index
   defp label(%{revision: revision, base: base}), do: "#{revision.short} · #{base}"
 
   defp payload(decorations, %{uuid: uuid}), do: Decorations.payload(decorations, uuid)
@@ -886,7 +1007,7 @@ defmodule Quillex.RadixCache.DiffStore do
 
   # The file is still the wanted one, so its text is still followed.
   defp without_panes(state, shown, sizes \\ nil) do
-    %{state | aligned: nil}
+    %{state | aligned: nil, sections: nil}
     |> stop_tasks()
     |> decorate(nil, nil)
     |> replace_base(nil)
@@ -923,13 +1044,15 @@ defmodule Quillex.RadixCache.DiffStore do
         live: nil,
         caret: nil,
         aligned: nil,
+        sections: nil,
+        staged: nil,
         opened: [],
         identity: nil,
         view: view
     }
   end
 
-  defp no_changes, do: Map.take(@initial, [:hunks, :change_starts, :change_count])
+  defp no_changes, do: Map.take(@initial, [:hunks, :change_starts, :change_count, :areas])
 
   # ── Internals ──
 

@@ -91,7 +91,7 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
 
       when_ "the mode is entered and the file is compared", context do
         enter!()
-        VcsStore.set_base("HEAD")
+        VcsStore.set_view(:checklist?, true)
         await_split!("lib/folds.ex")
         VcsStore.set_option(:collapse_unchanged, true)
         settle()
@@ -151,7 +151,7 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
                ) == []
 
         for row <- ~w(vcs_stage vcs_unstage vcs_discard vcs_undo_discard vcs_commit
-                      vcs_reviewed vcs_next_unreviewed vcs_blame vcs_bisect),
+                      vcs_blame vcs_bisect),
             do: refute(menu_item(:vcs, row).enabled?, row)
 
         now = editor()

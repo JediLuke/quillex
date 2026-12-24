@@ -39,6 +39,9 @@ defmodule Quillex.RadixCache.Sources do
   @doc "The search for the commit that broke something (`Quillex.RadixCache.BisectStore`)."
   def bisect, do: :radix_bisect
 
+  @doc "Every file there is, for the list of changes to be in (`Quillex.RadixCache.TreeStore`)."
+  def tree, do: :radix_tree
+
   @doc "Where in the whole file on show its changes are; nil when no diff is on show."
   def overview, do: :radix_diff_overview
 

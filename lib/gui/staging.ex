@@ -8,7 +8,7 @@ defmodule Quillex.GUI.Staging do
   alias ScenicWidgets.DisplayText
 
   @doc """
-  The part of a file a command means, as `Quillex.RadixCache.DiffStore.part/1`
+  The part of a file a command means, as `Quillex.RadixCache.DiffStore.part/2`
   takes it: the selected lines, or without a selection the change the caret is
   in. `document` is what the pane shows. A selection that ends before the first
   character of a line does not take that line in.
@@ -22,24 +22,24 @@ defmodule Quillex.GUI.Staging do
 
   @doc "Why the command does nothing with the file on show, or nil if it can."
   def refusal(%{staging: nil}, _diff, _action),
-    do: "Staging is part of the comparison with HEAD. Commit… goes there"
+    do: "Staging is under Uncommitted, at the top of the list"
 
   def refusal(_vcs, %{path: nil}, _action), do: "Choose a file first"
 
   def refusal(_vcs, %{area: :staged} = diff, :stage),
-    do: "#{name(diff.path)} is on show as it is staged: choose it under Unstaged"
-
-  def refusal(_vcs, %{area: :unstaged} = diff, :unstage),
-    do: "#{name(diff.path)} is on show as it is not staged: choose it under Staged"
+    do: "#{name(diff.path)} is on show as it will be committed: choose it under Changes"
 
   def refusal(_vcs, %{area: :staged}, :discard),
     do: "What is staged is not discarded. Unstage it first"
 
   def refusal(_vcs, _diff, _action), do: nil
 
-  @doc "What there is to say when `part/1` gives none."
+  @doc "What there is to say when `part/2` gives none."
   def no_part(:no_change, action), do: "There is no change here to #{action}"
   def no_part(:comparing, _action), do: "The text has just changed. Try again"
+  def no_part({:only, :staged}, :discard), do: "What is staged is not discarded. Unstage it first"
+  def no_part({:only, :staged}, _action), do: "This is staged already"
+  def no_part({:only, :unstaged}, _action), do: "This is not staged"
 
   @doc """
   The question before a discard: `{title, message}`. `lines` is how many a part

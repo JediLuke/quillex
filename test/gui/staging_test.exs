@@ -16,11 +16,18 @@ defmodule Quillex.GUI.StagingTest do
 
   test "a command says why it has nothing to do" do
     against_head = %{staging: %{index: 1}}
-    assert Staging.refusal(%{staging: nil}, %{path: "a", area: nil}, :stage) =~ "HEAD"
-    assert Staging.refusal(against_head, %{path: "a", area: :staged}, :stage) =~ "Unstaged"
+    assert Staging.refusal(%{staging: nil}, %{path: "a", area: nil}, :stage) =~ "Uncommitted"
+    assert Staging.refusal(against_head, %{path: "a", area: :staged}, :stage) =~ "Changes"
     assert Staging.refusal(against_head, %{path: "a", area: :staged}, :discard) =~ "Unstage it"
-    assert Staging.refusal(against_head, %{path: "a", area: :unstaged}, :unstage) =~ "Staged"
+    assert Staging.refusal(against_head, %{path: "a", area: :unstaged}, :unstage) == nil
     assert Staging.refusal(against_head, %{path: "a", area: :unstaged}, :discard) == nil
+  end
+
+  test "a change that is there and is of the other kind is told from none" do
+    assert Staging.no_part(:no_change, :unstage) =~ "no change here"
+    assert Staging.no_part({:only, :staged}, :stage) =~ "staged already"
+    assert Staging.no_part({:only, :staged}, :discard) =~ "Unstage it"
+    assert Staging.no_part({:only, :unstaged}, :unstage) =~ "not staged"
   end
 
   test "the question names what will be lost" do

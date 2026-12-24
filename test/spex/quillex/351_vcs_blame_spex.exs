@@ -43,7 +43,7 @@ defmodule Quillex.VcsBlameSpex do
   spex "Blame" do
     scenario "beside the working copy" do
       given_ "a file that two commits have made", context do
-        enter!()
+        enter_branches!()
         show!("lib/calc.ex")
         assert blamed() == nil
         refute menu_item(:vcs, "vcs_blame").checked?
@@ -174,7 +174,7 @@ defmodule Quillex.VcsBlameSpex do
         settle()
         assert Exec.call_count() == calls
         assert VcsStore.get_state().blame.pane == nil
-        enter!()
+        enter_branches!()
         assert blamed() == nil
         leave!()
         {:ok, context}

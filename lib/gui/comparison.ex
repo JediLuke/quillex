@@ -94,7 +94,7 @@ defmodule Quillex.GUI.Comparison do
 
   def header(%{left: left} = diff, :base, _line) do
     renamed = if left.path != diff.path, do: " · #{printable(left.path)}", else: ""
-    {"#{side(left.label)}#{how(left.mode)}#{renamed}", no_newline(left, diff.right)}
+    {"#{old_side(diff)}#{renamed}", no_newline(left, diff.right)}
   end
 
   def header(diff, :working, line) do
@@ -102,37 +102,49 @@ defmodule Quillex.GUI.Comparison do
     {"#{target(diff)} · #{name}", diff |> notes(line) |> Enum.join(" · ")}
   end
 
-  # Against the last commit there is one way to compare, and nothing to say of it.
-  defp how(nil), do: ""
-  defp how(:since_branching), do: " (since branching)"
-  defp how(:direct), do: " (directly)"
+  # In the words of the list's own header.
+  defp old_side(%{left: %{mode: nil} = left}), do: "Last commit (#{commit_of(left)})"
 
-  defp target(%{target: :working_copy}), do: "Working copy"
+  defp old_side(%{left: %{mode: :since_branching} = left} = diff),
+    do: "#{base(left)}, where #{who_left(diff)} branched off (#{commit_of(left)})"
+
+  defp old_side(%{left: %{mode: :direct, label: label}}), do: side(label)
+
+  defp who_left(%{target: :working_copy}), do: "your work"
+  defp who_left(%{target: label}), do: revspec(label)
+
+  defp target(%{target: :working_copy}), do: "Your file"
+  defp target(%{target: :index}), do: "What will be committed"
   defp target(%{target: label}), do: side(label)
-
-  defp side(:index), do: "Index (what is staged)"
 
   # A commit that goes by its own id is named once.
   defp side(label) do
-    case String.split(label, " · ", parts: 2) do
-      [same, same] -> printable(same)
-      _commit_and_name -> printable(label)
+    [commit, name] = String.split(label, " · ", parts: 2)
+
+    cond do
+      commit == name -> printable(name)
+      String.ends_with?(name, "^") -> "Before #{printable(String.trim_trailing(name, "^"))}"
+      true -> "#{printable(name)} (#{commit})"
     end
   end
+
+  defp commit_of(%{label: label}), do: label |> String.split(" · ", parts: 2) |> hd()
 
   defp base(%{label: label}), do: revspec(label)
 
   # A side's name: what is before it in the label is the commit.
-  defp revspec(:index), do: "the index"
+  defp revspec(:index), do: "what will be committed"
 
   defp revspec(label) do
-    [_commit, revspec] = String.split(label, " · ", parts: 2)
-    printable(revspec)
+    case String.split(label, " · ", parts: 2) do
+      [_commit, "HEAD"] -> "the last commit"
+      [_commit, revspec] -> printable(revspec)
+    end
   end
 
   @doc "What stands where a file's text would, on the side it is gone from."
   @spec gone(map()) :: String.t()
-  def gone(%{target: :working_copy}), do: "Deleted in the working copy"
+  def gone(%{target: :working_copy}), do: "You deleted this file"
   def gone(%{target: label}), do: "Not in #{revspec(label)}"
 
   # Between two files the counts are the last one's, or nobody's.
@@ -148,13 +160,26 @@ defmodule Quillex.GUI.Comparison do
   defp changes(%{change_count: 0}, _line, ""), do: "No differences"
   defp changes(%{change_count: 0}, _line, _endings), do: "No differences in the text"
 
-  defp changes(%{change_count: count, change_starts: starts}, line, _endings) do
+  # Of what is staged and what is not, that of the change the caret is at. The
+  # colour says it as well, and not to everybody.
+  defp changes(%{change_count: count, change_starts: starts, areas: areas}, line, _endings) do
     case Enum.count(starts, fn {_left, right} -> right <= line end) do
-      0 when count == 1 -> "1 change"
-      0 -> "#{count} changes"
-      reached -> "change #{reached} of #{count}"
+      0 when count == 1 -> "1 change" <> staged(areas)
+      0 -> "#{count} changes" <> staged(areas)
+      reached -> "change #{reached} of #{count}" <> area(Enum.at(areas, reached - 1))
     end
   end
+
+  defp staged(areas) do
+    case Enum.count(areas, &(&1 != :unstaged)) do
+      0 -> ""
+      n -> ", #{n} staged"
+    end
+  end
+
+  defp area(:staged), do: ", staged"
+  defp area(:partly), do: ", partly staged"
+  defp area(_unstaged_or_not_told), do: ""
 
   defp line_endings(%{left: %{absent?: true}}), do: ""
   defp line_endings(%{left: %{line_ending: same}, right: %{line_ending: same}}), do: ""
@@ -175,11 +200,13 @@ defmodule Quillex.GUI.Comparison do
   def refusal(%{left: left}, :base), do: refused(left.label)
   def refusal(%{target: target}, :target), do: refused(target)
 
-  defp refused(:index), do: "This side is what is staged and cannot be edited"
+  defp refused(:index),
+    do: "This is what will be committed, and cannot be edited. Your file is under Changes"
 
   defp refused(label) do
     case String.split(label, " · ", parts: 2) do
       [same, same] -> "This side is #{printable(same)} and cannot be edited"
+      [commit, "HEAD"] -> "This side is the last commit (#{commit}) and cannot be edited"
       [commit, _name] -> "This side is #{revspec(label)} as of #{commit} and cannot be edited"
     end
   end

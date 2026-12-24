@@ -22,17 +22,23 @@ defmodule Quillex.VcsChangesListSpex do
   spex "The list of changed files" do
     scenario "what it says" do
       when_ "the mode is entered from an unsaved buffer", context do
-        enter!()
+        enter_branches!()
         {:ok, context}
       end
 
       then_ "the header spells the comparison out", context do
-        assert ["Working copy  vs  main", since, "6 files" <> totals, "0 of 6 reviewed"] =
+        assert [
+                 "What work added since it left main" <> _,
+                 _included,
+                 since,
+                 _other,
+                 "6 files" <> totals
+               ] =
                  header()
 
-        assert since =~ ~r/^since branching · [0-9a-f]{7}/
+        assert since =~ ~r/^left at [0-9a-f]{7}/
         assert totals =~ "+4" and totals =~ "−4"
-        assert hd(header()) == "Working copy  vs  main"
+        assert {side(:base).label, side(:target).label} == {"main", "Your files now"}
         {:ok, context}
       end
 
@@ -72,7 +78,7 @@ defmodule Quillex.VcsChangesListSpex do
       then_ "Space on another row opens it and the list keeps the keyboard", context do
         Probes.click_element("row_pane_close")
         assert wait_until(fn -> not changes_open?() end)
-        enter!()
+        enter_branches!()
         assert child_state(:changes_pane).focused
         Probes.send_keys("down", [])
         settle()

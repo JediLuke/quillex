@@ -6,9 +6,11 @@ and `prototypes/`.*
 
 ## What is proposed
 
-One mode, **Version Control**, behind a fifth menu. In it the sidebar lists
-only the files that differ between a **base** and a **target**, and the
-selected file is shown side by side: base on the left (read-only), target on
+One mode, behind **Version Control ▸ Show File Diffs**. In it the sidebar lists the
+files that differ, or with "Show unmodified files" the whole project with those marked in
+it. A switch over the list says what is compared: **Uncommitted**, your files against the
+last commit, with a staging area and a commit box; or **Branches**, any two revisions. The
+selected file is shown side by side: the older on the left (read-only), the newer on
 the right. When the target is the working copy the right side is the ordinary
 editor and the diff follows typing. Outside the mode nothing changes and no git
 command runs.
@@ -28,6 +30,9 @@ command runs.
 | Blame is of a commit, and what is typed is laid over it by the diff | `git blame --contents` would read the history again after each pause: 2 s for 10,000 lines and 2,000 commits, against 0.2 s, most of it the wait |
 | Review ticks are kept in the settings folder, by content | Looking at a repository writes nothing to it, and a tick clears itself |
 | A bisect runs in a separate copy, and a command that could not be run judges no commit | The user's files never move, 0.15 s to the first commit and 0.13 s for each after it; and `git bisect run` blames a commit when the command's name is mistyped |
+| It opens on Uncommitted, and the choice is over the list and not in the menu | Its first user could not tell what was compared, and never found staging, which needed HEAD as the base |
+| A file is shown with all that was done since the last commit; what is staged keeps its place in another colour | A staged change used to vanish, for the left side was the index. What is staged is worked out from the three texts, so a terminal's `git add -p` shows too |
+| Only open folders are read for the whole tree | 20,000 files: 36 ms to the list, 0.4 s for the first filter on an idle machine, in a task |
 | Phase 1 reads only | Nothing can be lost by the first release |
 
 ## The order

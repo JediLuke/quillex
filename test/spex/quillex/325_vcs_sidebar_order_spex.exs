@@ -36,7 +36,7 @@ defmodule Quillex.VcsSidebarOrderSpex do
   spex "The order of the list" do
     scenario "sorting" do
       then_ "by path to begin with", context do
-        enter!()
+        enter_branches!()
         assert row_ids() == ["aaa_big.txt" | fixture_paths()]
         {:ok, context}
       end
@@ -92,7 +92,7 @@ defmodule Quillex.VcsSidebarOrderSpex do
         ScratchRepo.checkout(repo, "work")
         ScratchRepo.commit_files(repo, %{"many/1.txt" => "one\n"}, "And one more")
 
-        enter!()
+        enter_branches!()
         assert length(row_ids()) > 30
         said = Enum.join(header(), " ")
         assert said =~ "main has moved 1 commit since this branch started."

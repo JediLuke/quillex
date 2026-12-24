@@ -102,7 +102,7 @@ defmodule Quillex.VcsStagingWholeFilesSpex do
         show("notes.txt", :staged)
         press("u")
         lists!(:staged, [])
-        lists!(:untracked, ["notes.txt"])
+        assert "notes.txt" in listed(:unstaged)
         {:ok, context}
       end
 

@@ -89,6 +89,17 @@ defmodule Quillex.VCS do
               {:ok, non_neg_integer()} | {:error, :absent} | error()
 
   @doc """
+  What is directly in each of these folders in a revision, by name and in no
+  order. A folder's path ends in `/`, and the root's is empty. One that is not
+  there has nothing in it.
+  """
+  @callback folders(repo(), revspec(), folders :: [binary()]) ::
+              {:ok, %{binary() => [{name :: binary(), :folder | :file}]}} | error()
+
+  @doc "The path of every file in a revision."
+  @callback files(repo(), revspec()) :: {:ok, [binary()]} | error()
+
+  @doc """
   Who last changed each line of a file as it is in a revision, for a repository
   with the `:blame` capability. `ignore_whitespace: true` looks past changes of
   spaces, `follow_moves: true` past lines that were moved or copied.

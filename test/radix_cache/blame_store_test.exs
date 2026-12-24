@@ -17,6 +17,7 @@ defmodule Quillex.RadixCache.BlameStoreTest do
 
     on_exit(fn ->
       VcsStore.leave()
+      VcsStore.show(:uncommitted)
       VcsStore.sync()
       eventually(fn -> DiffStore.get_state().state == :none end)
 
@@ -27,6 +28,7 @@ defmodule Quillex.RadixCache.BlameStoreTest do
       ScratchRepo.cleanup(scratch)
     end)
 
+    VcsStore.show(:branches)
     VcsStore.enter(scratch.path)
     VcsStore.await_idle()
     {:ok, scratch: scratch, first: first, second: second}

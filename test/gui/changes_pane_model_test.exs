@@ -2,7 +2,8 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
   use ExUnit.Case, async: true
 
   alias Quillex.GUI.ChangesPaneModel, as: Model
-  alias Quillex.RadixCache.VcsStore
+  alias Quillex.RadixCache.TreeStore
+  alias Quillex.RadixCache.{TreeStore, VcsStore}
   alias Quillex.VCS.{Change, Error, Repo, Revision, Status}
 
   @now ~U[2026-06-10 12:00:00Z]
@@ -14,6 +15,7 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
     committed_at: ~U[2026-06-07 11:00:00Z]
   }
 
+  # A comparison of branches, and with staging/2 what is not committed yet.
   defp vcs(changes, extra \\ %{}) do
     counted = Enum.reject(changes, &is_nil(&1.added))
 
@@ -30,13 +32,23 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
         removed: Enum.sum_by(counted, & &1.removed)
       }
     })
+    |> Map.put(:showing, :branches)
     |> put_in([:comparison, :base], "main")
+    |> put_in([:comparison, :mode], :since_branching)
     |> put_in([:comparison, :left], @left)
     |> Map.merge(extra)
   end
 
   defp build(vcs, opts \\ []) do
-    Model.build(vcs, Keyword.merge([folder: "/p", columns: 40, now: @now], opts))
+    given = [folder: "/p", columns: 40, now: @now, tree: TreeStore.initial(), open: nil]
+    Model.build(vcs, Keyword.merge(given, opts))
+  end
+
+  # Of every file, with those of `folders` read.
+  defp tree(vcs, folders, opts \\ []) do
+    {found, opts} = Keyword.pop(opts, :found)
+    tree = %{folders: folders, found: found, looking?: false}
+    build(put_in(vcs.view.show_unmodified?, true), [tree: tree] ++ opts)
   end
 
   defp change(path, status \\ :modified, extra \\ %{}),
@@ -44,6 +56,16 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
 
   defp texts(model), do: Enum.map(model.header.lines, & &1.text)
   defp labels(model), do: Enum.map(model.rows, &{&1.depth, &1.label})
+
+  defp control(model, id) do
+    Enum.find_value(model.header.controls, fn
+      %{kind: :segmented, options: options} -> Enum.find(options, &(&1.id == id))
+      %{id: ^id} = picker -> picker
+      _another -> nil
+    end)
+  end
+
+  defp said(model), do: Enum.join(texts(model), " ")
 
   defp in_tree(vcs, view \\ %{}),
     do: %{vcs | view: Map.merge(vcs.view, Map.merge(%{layout: :tree}, view))}
@@ -69,41 +91,95 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
       note = {:base_moved, %{base: "main", commits: 1_412, files: 2}}
       model = build(put_in(vcs([change("a")]).comparison.note, note), columns: 200)
 
-      assert %{id: :compare_directly, tone: :warning, text: text} = Enum.at(model.header.lines, 1)
+      assert %{tone: :warning, text: text} =
+               Enum.find(model.header.lines, &(&1.id == :compare_directly))
 
       assert text ==
                "main has moved 1,412 commits since this branch started. " <>
                  "Compare directly? (2 files)"
     end
 
-    test "spells the comparison out" do
-      model =
-        build(
-          vcs([
-            change("a", :modified, %{added: 2_140, removed: 318}),
-            change("b", :added, %{added: 0, removed: 0})
-          ])
-        )
+    test "of branches: two buttons, what is asked of them, and the other question" do
+      changes = [
+        change("a", :modified, %{added: 2_140, removed: 318}),
+        change("b", :added, %{added: 0, removed: 0})
+      ]
+
+      model = build(vcs(changes), columns: 200)
 
       assert texts(model) == [
-               "Working copy  vs  main",
-               "since branching · a4465ae (3 days)",
-               "2 files  +2,140  −318",
-               "0 of 2 reviewed"
+               "What work added since it left main, uncommitted work included",
+               "left at a4465ae · 3 days",
+               "Show everything that differs",
+               "2 files  +2,140  −318"
              ]
 
-      assert Enum.map(model.header.lines, & &1.id) == [nil, :base, nil, nil]
-      # Each name leads to the choice of that side.
-      assert hd(model.header.lines).parts == [
-               {"Working copy", :target},
-               {"  vs  ", nil},
-               {"main", :base}
-             ]
-
+      assert %{active?: true} = control(model, :show_branches)
+      assert %{active?: false} = control(model, :show_uncommitted)
+      assert %{label: "main", caption: "From"} = control(model, :base)
+      assert %{label: "Your files now", beside: swap} = control(model, :target)
+      assert %{id: :swap, enabled?: false} = swap
+      assert %{id: :mode, link?: true} = Enum.at(model.header.lines, 2)
       assert model.header.close?
+
+      direct = build(put_in(vcs(changes).comparison.mode, :direct), columns: 200)
+      assert hd(texts(direct)) == "Everything that differs between main and your files"
+      assert "Show only what was added since leaving main" in texts(direct)
+
+      two = build(put_in(vcs(changes).comparison.target, "feature"), columns: 200)
+      assert hd(texts(two)) == "What feature added since it left main"
+      assert control(two, :target).beside.enabled?
     end
 
-    test "says when the comparison is direct, and why" do
+    test "of what is not committed: the branch, and the commit as git has it" do
+      line = fn status ->
+        [change("a", :modified, %{area: :unstaged})]
+        |> staging(%{status: status})
+        |> build(columns: 200)
+        |> texts()
+        |> hd()
+      end
+
+      assert line.(%Status{head: @left, branch: "work"}) ==
+               "work · since its last commit (HEAD a4465ae)"
+
+      assert line.(%Status{head: @left}) == "No branch · since commit a4465ae (HEAD)"
+      assert line.(%Status{branch: "main"}) == "main · no commits yet"
+
+      model = build(staging([]))
+      assert %{active?: true} = control(model, :show_uncommitted)
+      assert control(model, :base) == nil
+    end
+
+    test "says what is on show in place of either, and neither is lit" do
+      commit = %{
+        short: "beef123",
+        subject: "Told 4",
+        author: "Ann",
+        authored_at: ~U[2026-06-07 11:00:00Z]
+      }
+
+      back = %{commit: commit, to: %{showing: :uncommitted, over: nil, target: :working_copy}}
+      model = build(vcs([change("a")], %{over: :commit, back: back}))
+
+      assert ["‹ Back to Uncommitted", "Commit beef123, and what it changed", "Told 4" | _] =
+               texts(model)
+
+      assert hd(model.header.lines).id == :back
+      for id <- [:show_uncommitted, :show_branches], do: refute(control(model, id).active?)
+      assert control(model, :base) == nil
+
+      step = put_in(vcs([change("a")], %{over: :step}).comparison.target, "abc1234")
+      assert said(build(step)) =~ "Bisect: what commit abc1234 changed"
+    end
+
+    test "leads from the branch one is on to what is not committed" do
+      model = build(put_in(vcs([change("a")]).comparison.base, "work"), columns: 200)
+      assert %{id: :show_uncommitted, text: text} = hd(model.header.lines)
+      assert text =~ "work is the branch you are on"
+    end
+
+    test "says why the comparison can only be direct" do
       note = {:no_common_ancestor, %{base: "main", target: :working_copy}}
 
       model =
@@ -112,9 +188,9 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
         |> put_in([:comparison, :note], note)
         |> build()
 
-      text = Enum.join(texts(model), " ")
-      assert text =~ "main and this branch share no history; comparing directly"
-      assert text =~ "directly · a4465ae"
+      assert said(model) =~ "main and this branch share no history; comparing directly"
+      assert said(model) =~ "Everything that differs between main and your files"
+      refute Enum.any?(model.header.lines, &(&1.id == :mode))
       assert Enum.all?(texts(model), &(String.length(&1) <= 40)), "a sentence is wrapped, not cut"
     end
 
@@ -310,9 +386,12 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
             {%{VcsStore.initial() | active?: true, load: :loading}, "Comparing…"},
             {%{VcsStore.initial() | active?: true, availability: :no_repository},
              "No repository found at /p"},
-            {vcs([]), "No differences between the working copy and main."},
-            {vcs([], %{status: %Status{}, comparison: VcsStore.initial().comparison}),
-             "This repository has no commits yet, so there is nothing to compare with."}
+            {vcs([]), "No differences between your files and main."},
+            {vcs([], %{
+               status: %Status{branch: "main"},
+               showing: :uncommitted,
+               comparison: VcsStore.initial().comparison
+             }), "This repository has no commits yet, so there is nothing to compare with."}
           ],
           do: assert(build(vcs).empty.text == expected)
     end
@@ -342,8 +421,12 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
   end
 
   test "the model is one the pane accepts" do
-    model = ["a", "lib/b"] |> Enum.map(&change/1) |> vcs() |> in_tree() |> build()
+    vcs = ["a", "lib/b"] |> Enum.map(&change/1) |> vcs()
+    accepted(tree(vcs, %{"" => [{"c", :file}]}), 4)
+    accepted(vcs |> in_tree() |> build(), 3)
+  end
 
+  defp accepted(model, count) do
     state =
       ScenicWidgets.RowPane.State.new(%{
         id: :p,
@@ -351,7 +434,7 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
         model: model
       })
 
-    assert ScenicWidgets.RowPane.State.row_count(state) == 3
+    assert ScenicWidgets.RowPane.State.row_count(state) == count
   end
 
   describe "going through the files" do
@@ -380,7 +463,7 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
 
   describe "against the last commit" do
     defp staging(changes, extra \\ %{}) do
-      vcs(changes, Map.merge(%{staging: %{index: 1}}, extra))
+      vcs(changes, Map.merge(%{staging: %{index: 1}, showing: :uncommitted}, extra))
       |> put_in([:comparison, :base], "HEAD")
     end
 
@@ -396,20 +479,39 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
        ]}
     end
 
-    test "there is a section for each kind, and none that is empty", %{changes: changes} do
+    test "there is what is staged and what is not, untracked files with it", %{changes: changes} do
       assert ids(staging(changes)) == [
                {:section, :staged},
                {:staged, "lib/a.ex"},
                {:section, :unstaged},
                {:unstaged, "lib/a.ex"},
                {:unstaged, "lib/b/c.ex"},
-               {:section, :untracked},
                {:unstaged, "new"}
              ]
+    end
 
-      assert ids(staging(tl(changes))) |> hd() == {:section, :unstaged}
-      assert "last commit · a4465ae (3 days)" in texts(build(staging(changes)))
-      assert build(staging([])).empty.text =~ "Nothing to commit"
+    test "both places are always there, and an empty one says what it is for", %{
+      changes: changes
+    } do
+      assert [_staged, note, {:section, :unstaged} | _] = ids(staging(tl(changes)))
+      assert note == {:note, :staged}
+
+      rows = fn vcs ->
+        for %{kind: :note} = row <- build(vcs).rows, do: {row.label, row.sublabel}
+      end
+
+      assert [{"Nothing staged yet", how}] = rows.(staging(tl(changes)))
+      assert how =~ "+"
+      assert [{"No other changes", _}] = rows.(staging([hd(changes)]))
+      assert [{"Nothing staged yet", _}, {"No changes", _}] = rows.(staging([]))
+      # Two rows of one line in a tree, where no row has two.
+      assert [{_, nil}, {_, nil}] = rows.(in_tree(staging([hd(changes)])))
+      # What is only hidden is not said to be missing; and a filter that finds
+      # nothing at all says that once.
+      filtered = staging(changes)
+      assert [{"Nothing to show here", _}] = rows.(put_in(filtered.view.filter, "c.ex"))
+      assert build(put_in(filtered.view.filter, "zzz")).rows == []
+      assert Model.order(staging([])) == []
     end
 
     test "each row's buttons are what can be done there", %{changes: changes} do
@@ -420,6 +522,7 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
       assert buttons[{:section, :unstaged}] == [:stage]
       assert buttons[{:staged, "lib/a.ex"}] == [:unstage]
       assert buttons[{:unstaged, "new"}] == [:discard, :stage]
+      assert build(staging(changes)).actions == :always
       assert Enum.all?(build(vcs([change("a")])).rows, &(&1.actions == []))
     end
 
@@ -436,7 +539,7 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
 
       paths = fn id -> Enum.map(Model.changes_of(tree, id), &{&1.area, &1.path}) end
       assert paths.({:unstaged, "lib/"}) == [unstaged: "lib/a.ex", unstaged: "lib/b/c.ex"]
-      assert paths.({:section, :untracked}) == [unstaged: "new"]
+      assert length(paths.({:section, :unstaged})) == 3
       assert paths.({:staged, "lib/a.ex"}) == [staged: "lib/a.ex"]
       # Only what a filter leaves on show.
       filtered = put_in(vcs.view.filter, "c.ex")
@@ -467,7 +570,17 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
       ]
 
       reviews = %{{nil, "a.ex"} => :reviewed, {nil, "lib/b.ex"} => :changed}
-      {:ok, vcs: vcs(changes, %{reviews: reviews})}
+      vcs = vcs(changes, %{reviews: reviews})
+      {:ok, vcs: put_in(vcs.view.checklist?, true)}
+    end
+
+    test "with the checklist off there is nothing of it", %{vcs: vcs} do
+      vcs = %{vcs | view: %{vcs.view | checklist?: false, hide_reviewed?: true}}
+      model = build(vcs)
+      assert Enum.map(model.rows, & &1.check) == [nil, nil, nil, nil]
+      refute said(model) =~ "reviewed"
+      assert Enum.map(model.rows, & &1.sublabel) == [nil, "lib", "lib", "sub"]
+      assert Model.next_unreviewed(vcs) == nil
     end
 
     test "each file has a box, and one that has changed since says so", %{vcs: vcs} do
@@ -520,6 +633,110 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
       # What was typed is the reason, if it matches nothing.
       vcs = put_in(vcs.view.filter, "zzz")
       assert build(vcs).empty.action.id == :clear_filter
+    end
+  end
+
+  describe "every file" do
+    @folders %{
+      "" => [{"docs", :folder}, {"lib", :folder}, {"b.txt", :file}, {"A.txt", :file}],
+      "lib/" => [{"gui", :folder}, {"a.ex", :file}, {"z.ex", :file}]
+    }
+
+    test "has the changes in their places, folders first, and opens to them" do
+      changes = [change("lib/a.ex"), change("old/gone.ex", :deleted), change("b.txt")]
+      model = vcs(changes) |> tree(@folders)
+
+      assert labels(model) == [
+               {0, "docs"},
+               {0, "lib"},
+               {1, "gui"},
+               {1, "a.ex"},
+               {1, "z.ex"},
+               {0, "old"},
+               {1, "gone.ex"},
+               {0, "A.txt"},
+               {0, "b.txt"}
+             ]
+
+      rows = Map.new(model.rows, &{&1.id, &1})
+      assert rows["lib/"].trailing == [%{text: "1", tone: :changed}]
+      assert rows["docs/"].trailing == [] and not rows["docs/"].expanded?
+      assert rows["old/gone.ex"].struck?
+      assert %{badge: %{text: "M"}} = rows["lib/a.ex"]
+      assert %{badge: nil, trailing: [], actions: []} = rows["lib/z.ex"]
+      assert [%{id: :show_unmodified, on?: true}] = model.header.toggles
+      assert model.header.buttons == []
+    end
+
+    test "opens a folder without changes when asked, and shuts one with them" do
+      vcs = put_in(vcs([change("lib/a.ex")]).view.show_unmodified?, true)
+      assert Model.open_folders(vcs) == ["lib/"]
+      assert {:opened, opened} = Model.toggle(vcs, "docs/")
+      assert {:collapsed, collapsed} = Model.toggle(vcs, "lib/")
+      vcs = %{vcs | view: %{vcs.view | opened: opened, collapsed: collapsed}}
+      assert Model.open_folders(vcs) == ["docs/"]
+      assert {:opened, empty} = Model.toggle(vcs, "docs/")
+      assert MapSet.size(empty) == 0
+
+      # Not among the changes alone: there every folder has one.
+      assert {:collapsed, _} =
+               put_in(vcs.view.show_unmodified?, false) |> Model.toggle("docs/")
+    end
+
+    test "says of a file that is staged that it is, and leads to what is" do
+      vcs =
+        staging([
+          change("b.txt", :modified, %{area: :staged}),
+          change("lib/a.ex", :modified, %{area: :unstaged})
+        ])
+
+      model = tree(vcs, @folders)
+      assert [%{id: {:section, :staged}}, %{id: {:staged, "b.txt"}} | below] = model.rows
+      assert [%{id: {:section, :unstaged}} | _] = below
+      row = Enum.find(below, &(&1.id == {:unstaged, "b.txt"}))
+      assert %{badge: nil, trailing: [%{text: "staged"}], actions: []} = row
+
+      vcs = put_in(vcs.view.show_unmodified?, true)
+      assert {:staged, %{path: "b.txt"}} = Model.unmodified(vcs, {:unstaged, "b.txt"})
+      assert Model.unmodified(vcs, {:unstaged, "A.txt"}) == {:file, "A.txt"}
+      assert Model.unmodified(vcs, {:unstaged, "lib/a.ex"}) == nil
+      assert Model.unmodified(vcs, {:unstaged, "docs/"}) == nil
+    end
+
+    test "goes through the changes in the order they are in there" do
+      changes = for path <- ["a.txt", "B.txt", "lib/z.ex", "lib/Y.ex"], do: change(path)
+      vcs = put_in(vcs(changes).view.show_unmodified?, true)
+      assert Model.order(vcs) == ["lib/Y.ex", "lib/z.ex", "a.txt", "B.txt"]
+    end
+
+    test "is narrowed to what was found, and says when that is not all" do
+      vcs = put_in(vcs([change("lib/a.ex"), change("b.txt")]).view.filter, "a")
+      found = %{filter: "a", paths: ["docs/deep/a.md", "A.txt"], more?: true}
+      model = tree(vcs, @folders, found: found)
+
+      assert Enum.map(model.rows, & &1.id) ==
+               [
+                 "docs/",
+                 "docs/deep/",
+                 "docs/deep/a.md",
+                 "lib/",
+                 "lib/a.ex",
+                 "A.txt",
+                 {:note, :found}
+               ]
+
+      none =
+        tree(put_in(vcs.view.filter, "q"), @folders, found: %{found | paths: [], more?: false})
+
+      assert none.empty.text == "No file matches 'q'."
+    end
+
+    test "lights the file in the editor" do
+      vcs = %{vcs([change("lib/a.ex")]) | selected: "lib/a.ex"}
+      assert tree(vcs, @folders).selected_id == "lib/a.ex"
+      assert tree(vcs, @folders, open: "A.txt").selected_id == "A.txt"
+      assert tree(vcs, @folders, open: "lib/a.ex").selected_id == "lib/a.ex"
+      assert build(vcs, open: "A.txt").selected_id == "lib/a.ex"
     end
   end
 end

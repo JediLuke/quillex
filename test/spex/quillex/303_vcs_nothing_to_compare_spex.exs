@@ -39,7 +39,6 @@ defmodule Quillex.VcsNothingToCompareSpex do
         assert sentence() =~ "No repository found at"
         open_menu()
         assert menu_item(:vcs, "vcs_no_repository") != nil
-        refute menu_item(:vcs, "vcs_mode").enabled?
         ScenicMcp.Probes.send_keys("escape", [])
         assert wait_until(fn -> child_state(:icon_menu).active_menu == nil end)
         settle()
@@ -49,7 +48,7 @@ defmodule Quillex.VcsNothingToCompareSpex do
 
       then_ "a repository with no branch to compare with", context do
         use_project(context.fresh.path)
-        enter!()
+        enter_branches!()
         assert VcsStore.get_state().comparison.base == nil
         assert Enum.join(header(), " ") =~ "No base chosen. Pick what to compare against."
         leave!()
@@ -65,6 +64,7 @@ defmodule Quillex.VcsNothingToCompareSpex do
         assert Enum.join(header(), " ") =~ "no-such-branch"
         VcsStore.set_base("main")
         assert wait_until(fn -> row_ids() == fixture_paths() end)
+        VcsStore.show(:uncommitted)
         settle()
         leave!()
         {:ok, context}
@@ -96,7 +96,7 @@ defmodule Quillex.VcsNothingToCompareSpex do
         Application.delete_env(:quillex, :git_executable)
         use_project(context.scratch.path)
         enter!()
-        assert row_ids() == fixture_paths()
+        assert listed(:unstaged) == ["notes.txt"]
         leave!()
         {:ok, context}
       end

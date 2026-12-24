@@ -41,7 +41,7 @@ defmodule Quillex.VcsSplitSpex do
       end
 
       when_ "the mode is entered", context do
-        enter!()
+        enter_branches!()
         await_split!("lib/calc.ex")
         {:ok, context}
       end
@@ -60,10 +60,10 @@ defmodule Quillex.VcsSplitSpex do
 
       then_ "each header says what is under it", context do
         base = String.slice(ScratchRepo.git!(context.scratch, ["rev-parse", "main"]), 0, 7)
-        assert says(:base_header) == "#{base} · main (since branching)"
-        assert says(:working_header) =~ "Working copy · calc.ex"
-        assert Query.text_visible?("(since branching)")
-        assert Query.text_visible?("Working copy")
+        assert says(:base_header) == "main, where your work branched off (#{base})"
+        assert says(:working_header) =~ "Your file · calc.ex"
+        assert Query.text_visible?("where your work branched off")
+        assert Query.text_visible?("Your file · calc.ex")
         {:ok, context}
       end
 
@@ -140,7 +140,7 @@ defmodule Quillex.VcsSplitSpex do
         settle()
         assert base().lines == ["a", "b", "c", ""]
         assert base().decorations.marks == %{1 => "−", 2 => "−", 3 => "−"}
-        assert Query.text_visible?("Deleted in the working copy")
+        assert Query.text_visible?("You deleted this file")
         assert says(:working_header) =~ "unused.ex"
         # The document underneath is out of sight, so it must not be typed into.
         refute working().focused

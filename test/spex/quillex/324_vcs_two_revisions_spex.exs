@@ -57,16 +57,16 @@ defmodule Quillex.VcsTwoRevisionsSpex do
   spex "Two branches, neither of them checked out" do
     scenario "choosing the other side" do
       given_ "the working copy against main, with a file in a tab", context do
-        enter!()
+        enter_branches!()
         show!("lib/calc.ex")
         {:ok, context}
       end
 
-      then_ "the menu names the target, and its own dialog has the working copy first", context do
-        open_menu()
-        assert menu_item(:vcs, "vcs_target").label =~ "Working copy"
-        refute menu_item(:vcs, "vcs_swap_sides").enabled?
-        Probes.click_element("icon_menu_vcs_vcs_target")
+      then_ "the button names the target, and its own dialog has the working copy first",
+            context do
+        assert side(:target).label == "Your files now"
+        refute side(:target).beside.enabled?
+        Probes.click_element("row_pane_header_target")
 
         assert wait_until(fn ->
                  picker() != nil and match?({:ok, _}, VcsStore.get_state().refs)
@@ -89,7 +89,8 @@ defmodule Quillex.VcsTwoRevisionsSpex do
         assert wait_until(fn -> row_ids() == ["both.ex", "gone.txt", "new.txt"] end),
                inspect(row_ids())
 
-        assert Enum.join(header(), " ") =~ "two  vs  one"
+        assert {side(:base).label, side(:target).label} == {"one", "two"}
+        assert hd(header()) =~ "Everything that differs"
         {:ok, context}
       end
     end
@@ -100,8 +101,8 @@ defmodule Quillex.VcsTwoRevisionsSpex do
         assert lines(base()) == ["def a, do: 1", "same"]
         assert lines(working()) == ["def a, do: 2", "same", "more"]
         assert working().decorations.ranges == %{1 => [{11, 12, :changed}]}
-        assert says(:base_header) =~ "one (directly)"
-        assert says(:working_header) =~ ~r/^[0-9a-f]{7,} · two · both.ex/
+        assert says(:base_header) =~ ~r/^one \([0-9a-f]{7}\)$/
+        assert says(:working_header) =~ ~r/^two \([0-9a-f]{7}\) · both.ex/
         assert wait_until(fn -> is_map(working().highlights) and is_map(base().highlights) end)
         refute File.exists?(ScratchRepo.path(context.scratch, "both.ex"))
         {:ok, context}
@@ -136,12 +137,11 @@ defmodule Quillex.VcsTwoRevisionsSpex do
 
     scenario "swapping the sides" do
       then_ "what was added is removed, and what was gone is there", context do
-        open_menu()
-        assert menu_item(:vcs, "vcs_swap_sides").enabled?
-        Probes.click_element("icon_menu_vcs_vcs_swap_sides")
+        assert side(:target).beside.enabled?
+        Probes.click_element("row_pane_header_swap")
         assert wait_until(fn -> VcsStore.get_state().comparison.target == "one" end)
         settle()
-        assert Enum.join(header(), " ") =~ "one  vs  two"
+        assert {side(:base).label, side(:target).label} == {"two", "one"}
         await_split!("gone.txt")
         assert says(:base_header) == "Not in two"
         show!("both.ex")

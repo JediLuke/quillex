@@ -883,3 +883,110 @@ pictures are of that display.
 green. The first round before those had one failure, spex 352, which was the moved caret
 above; the rounds were begun again after its repair. `mix test` has its three known
 failures, the widget library its six.
+
+### 2026-12-23: After the first use
+
+The first user of the mode could not tell what was being compared, never found staging,
+and wanted the whole project in the list. `DESIGN.md` 4 to 6 and 8 have the result.
+
+**What works, and the spex that shows it**
+
+| Spex | What |
+|---|---|
+| 370 | "Show File Diffs" lands on Uncommitted in a repository with an upstream, a main branch and `origin/HEAD`, on a feature branch; the line names the branch and HEAD's id; the switch to Branches and back, each side as it was left; HEAD picked as the base goes to Uncommitted, the current branch's name leads there; a detached HEAD, and no commits |
+| 371 | The staging area is there before anything is staged and says how to fill it; the buttons are in sight with no pointer on them; a file, a folder and everything go up and down again; from Branches the switch leads to it |
+| 372 | The review checklist is off: no boxes, no count, no menu rows, dead keys; on again the ticks are there |
+| 373 | One of three changes staged with its button: it changes colour in place, the caret stays, the commit from the box has that one and no other, the other two are still there. The same for selected lines. An index changed from outside is shown as it is. What is under Staged is what will be committed |
+| 374 | "Show unmodified files" in Uncommitted and between two branches: order, letters, counts, a deleted file in its place, folders read as they are opened, a filter that finds files in shut ones, a file that is not changed on its own, the next changed file, files that come and go |
+| 375 | What that costs in 20,000 files |
+| 318 | Typing with half of a comparison staged, beside what it measured before |
+| 376 | The pictures |
+
+![Nothing staged](images/uncommitted_alchemical_dark.png)
+![Nothing staged, High Contrast](images/uncommitted_high_contrast.png)
+![Some staged](images/staging_alchemical_dark.png)
+![Some staged, High Contrast](images/staging_high_contrast.png)
+![A file with a staged change](images/staged_sections_alchemical_dark.png)
+![The same, High Contrast](images/staged_sections_high_contrast.png)
+![Every file](images/every_file_alchemical_dark.png)
+![Every file, High Contrast](images/every_file_high_contrast.png)
+![Branches](images/branches_alchemical_dark.png)
+![Branches, High Contrast](images/branches_high_contrast.png)
+![The menu](images/menu_alchemical_dark.png)
+![The menu, High Contrast](images/menu_high_contrast.png)
+![The narrowest sidebar](images/narrow_alchemical_dark.png)
+![The same, High Contrast](images/narrow_high_contrast.png)
+![The narrowest, every file](images/narrow_every_file_alchemical_dark.png)
+![The same, High Contrast](images/narrow_every_file_high_contrast.png)
+![The narrowest, Branches](images/narrow_branches_alchemical_dark.png)
+![The same, High Contrast](images/narrow_branches_high_contrast.png)
+
+Pictures further up are of the list as it was then. Looking at the new ones led to three
+repairs, all in the narrowest sidebar: the Commit button lay over "Amend"; names were cut
+to two or three letters, or to none in a tree, by the buttons beside them; and the two
+sections of a tree had two orders.
+
+**What it costs** (this machine, virtual display; the first figures from a spex run alone)
+
+| | |
+|---|---|
+| The tree of 20,000 files, 19 folders of 100 open | 36 ms; the scene never busy for more than 15 ms |
+| A folder of 1,000 opened as well | 54 ms; 19 ms |
+| The first letters of a filter, with the walk of all of it | 408 ms, and up to 1.8 s with three other editors under test; 7 ms |
+| The next letters | 11 ms |
+| A key in 5,000 lines with 80 changes: alone, compared, half of it staged | 13.7, 18.3, 16.0 ms (median) |
+| Enter until the marks have followed: compared, half of it staged | 84, 81 ms (median). The budget is 100; in three more runs the slowest of 15 was 94 to 106, with nothing staged as well |
+
+**Decisions**
+
+| Decision | Why |
+|---|---|
+| Settings of the list last by "Save Settings as Default", as all others do | A second way to keep settings would surprise. A base saved by the old version is not read |
+| The current branch's name as the base leads to Uncommitted and does not switch there | It may be the first half of another question |
+| The row under Staged shows what will be committed, the one under Changes everything | Each answers one question exactly, and the header says which |
+| A change is staged by lines that are the same, not by a record of clicks | It is right after `git add -p`, an outside commit or a restart |
+| "Partly staged" has `+` and `−` between the panes, and `↺` only by its key | Three buttons do not fit, and that one loses work |
+| Discard still goes back to what is staged, Revert This Change to the last commit | Discard is git's own; Revert goes to the text on the left, and that is the last commit's now |
+| No dragging between the sections | `RowPane` has none, and `SideNav`'s is made for moving files on disk |
+| With every file on, a file that is all staged is also in the tree, marked "staged" | It is part of the project; its row leads to the one above |
+
+**Mended on the way**
+
+- Next and Previous Changed File, by key or menu, brought the whole window down when the
+  list had sections. It was so since phase 1a's part 2 met phase 2's sections; no spex
+  had pressed those keys there. Found by 374.
+- Undo Discard asked for a second time before the first was done killed `VcsStore`. It says
+  that there is none now.
+- Enter in the picker of a base chose a name that began like the one typed, though that
+  one was there.
+- `mix compile --warnings-as-errors` failed on a test helper's use of `Quillex.VCS.Trust`.
+
+**Missing**
+
+- Dragging, as above. Staging from a Branches comparison: the switch is the way.
+- All of phases 3 and 4's "Missing".
+
+**Known limits**
+
+- A file taken out of the index and still there (`git rm --cached`) is shown as all
+  staged for removal and all new.
+- Names of files that are not text cannot be opened, in the whole tree as in the list.
+- With every file on, a file or folder that is made shows within two seconds.
+- "Sorted by" has no effect while every file is shown.
+- `✓` is drawn by the editor's font as something nearer to a root sign.
+
+**How it was tested first.** Seen to fail before their code: spex 370 to 373, step by step;
+the unit tests of `Diff.Staged`; the second Undo Discard. Spex 374 was written before its
+code and first run after it: its failures then were the crash of Next Changed File, the
+missing listing of a revision's root, and a revision that could be typed in. Written
+after the code: 375 and 376, `TreeStore`'s unit tests, the widget library's parts of this
+(`RowPane`'s header, buttons and notes, `MarginActions`, `OverviewStrip`), and the
+picker's exact names.
+
+**Not tested:** macOS; a real mouse and a person's typing; the four other themes by eye
+(their colours are held to distances and contrasts by `palette_test.exs`); a slow or
+network disk under "Show unmodified files"; the whole spex suite.
+
+**Regressions.** All 46 vcs spex files three times in a row, and once more with 01, 04, 10,
+13, 31, 32, 33, 37, 41, 45, 47, 53, 67, 69, 82, 88, 89, 145 and 246, all green. `mix test`
+has its three known failures, the widget library its six.

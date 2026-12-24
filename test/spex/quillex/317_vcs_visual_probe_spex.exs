@@ -81,8 +81,6 @@ defmodule Quillex.VcsVisualProbeSpex do
     scenario "in three themes" do
       then_ "every changed line has a mark, and is pictured", context do
         enter!()
-        Quillex.RadixCache.VcsStore.set_base("HEAD")
-        settle()
         show!("lib/greeter.ex")
         marks = Map.values(working().decorations.marks) ++ Map.values(base().decorations.marks)
         assert Enum.sort(Enum.uniq(marks)) == Enum.sort(["+", "−", "~"])
@@ -102,13 +100,14 @@ defmodule Quillex.VcsVisualProbeSpex do
       then_ "so is the picker, and a file that cannot be shown", context do
         ViewStore.set_theme(:alchemical_dark)
         assert wait_until(fn -> root_state().theme == :alchemical_dark end)
+        Quillex.RadixCache.VcsStore.show(:branches)
+        settle()
         Probes.click_element("row_pane_header_base")
         assert wait_until(fn -> child_state(:base_picker) != nil end)
         settle()
         picture("317_picker")
         Probes.send_keys("escape", [])
         assert wait_until(fn -> child_state(:base_picker) == nil end)
-        Quillex.RadixCache.VcsStore.set_base("main")
         settle()
         click_row("logo.bin")
         assert wait_until(fn -> match?({:message, _}, root_state().compare) end)

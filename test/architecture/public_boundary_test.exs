@@ -15,6 +15,7 @@ defmodule Quillex.PublicBoundaryTest do
     "Elixir.RadixCache.DiffStore",
     "Elixir.RadixCache.BlameStore",
     "Elixir.RadixCache.BisectStore",
+    "Elixir.RadixCache.TreeStore",
     "Elixir.GUI.Palette",
     "Elixir.GUI.Theme",
     "Elixir.GUI.SearchPaneModel",
