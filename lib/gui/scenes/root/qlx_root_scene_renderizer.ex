@@ -56,6 +56,37 @@ defmodule Quillex.RootScene.Renderizer do
   # with a menu open or a dialog up, is never drawn over them.
   @comparison_layer :comparison_layer
 
+  # The two edges that can be dragged, by a pill on each: the ids of its parts,
+  # and what in the state says that it is lit or held.
+  @file_nav_pill %{
+    group: :file_nav_resize_handle_group,
+    handle: :file_nav_resize_handle,
+    bubble: :file_nav_resize_bubble,
+    arrow: [
+      file_nav_resize_arrow_shaft: {{9, 14}, {23, 14}},
+      file_nav_resize_arrow_left_up: {{9, 14}, {13, 10}},
+      file_nav_resize_arrow_left_down: {{9, 14}, {13, 18}},
+      file_nav_resize_arrow_right_up: {{23, 14}, {19, 10}},
+      file_nav_resize_arrow_right_down: {{23, 14}, {19, 18}}
+    ],
+    hovered?: :file_nav_resize_hovered,
+    dragging?: :file_nav_resizing
+  }
+  @split_pill %{
+    group: :split_handle_group,
+    handle: :split_handle,
+    bubble: :split_bubble,
+    arrow: [
+      split_arrow_shaft: {{9, 14}, {23, 14}},
+      split_arrow_left_up: {{9, 14}, {13, 10}},
+      split_arrow_left_down: {{9, 14}, {13, 18}},
+      split_arrow_right_up: {{23, 14}, {19, 10}},
+      split_arrow_right_down: {{23, 14}, {19, 18}}
+    ],
+    hovered?: :split_hovered,
+    dragging?: :split_resizing
+  }
+
   # Guard: no frame means we cannot lay out components yet.  This happens during
   # process startup or in unit-test contexts where a bare state struct (frame: nil)
   # is passed.  Return the graph unchanged so callers don't crash.
@@ -305,6 +336,7 @@ defmodule Quillex.RootScene.Renderizer do
       editor_sides(
         state.compare,
         editor,
+        state.diff_split,
         scaled(@comparison_header_height, state),
         scaled(@overview_width, state),
         if(margin_actions(state) == [], do: 0, else: scaled(@margin_width, state))
@@ -337,16 +369,17 @@ defmodule Quillex.RootScene.Renderizer do
     cover: nil
   }
 
-  defp editor_sides(:off, editor, _header, _strip, _margin),
+  defp editor_sides(:off, editor, _split, _header, _strip, _margin),
     do: Map.put(@no_sides, :buffer_pane, editor)
 
-  # The two sides are equally wide, whatever stands beside them or between.
-  defp editor_sides(compare, editor, header, strip, margin) do
+  # What stands beside the two sides or between them is taken off first: the
+  # left one has `split` thousandths of the rest.
+  defp editor_sides(compare, editor, split, header, strip, margin) do
     strip = if compare == :both, do: strip, else: 0
-    half = div(trunc(editor.size.width) - strip - margin, 2)
+    left = left_width(trunc(editor.size.width) - strip - margin, split)
     [headers, panes] = Widgex.Frame.v_split(editor, px: header)
-    [base_header, working_header] = Widgex.Frame.h_split(headers, px: half)
-    [base_pane, buffer_pane] = Widgex.Frame.h_split(panes, px: half)
+    [base_header, working_header] = Widgex.Frame.h_split(headers, px: left)
+    [base_pane, buffer_pane] = Widgex.Frame.h_split(panes, px: left)
 
     sides = %{
       base_pane: base_pane,
@@ -376,6 +409,26 @@ defmodule Quillex.RootScene.Renderizer do
       {:message, _} ->
         Map.merge(@no_sides, %{buffer_pane: buffer_pane, cover: editor})
     end
+  end
+
+  # Neither side is ever narrower than this, unless there is no room for two.
+  @side_min_width 160
+
+  defp left_width(both, split) do
+    least = min(@side_min_width, div(both, 2))
+    (both * split) |> div(1000) |> max(least) |> min(both - least)
+  end
+
+  @doc """
+  The left side's share of a comparison, in thousandths, that puts the
+  partition at `x` of the window.
+  """
+  def split_at(state, x) do
+    %{editor: editor, base_pane: left, buffer_pane: right} = editor_layout(state)
+    range = Quillex.RadixCache.ViewStore.diff_split_range()
+    between = right.pin.x - left.pin.x - left.size.width
+    share = (x - between / 2 - editor.pin.x) * 1000 / (left.size.width + right.size.width)
+    share |> round() |> max(range.first) |> min(range.last)
   end
 
   # Push changed editor settings into the LIVE buffer pane instead of
@@ -548,6 +601,23 @@ defmodule Quillex.RootScene.Renderizer do
     |> render_margin(scene, state, layout.margin)
     |> render_overview(scene, state, layout.overview)
     |> render_cover(state, layout.cover)
+    |> render_split_pill(state, layout)
+  end
+
+  # Last in the layer, so over both sides and what is between them, and under
+  # every menu and dialog. As high as the sidebar's pill.
+  defp render_split_pill(graph, state, layout) do
+    graph = Scenic.Graph.delete(graph, @split_pill.group)
+
+    if layout.base_pane == nil do
+      graph
+    else
+      %{base_pane: left, buffer_pane: pane, cover: cover} = layout
+      right = cover || pane
+      x = (left.pin.x + left.size.width + right.pin.x) / 2
+      at = {x, pill_height(layout.side_pane || layout.editor)}
+      Scenic.Graph.add_to(graph, @comparison_layer, &draw_pill(&1, @split_pill, at, state))
+    end
   end
 
   defp render_commit_box(graph, _scene, _state, nil), do: Scenic.Graph.delete(graph, :commit_box)
@@ -1361,19 +1431,29 @@ defmodule Quillex.RootScene.Renderizer do
        do: graph
 
   defp maybe_create_file_nav_resize_handle(graph, state, %Widgex.Frame{} = frame) do
+    at = {frame.pin.x + frame.size.width, pill_height(frame)}
+    draw_pill(graph, @file_nav_pill, at, state)
+  end
+
+  @doc "How far down the window the sidebar's pill is."
+  def file_nav_pill_height(state), do: pill_height(editor_layout(state).side_pane)
+
+  defp pill_height(frame), do: frame.pin.y + frame.size.height * 0.9
+
+  # A round button with arrows to both sides, the middle of it at `{x, y}`:
+  # Scenic cannot change the pointer over an edge that can be dragged.
+  defp draw_pill(graph, ids, {x, y}, state) do
     # No taller than the drawn bubble (28 while dragged): the pill sits on the
     # tree's scrollbar column, and an invisible margin above and below it took
     # presses on the visible thumb, so the drag resized the sidebar (QA B-250).
-    hit_width = 32
-    hit_height = 28
-    bubble_size = if state.file_nav_resizing, do: 28, else: 24
-    boundary_x = frame.pin.x + frame.size.width
-    center_y = frame.pin.y + frame.size.height * 0.9
+    {hit_width, hit_height} = {32, 28}
+    dragging? = Map.fetch!(state, ids.dragging?)
+    bubble_size = if dragging?, do: 28, else: 24
 
     handle_state =
       cond do
-        state.file_nav_resizing -> :dragging
-        state.file_nav_resize_hovered -> :hovered
+        dragging? -> :dragging
+        Map.fetch!(state, ids.hovered?) -> :hovered
         true -> :idle
       end
 
@@ -1384,24 +1464,24 @@ defmodule Quillex.RootScene.Renderizer do
       fn g ->
         g
         |> rect({hit_width, hit_height},
-          id: :file_nav_resize_handle,
+          id: ids.handle,
           fill: {:color, {0, 0, 0, 0}},
           input: [:cursor_pos, :cursor_button]
         )
         |> rrect({bubble_size, bubble_size, bubble_size / 2},
-          id: :file_nav_resize_bubble,
+          id: ids.bubble,
           fill: fill,
           stroke: {1, stroke},
           translate: {(hit_width - bubble_size) / 2, (hit_height - bubble_size) / 2}
         )
-        |> line({{9, 14}, {23, 14}}, id: :file_nav_resize_arrow_shaft, stroke: {2, arrow})
-        |> line({{9, 14}, {13, 10}}, id: :file_nav_resize_arrow_left_up, stroke: {2, arrow})
-        |> line({{9, 14}, {13, 18}}, id: :file_nav_resize_arrow_left_down, stroke: {2, arrow})
-        |> line({{23, 14}, {19, 10}}, id: :file_nav_resize_arrow_right_up, stroke: {2, arrow})
-        |> line({{23, 14}, {19, 18}}, id: :file_nav_resize_arrow_right_down, stroke: {2, arrow})
+        |> then(fn g ->
+          Enum.reduce(ids.arrow, g, fn {id, line}, g ->
+            line(g, line, id: id, stroke: {2, arrow})
+          end)
+        end)
       end,
-      id: :file_nav_resize_handle_group,
-      translate: {boundary_x - hit_width / 2, center_y - hit_height / 2}
+      id: ids.group,
+      translate: {x - hit_width / 2, y - hit_height / 2}
     )
   end
 
@@ -1417,35 +1497,26 @@ defmodule Quillex.RootScene.Renderizer do
     end
   end
 
-  # A modal leaves the pill where it is in the graph (above), so one lit by
+  # A modal leaves a pill where it is in the graph (above), so one lit by
   # a pointer resting on it when a modal opened from the keyboard stayed lit
   # under the backdrop (QA B-252). The root scene recolours it idle in place
-  # as the modal opens; the state keeps the hover, so the pill lights again
-  # when the modal closes. A no-op when the pill is not drawn.
+  # as the modal opens. A no-op when the pill is not drawn.
   @doc false
-  def idle_file_nav_resize_handle(graph, state) do
+  def idle_pills(graph, state) do
     {fill, stroke, arrow} = Quillex.GUI.Palette.handle_colors(palette(state), :idle)
 
-    graph =
-      Scenic.Graph.modify(graph, :file_nav_resize_bubble, fn primitive ->
-        primitive
-        |> Scenic.Primitive.put_style(:fill, fill)
-        |> Scenic.Primitive.put_style(:stroke, {1, stroke})
-      end)
+    Enum.reduce([@file_nav_pill, @split_pill], graph, fn ids, graph ->
+      graph =
+        Scenic.Graph.modify(graph, ids.bubble, fn primitive ->
+          primitive
+          |> Scenic.Primitive.put_style(:fill, fill)
+          |> Scenic.Primitive.put_style(:stroke, {1, stroke})
+        end)
 
-    Enum.reduce(
-      [
-        :file_nav_resize_arrow_shaft,
-        :file_nav_resize_arrow_left_up,
-        :file_nav_resize_arrow_left_down,
-        :file_nav_resize_arrow_right_up,
-        :file_nav_resize_arrow_right_down
-      ],
-      graph,
-      fn id, graph ->
+      Enum.reduce(ids.arrow, graph, fn {id, _line}, graph ->
         Scenic.Graph.modify(graph, id, &Scenic.Primitive.put_style(&1, :stroke, {2, arrow}))
-      end
-    )
+      end)
+    end)
   end
 
   # Create status bar (transient notification strip at bottom of content area)

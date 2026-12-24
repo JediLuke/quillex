@@ -120,6 +120,7 @@ defmodule Quillex.TestHelpers.AppReset do
     Quillex.RadixCache.ViewStore.set_current_line_highlight(false)
     Quillex.RadixCache.ViewStore.set_current_column_highlight(false)
     Quillex.RadixCache.ViewStore.set_file_nav_width(250)
+    Quillex.RadixCache.ViewStore.set_diff_split(500)
     Quillex.RadixCache.ViewStore.set_theme(:alchemical_dark)
 
     :ok

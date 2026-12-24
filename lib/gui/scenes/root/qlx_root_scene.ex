@@ -34,6 +34,8 @@ defmodule Quillex.RootScene do
   # The widest dropdown the IconMenu draws (its default dropdown_max_width).
   @dropdown_max_width 420
 
+  @double_click_ms 400
+  @drag_slop 3
   @file_nav_collapse_threshold 110
   @file_nav_min_width 160
   @file_nav_max_width 800
@@ -884,6 +886,58 @@ defmodule Quillex.RootScene do
     {:noreply, new_scene}
   end
 
+  # The partition of a comparison, dragged in the same way: the sides follow
+  # while it is held, and ViewStore is told once, when it is let go. What is
+  # compared can change under a drag, and then there may be nothing to move.
+  defp route_input({:cursor_pos, {x, _y} = coords}, _context, scene)
+       when scene.assigns.state.split_resizing do
+    state = %{scene.assigns.state | cursor_pos: coords}
+
+    if Quillex.RootScene.Renderizer.editor_layout(state).base_pane == nil or
+         still_pressing?(state, x) do
+      {:noreply, assign(scene, state: state)}
+    else
+      # Once it was moved, the press was no half of a double click.
+      share = Quillex.RootScene.Renderizer.split_at(state, x)
+      {:noreply, redraw(scene, %{state | diff_split: share, split_pressed: nil})}
+    end
+  end
+
+  defp route_input({:cursor_pos, coords}, :split_handle, scene) do
+    {:noreply, redraw(scene, %{scene.assigns.state | cursor_pos: coords, split_hovered: true})}
+  end
+
+  defp route_input({:cursor_leave, _}, :split_handle, scene)
+       when not scene.assigns.state.split_resizing do
+    {:noreply, redraw(scene, %{scene.assigns.state | split_hovered: false})}
+  end
+
+  # This scene hears of a press on the pill twice, by request and by the pill:
+  # one of them counts, and all that a press leads to waits for the release.
+  # Nor does one count that comes before the backdrop of a dialog is drawn.
+  defp route_input({:cursor_button, {:btn_left, 1, _mods, {x, _y}}}, :split_handle, scene) do
+    state = scene.assigns.state
+
+    if state.split_resizing or Quillex.RootScene.Renderizer.modal_open?(state),
+      do: {:noreply, scene},
+      else: {:noreply, take_split(scene, x, System.monotonic_time(:millisecond))}
+  end
+
+  # A double click puts the partition in the middle.
+  defp route_input({:cursor_button, {:btn_left, 0, _mods, _coords}}, _context, scene)
+       when scene.assigns.state.split_resizing do
+    :ok = release_input(scene, [:cursor_pos, :cursor_button])
+    state = scene.assigns.state
+    share = if match?({_x, _at, 2}, state.split_pressed), do: 500, else: state.diff_split
+    ViewStore.set_diff_split(share)
+    state = %{state | diff_split: share, split_resizing: false, split_hovered: false}
+    scene = redraw(scene, state)
+
+    # The find bar is over the right side, and moved with it.
+    if state.show_search_bar, do: refresh_search_overlay_rect(scene, state)
+    {:noreply, scene}
+  end
+
   # RootScene requests cursor input itself, so use explicit bounds rather than
   # relying on Scenic to choose the pill as the positional-input context. That
   # remains reliable even when the adjacent child component overlaps its edge.
@@ -1490,14 +1544,40 @@ defmodule Quillex.RootScene do
     end
   end
 
+  defp take_split(scene, x, now) do
+    :ok = capture_input(scene, [:cursor_pos, :cursor_button])
+    state = scene.assigns.state
+
+    clicks =
+      case state.split_pressed do
+        {_x, before, 1} when now - before <= @double_click_ms -> 2
+        _none_or_long_ago -> 1
+      end
+
+    redraw(scene, %{
+      state
+      | split_resizing: true,
+        split_hovered: true,
+        split_pressed: {x, now, clicks}
+    })
+  end
+
+  # A hand moves the pointer a little as it clicks: that is not a drag yet.
+  defp still_pressing?(%{split_pressed: nil}, _x), do: false
+  defp still_pressing?(%{split_pressed: {from, _at, _clicks}}, x), do: abs(x - from) <= @drag_slop
+
+  defp redraw(scene, new_state) do
+    %{graph: graph, state: old_state} = scene.assigns
+    graph = Quillex.RootScene.Renderizer.render(graph, scene, old_state, new_state)
+    scene |> assign(state: new_state, graph: graph) |> push_graph(graph)
+  end
+
   defp file_nav_resize_handle_hit?(scene, {x, y}) do
     state = scene.assigns.state
-    content_height = state.frame.size.height - @top_bar_height
-    center_y = @top_bar_height + content_height * 0.9
 
     side_pane_open?(state) and not state.project_search_settings_open? and
       abs(x - state.file_nav_width) <= 16 and
-      abs(y - center_y) <= 14
+      abs(y - Quillex.RootScene.Renderizer.file_nav_pill_height(state)) <= 14
   end
 
   # IconMenu only receives positional motion while Scenic considers one of its
@@ -1524,19 +1604,19 @@ defmodule Quillex.RootScene do
     idle_resize_pill_under_modal(scene)
   end
 
-  # The sidebar's resize pill is a root primitive, not a child, and a modal
+  # The resize pills are root primitives, not children, and a modal
   # is added to the graph without the renderizer: a pointer resting on the
   # pill when a modal opened from the keyboard left it lit under the
   # backdrop (QA B-252). Nor is it hovered under the backdrop: the next
   # pointer move onto it after the modal closes lights it again.
   defp idle_resize_pill_under_modal(
-         %{assigns: %{state: %{file_nav_resize_hovered: false}}} = scene
+         %{assigns: %{state: %{file_nav_resize_hovered: false, split_hovered: false}}} = scene
        ),
        do: scene
 
   defp idle_resize_pill_under_modal(scene) do
-    state = %{scene.assigns.state | file_nav_resize_hovered: false}
-    graph = Quillex.RootScene.Renderizer.idle_file_nav_resize_handle(scene.assigns.graph, state)
+    state = %{scene.assigns.state | file_nav_resize_hovered: false, split_hovered: false}
+    graph = Quillex.RootScene.Renderizer.idle_pills(scene.assigns.graph, state)
     scene |> assign(state: state, graph: graph) |> push_graph(graph)
   end
 
@@ -2167,6 +2247,7 @@ defmodule Quillex.RootScene do
     :show_file_nav,
     :file_nav_path,
     :file_nav_width,
+    :diff_split,
     :file_nav_revision,
     :side_mode,
     :show_project_search,
@@ -2177,6 +2258,11 @@ defmodule Quillex.RootScene do
     :status_severity,
     :search_opts
   ]
+
+  # The share a partition has while it is held is not the store's yet, and
+  # anything else that is published would put it back.
+  defp merge_view(%{split_resizing: true} = state, view),
+    do: struct(state, Map.take(view, @view_keys -- [:diff_split]))
 
   defp merge_view(state, view), do: struct(state, Map.take(view, @view_keys))
 

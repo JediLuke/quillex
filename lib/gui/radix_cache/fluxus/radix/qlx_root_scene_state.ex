@@ -49,6 +49,14 @@ defmodule Quillex.RootScene.State do
             file_nav_resize_hovered: false,
             file_nav_resizing: false,
             file_nav_resize_hide?: false,
+            # The partition of a comparison: the left side's share, in
+            # thousandths, and the drag that changes it. ViewStore has the
+            # share once the pill is let go.
+            diff_split: 500,
+            split_hovered: false,
+            split_resizing: false,
+            # {x, when, how many} of the last clicks on its pill; nil after a drag.
+            split_pressed: nil,
             # What the sidebar slot holds: :files | :search | :changes. With
             # :files it is open only if show_file_nav; the others open it.
             side_mode: :files,

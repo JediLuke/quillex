@@ -365,7 +365,11 @@ Empty states, each a sentence in the list area:
   whole file the changes are, as ticks: green for added, red for removed, amber
   for changed lines. A click goes to the nearest one, on both sides. It is there
   only beside two sides.
-- **The divider** between panes can be dragged; double-click resets to half.
+- **The divider** between panes is dragged by a round button on it, as the
+  sidebar's edge is and at the same height, for Scenic cannot change the pointer
+  over an edge. Both sides follow while it is held; a double click puts it back
+  in the middle. What is kept is a share of the width, so it survives another
+  window size, and lasts by "Save Settings as Default".
 
 ### Narrow window
 

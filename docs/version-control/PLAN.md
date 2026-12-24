@@ -990,3 +990,21 @@ network disk under "Show unmodified files"; the whole spex suite.
 **Regressions.** All 46 vcs spex files three times in a row, and once more with 01, 04, 10,
 13, 31, 32, 33, 37, 41, 45, 47, 53, 67, 69, 82, 88, 89, 145 and 246, all green. `mix test`
 has its three known failures, the widget library its six.
+
+### 2026-12-24: the partition can be dragged
+
+Asked for after more use. A pill on the partition, like the sidebar's and at its height,
+in Uncommitted and in Branches. Spex 377, written first.
+
+| Decision | Why |
+|---|---|
+| The share is kept in thousandths (`diff_split` in `ViewStore`, 100 to 900) | It means the same in another window. A side is never under 160 px |
+| The pill is in the layer of the comparison, not at the end of the graph | Menus and dialogs are over it without a rule of their own |
+| A press is a drag only after 3 px | A hand moves as it clicks, and a double click was lost |
+
+**Mended on the way.** With the box to commit from on screen, the sidebar's own pill was
+drawn higher than where a press on it was looked for, so it could not be dragged.
+
+**Known limits.** The pill lies over a change's `+` or `↺` that is at just its height:
+scroll a little. A jump of some hundred pixels at once shows a black gap for a moment; at
+the speed of a hand there was none in the pictures taken. Not tested: a real mouse.

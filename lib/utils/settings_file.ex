@@ -56,6 +56,7 @@ defmodule Quillex.SettingsFile do
     :theme,
     :chrome_zoom,
     :file_nav_width,
+    :diff_split,
     :vcs_algorithm,
     :vcs_whitespace,
     :vcs_ignore_blank_lines,
@@ -190,7 +191,8 @@ defmodule Quillex.SettingsFile do
     text_size: 12..72,
     fold_level: 1..5,
     chrome_zoom: 50..400,
-    file_nav_width: 160..800
+    file_nav_width: 160..800,
+    diff_split: 100..900
   }
 
   defp valid?(key, value) when is_map_key(@ranges, key),
