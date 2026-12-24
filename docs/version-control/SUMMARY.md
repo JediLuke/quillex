@@ -25,6 +25,8 @@ command runs.
 | Word wrap and manual folds are off while comparing | A line that wraps differently on each side breaks alignment. "Collapse unchanged" replaces folding |
 | The comparison is always spelled out in the sidebar header, and no base is ever guessed silently | The brief's traps 1 and 2 |
 | An interface built from what git, Jujutsu and Mercurial share, with capabilities for the rest; Quillex, not the backend, supplies the working copy | Removes git's unsaved-buffer problem and jj's "reads write" problem with one rule |
+| Blame is of a commit, and what is typed is laid over it by the diff | `git blame --contents` would read the history again after each pause: 2 s for 10,000 lines and 2,000 commits, against 0.2 s, most of it the wait |
+| Review ticks are kept in the settings folder, by content | Looking at a repository writes nothing to it, and a tick clears itself |
 | Phase 1 reads only | Nothing can be lost by the first release |
 
 ## The order
@@ -33,6 +35,10 @@ command runs.
 and previous change. 1b: changes within lines, tree and filter, branch against
 branch. 1c: overview strip, collapse unchanged. 2: stage, unstage, discard,
 commit. 3: review ticks and blame. 4: bisect. 5: the wider client.
+
+Built so far: 1a to 3, less what each entry of "Status and known limits" in
+`PLAN.md` lists as missing. Of phase 3 that is "Since my last review" as a base,
+change marks in the ordinary editor, and groups for tests and generated files.
 
 ## Open questions for Luke
 

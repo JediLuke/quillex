@@ -118,7 +118,15 @@ do not appear before it is built: there are no greyed-out promises.
 │   Undo Discard                                         │ ②
 │   Commit…                                  Ctrl+Alt+C │ ②
 │ ───────────────────────────────────────────────────── │
-│   ☐ Blame                                              │ ③
+│   ☐ Reviewed                               Ctrl+Alt+V │ ③
+│   Next Unreviewed File                     Ctrl+Alt+N │ ③
+│ ───────────────────────────────────────────────────── │
+│   ☐ Blame                                  Ctrl+Alt+B │ ③
+│   ☐ Ignore whitespace in blame                        │ ③  these four only while
+│   ☐ Follow moved lines                                │ ③  blame is on; the fourth
+│   Show This Line's Commit                  Ctrl+Alt+O │ ③  and the last also while a
+│   Blame Before This Commit                 Ctrl+Alt+P │ ③  commit is on show
+│   Back From Commit                                    │ ③
 │   Bisect…                                              │ ④
 └───────────────────────────────────────────────────────┘
 ```
@@ -506,6 +514,8 @@ the backend's capabilities, so neither system's menu lies about the other.
 
 ## 9. Change marks in the ordinary editor (phase 3, off by default)
 
+*(Not built.)*
+
 A View-menu toggle, "Show Change Marks", draws the gutter marks (`+ ~ −`)
 against HEAD in the normal single-pane editor. It is the third layout of
 section 7.5 of the brief and reuses the same decorations with fillers turned
@@ -518,19 +528,28 @@ the working pane (and works outside the diff, in the single pane, while the
 mode is on):
 
 ```
-│ a4465ae  Luke   3 days   118   defp side_pane_id(%{side_mode: :search}),
-│    〃                     119     do: :project_search_pane
-│ 75b702d  Luke   5 days   120
-│ ● not committed          121   defp side_pane_id(%{side_mode: :changes}),
+│ a4465ae Luke       3d    118   defp side_pane_id(%{side_mode: :search}),
+│                          119     do: :project_search_pane
+│ 75b702d Luke       5d    120
+│ Not committed            121   defp side_pane_id(%{side_mode: :changes}),
 ```
 
-- Consecutive lines from one commit show the details once. Lines changed in
-  the buffer but not committed are marked as such (`git blame --contents`
-  reads the unsaved text).
-- Clicking a blame entry opens that commit: the mode's base and target become
+- It goes beside the text that has the keyboard, so in a comparison `F6` and
+  `Mod+Alt+B` blame the base. One side has it at a time. Line numbers are shown
+  with it, whatever the setting.
+- Consecutive lines from one commit show the details once, and again every 20
+  lines. The age is short because every character is one less of the text; the
+  rest is in the tooltip: the message, the author, how long ago in words, the date
+  and the whole id. Lines changed in the buffer but not committed say so, by
+  Quillex's own comparison with the blamed text (`ARCHITECTURE.md` 5.6).
+- Clicking a blame entry, or `Mod+Alt+O` for the caret's line, opens that commit: the mode's base and target become
   `commit^` and `commit`, so the ordinary sidebar and diff show what that
-  commit did. "Back" in the header returns to the previous comparison. From
-  there, **Blame Before This Commit** re-blames the file as of `commit^`.
+  commit did, at that line. "Back to …" in the header returns to the previous
+  comparison, one commit at a time; choosing another base or target, or leaving,
+  forgets the way back. **Blame Before This Commit** (`Mod+Alt+P`) does both in
+  one: it opens the line's commit and blames the file as of `commit^`, with the
+  caret on what the line was then, so pressing it again goes further back. The
+  first commit of a repository has nothing before it, and that is said.
 - Options in the menu while blame is on: Ignore whitespace (`-w`), Follow moved
   lines (`-M -C`). `.git-blame-ignore-revs` is honoured when present.
 - Blame credits the commit's author. When an agent wrote the code, that is
@@ -636,15 +655,22 @@ The whole mode serves requirement 8, and four things in it are there
 specifically for agents:
 
 1. **Since I last looked** (phase 3). A review tick per file, cleared
-   automatically when the file changes again (Git Tree Compare's best idea),
-   plus a "Changes since last review" base: when a tick is set, Quillex records
+   automatically when the file changes again (Git Tree Compare's best idea): a box
+   in the list, or `Mod+Alt+V`. A tick is for the file's content against the base's.
+   When either is another one the box shows a dash, the row says "changed since
+   reviewed" and so does the status line; put back as it was, the file is ticked
+   again. The header counts them ("3 of 6 reviewed · 1 changed since") and hides or
+   shows them; `Mod+Alt+N` goes to the next that is left. Ticks are per file, not per
+   change, and a file with unsaved edits cannot be ticked.
+
+   *(Not built:)* a "Changes since last review" base: when a tick is set, Quillex records
    a snapshot of the working tree (a commit object under `refs/quillex/review/`,
    created without touching the index or the working tree). Choosing "Since my
    last review" as the base compares against that snapshot.
 2. **Readable while being written.** The live diff, the fade-while-refreshing
    list, the changed-since-opened dot, and the refusal of stale changes exist
    because the files move under the reviewer.
-3. **Noise apart from change** (phase 3). Sidebar groups: Source, Tests,
+3. **Noise apart from change** (phase 3, not built). Sidebar groups: Source, Tests,
    Generated and lock files (collapsed), Formatting only (files whose syntax
    tree is unchanged; see `DIFFING.md` 7.4). Signals in the header: "2 test
    files deleted", "new dependency in mix.exs".

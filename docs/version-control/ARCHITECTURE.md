@@ -149,7 +149,9 @@ defmodule Quillex.VCS do
   @callback fingerprint(repo) :: term           # cheap; changes when the repository does
 
   # ── optional: each guarded by a capability atom ────────────────────────
-  @callback blame(repo, side, Path.t(), opts) :: ...          # :blame
+  # `Quillex.VCS.Blame`: the text, each line's commit, and what each commit said
+  @callback blame(repo, revspec, Path.t(), opts) :: {:ok, Blame.t()} | {:error, :absent} | error   # :blame
+  @callback blame_fingerprint(repo) :: term     # what else decides it: the ignored revisions
   # what :: {:files, [Change.t()]} | {:part, Part.t()}
   @callback stage(repo, what) :: :ok | error                  # :staging, as all to last_message
   @callback unstage(repo, what) :: :ok | error
@@ -212,7 +214,7 @@ per repository, not per system).
 | stage a change | `git apply --cached` | no index | capability `:staging` absent; "move change to parent/new change" under `:partial_commit` |
 | discard | `git apply --reverse`, recoverable only by our own copy | `jj restore`, recoverable by `jj undo` | yes; recovery differs, the UI promise ("can be recovered") holds in both |
 | bisect | `git bisect` session | `jj bisect run` only | `:bisect` absent, `:bisect_run` present |
-| blame unsaved text | `--contents` | none | `:blame_unsaved` absent: blame is shown for saved content with edited lines marked "not committed" by our own diff |
+| blame unsaved text | `--contents` | none | not needed: blame is of a revision, and lines edited since are marked "not committed" by our own diff, for git too (5.6) |
 
 The strained row is the instructive one. `changes(rev, :working_copy)` needs
 the *list* of files that differ from the working copy, and in jj that list is
@@ -367,6 +369,10 @@ the wrong lines (section 7.1).
   outcome: nil | %{id:, action:, ok?:, kind:, message:, detail:},  # of the last write
   undo: nil | %{label:},                  # there is a discard to undo
   amend: nil | :loading | %{short:, message:},
+  reviews: %{Change.key => :reviewed | :changed},   # 5.7; not in it: never ticked
+  review_news: nil | %{id:, ok?:, message:},        # a tick that went, or was refused
+  blame: %{pane: nil | :main | :base, ignore_whitespace?:, follow_moves?:},
+  back: nil | %{commit: %VCS.Blame.Commit{}, to: %{base:, target:}},  # a commit is on show
   touched: MapSet.t(),                    # paths whose content changed since last shown
   refused: nil | %{side:, revspec:, message:}  # what was typed in the picker and is not there
 }
@@ -466,7 +472,8 @@ for its source, which gives it the file's language and not its identity.
 
 Added to `Quillex.RadixCache.Sources`, the only place they are minted:
 `vcs/0 → :radix_vcs`, `diff/0 → :radix_diff`, `decorations/1 →
-:"radix_decor_<pane>"`. `pane(:base)` already works.
+:"radix_decor_<pane>"`, `annotations/1 → :"radix_annotations_<pane>"`. `pane(:base)`
+already works.
 
 ### 5.5 Process tree
 
@@ -476,10 +483,46 @@ Quillex.RadixCache.Supervisor
  ├ {Task.Supervisor, name: Quillex.VCS.TaskSupervisor}
  ├ PaneStore(:base), HighlightStore(:base)
  ├ VcsStore
- └ DiffStore            # after VcsStore and both PaneStores: it subscribes to their sources
+ ├ DiffStore            # after VcsStore and both PaneStores: it subscribes to their sources
+ └ BlameStore           # after DiffStore, for the same reason
 ```
 
 All three new stores start idle and do nothing until `VcsStore.enter/0`.
+
+### 5.6 `BlameStore` — `:radix_annotations_main`, `:radix_annotations_base`
+
+Who last changed each line of the document in one pane, as `TextField` annotations
+(7.6), or nil. `VcsStore`'s snapshot says which pane (`blame.pane`); until then the
+store follows no pane and runs nothing.
+
+- **A revision is blamed, never the editor's text.** `git blame --porcelain` of the
+  revision the document is of (HEAD for the working copy and the index) runs in a
+  task, at most 30 s, killed when nobody asks for it any more. Its answer is kept by
+  repository, commit, path, options and the state of `.git-blame-ignore-revs`, the
+  last eight of them.
+- **What is typed is laid over it** 150 ms after the last key: the text is compared
+  with the blamed text by `Quillex.Diff`, a line in a difference is not committed,
+  and any other is its line in the revision. This took the place of
+  `git blame --contents`, which reads the whole history again for each pause in
+  typing and can keep nothing; a test holds the two to the same answer. An unfinished
+  merge's second parent is not looked at: its lines say "Not committed".
+- Between two keys the field moves its notes itself, as it does decorations.
+- A path that HEAD has under another name because the rename is only staged is
+  followed to the old one.
+
+`VcsStore.open_commit/3` compares a commit with the one before it, and keeps what was
+compared, with the selected file and the side with the blame, for `back/0`. The file is
+selected once the new list is there.
+
+### 5.7 Review ticks
+
+`Quillex.VCS.Reviews` keeps them in one file for each repository, in `reviews/` of the
+settings folder, by the hash of the root's path; nothing of them is in the repository.
+A tick is `{path, the base's content id} => the content's id`, so it holds in any
+comparison in which the file is the same change, and clears without being told. The id is
+git's blob id, computed here from what is on disk; so with `core.autocrlf`, a `clean`
+filter or a SHA-256 repository a tick is lost when the file is staged. 5,000 are kept,
+the oldest go first. `VcsStore` writes them; a list on its way is made again.
 
 ## 6. RootScene's part
 
@@ -610,6 +653,19 @@ count`).
 2. Scroll link and `read_only`.
 3. Changes rows.
 4. IconMenu icon.
+
+### 7.6 TextField: annotations
+
+`annotation_source` publishes `ScenicWidgets.TextField.Annotations`, or nil: short
+notes on runs of lines, drawn in a column left of the line numbers, smaller than the
+text. nil is no column and no work. They move through edits, are refused for another
+number of lines and carried across documents as decorations are; a line that is typed
+in takes the key the host named for that. Resting on a note shows the rest of it in a
+panel over the text; a click is `{:annotation_clicked, id, line}` and nothing else. The
+field knows nothing of commits.
+
+`RowPane` has a third state for a tick box, `:mixed`, and a key that ticks the row its
+cursor is on.
 
 ## 8. Running git
 

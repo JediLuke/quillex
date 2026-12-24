@@ -688,3 +688,99 @@ spex suite.
 31, 32, 33, 37, 41, 45, 47, 53, 67, 69, 82, 88, 89, 145 and 246 in one go, 87
 scenarios, all green. `mix test` has its three known failures, the widget library
 its six.
+
+### 2026-12-23: Phase 3
+
+**What works, and the spex that shows it**
+
+| Spex | What |
+|---|---|
+| 350 | A tick for each file, by its box or `Mod+Alt+V`, counted in the header. It goes when the file changes again, which the row and the status line say, and is back when the file is as it was. `Mod+Alt+N` goes to the next that is left. Hiding the reviewed ones. The ticks are there after the mode was left, and after another project was open; nothing of them is in the repository. A file with unsaved edits is refused: "Save … before ticking it" |
+| 351 | Blame beside the working copy, the base, a file that did not change, one that is not under version control. What is typed is "Not committed" at once and the notes below move with their lines. The commit's message on hover. Line numbers are shown for it and go with it. Gone when the mode is left |
+| 352 | From a line to its commit against the one before it, by a click or `Mod+Alt+O`, at that line; back, a step at a time. `Mod+Alt+P` through three commits to where the file starts. An uncommitted line, and the first commit, say why there is nothing to open |
+| 353 | What blame costs: see below |
+| 304, 316 | Who never enters the mode sees none of it, and git is not called; who leaves it keeps none of it |
+
+![Ticks](images/ticks_alchemical_dark.png)
+![Ticks, High Contrast](images/ticks_high_contrast.png)
+![Blame](images/blame_alchemical_dark.png)
+![Blame, High Contrast](images/blame_high_contrast.png)
+![A commit, and blame before it](images/blame_before_alchemical_dark.png)
+![The same, High Contrast](images/blame_before_high_contrast.png)
+
+Looking at them led to three repairs: "●" was a box, in a font without it, so an
+uncommitted line has only words; what a commit said was cut at the edge of the pane,
+and is folded now; its subject was the faintest line of the header.
+
+**What blame costs.** Spex 353: a file of 10,000 lines and 2,000 commits, in a scratch
+repository, with the side by side view off. Six runs.
+
+| | |
+|---|---|
+| The column is there | 29 ms after it is asked for |
+| The blame is in it | 2.1 to 2.2 s: git, once for a commit |
+| A key while git is at it | 48 to 56 ms, and once 110, one key each run |
+| A key without blame, median | 39.6 to 40.5 ms |
+| A key with it, median | 43.3 to 45.6 ms, so 3 to 6 ms more |
+| A new line to the blame laid over the new text, median | 218 to 237 ms, of which 150 are waited |
+
+A key costs 40 ms there without any of this: it is the length of the file. With blame
+off no pane is followed and nothing is added to a key.
+
+Spex 318, among the other vcs spex, 5,000 lines and 80 changes: a key
+12.6 to 12.8 ms without a comparison and 13.5 to 14.7 with one, as before this phase;
+Enter to the marks 80 to 85 ms.
+
+**Decisions**
+
+| Decision | Why |
+|---|---|
+| Unsaved text is blamed by comparing it with the blamed commit, not with `git blame --contents` as planned | `--contents` would take the 2 s above again after each pause in typing, and its answer cannot be kept. A test holds the two to the same answer on edited text |
+| Ticks are a file in the settings folder, not in `.git` | Nothing is written to a repository by looking at it, and the question of trust is not asked for it |
+| One side has blame at a time | The column takes 220 px of the text. It goes to the side with the keyboard |
+| The rows that need blame are in the menu only while it is on | The menu is 1,170 px high with them. In a lower window it scrolls |
+| Blame, its options and hiding reviewed files are not saved as defaults | They are for the work at hand |
+
+**Missing**
+
+- "Since my last review" as a base. It needs a snapshot of the working copy under
+  `refs/quillex/review/`, which is a write to the repository.
+- Change marks in the ordinary editor (DESIGN 9).
+- Groups in the list for tests, generated files and changes of format only, and the
+  signals in the header (DESIGN 14).
+- A tick for a single change; a key for Back (the header and the menu have it).
+- All of phase 2's "Missing".
+
+**Known limits**
+
+- With `core.autocrlf`, a `clean` filter such as LFS, or a SHA-256 repository, a tick is
+  lost when the file is staged: git's id is then not the one worked out here.
+- A file that changed on disk while the editor still shows the old text is not ticked,
+  and that is said. In a file that is not open it cannot be noticed.
+- Lines from the other parent of a merge that is not finished say "Not committed".
+- With "Ignore whitespace in blame", a line of which only the spaces were edited keeps
+  its commit, as with git's `-w`.
+- "Follow moved lines" can take many times as long. After 30 s blame gives up and says
+  so in the column.
+- Author names are cut at ten characters in the column. Wide characters can run into the
+  line numbers.
+
+**How it was tested first.** Spex 350, 351 and 352 were run and seen to fail before
+the screens were there, each on the first thing that was missing, so most of their steps
+were never seen red. The tests of git's blame, of the column in the widget, and of
+`BlameStore` were written and seen to fail before their code. Written after the code:
+the unit tests of `Reviews`, `BlameNotes` and `Comparison.line_before/2`, spex 353 and
+359, and the additions to 304 and 316. The refusal to tick a file that has "just changed"
+has a unit test and no spex. 350, 351 and 352 had mistakes of their own to mend.
+
+**Not tested:** macOS; a real mouse and a person's typing; themes other than Alchemical
+Dark and High Contrast by eye; a real shallow clone (only what it would say is written);
+"Follow moved lines" and "Ignore whitespace" from the menu, where only the store and git
+behind them are; the 30 s limit; an author whose name is in a wide script; the whole spex
+suite.
+
+**Regressions.** All 35 vcs spex files three times in a row; they and 01, 04, 10, 13, 31,
+32, 33, 37, 41, 45, 47, 53, 67, 69, 82, 88, 89, 145 and 246 in one go, 92 scenarios, all
+green. After that a constant in the widget was replaced by the function that had it
+already, and the vcs spex were run once more, green. `mix test` has its three known
+failures, the widget library its six.
