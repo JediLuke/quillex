@@ -104,6 +104,16 @@ defmodule Quillex.TestHelpers.ScratchRepo do
     commit(repo, message)
   end
 
+  @doc "As `commit_files/3`, by `author`, `days` ago by the clock on the wall."
+  def commit_as(%__MODULE__{} = repo, files, message, author, days) do
+    Enum.each(files, fn {relative, content} -> write(repo, relative, content) end)
+    add_all(repo)
+    date = DateTime.utc_now() |> DateTime.add(-days, :day) |> DateTime.to_iso8601()
+    who = "#{author} <author@example.invalid>"
+    git!(repo, ["commit", "--quiet", "-m", message, "--author", who, "--date", date])
+    head(repo)
+  end
+
   @doc "Give the repository a hook: the lines of a shell script."
   def hook(%__MODULE__{} = repo, name, script) do
     write(repo, ".git/hooks/#{name}", "#!/bin/sh\n" <> script)

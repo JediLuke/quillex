@@ -111,7 +111,14 @@ defmodule Quillex.GUI.Comparison do
   defp target(%{target: label}), do: side(label)
 
   defp side(:index), do: "Index (what is staged)"
-  defp side(label), do: printable(label)
+
+  # A commit that goes by its own id is named once.
+  defp side(label) do
+    case String.split(label, " · ", parts: 2) do
+      [same, same] -> printable(same)
+      _commit_and_name -> printable(label)
+    end
+  end
 
   defp base(%{label: label}), do: revspec(label)
 
@@ -171,9 +178,33 @@ defmodule Quillex.GUI.Comparison do
   defp refused(:index), do: "This side is what is staged and cannot be edited"
 
   defp refused(label) do
-    [commit, _name] = String.split(label, " · ", parts: 2)
-    "This side is #{revspec(label)} as of #{commit} and cannot be edited"
+    case String.split(label, " · ", parts: 2) do
+      [same, same] -> "This side is #{printable(same)} and cannot be edited"
+      [commit, _name] -> "This side is #{revspec(label)} as of #{commit} and cannot be edited"
+    end
   end
+
+  @doc """
+  The left side's line that faces `line` of the right, or the one nearest to where
+  that would be: what a line was before it was changed.
+  """
+  @spec line_before([Quillex.Diff.Hunk.t()], pos_integer()) :: pos_integer()
+  def line_before(hunks, line) do
+    case hunks |> Enum.reverse() |> Enum.find(&(&1.new_start <= line)) do
+      nil -> line
+      hunk -> before(hunk, line - hunk.new_start)
+    end
+  end
+
+  # An empty side is counted from the line before it.
+  defp before(%{new_count: 0} = hunk, 0), do: max(hunk.old_start - 1, 1)
+  defp before(%{new_count: 0} = hunk, past), do: hunk.old_start + hunk.old_count + past - 1
+
+  defp before(%{new_count: count} = hunk, past) when past < count,
+    do: max(hunk.old_start + min(past, max(hunk.old_count - 1, 0)), 1)
+
+  defp before(%{old_count: 0} = hunk, past), do: hunk.old_start + 1 + past - hunk.new_count
+  defp before(hunk, past), do: hunk.old_start + hunk.old_count + past - hunk.new_count
 
   @doc "Why the change under the caret was not reverted: see `DiffStore.reversal/1`."
   @spec not_reverted(:no_change | :not_in_base | :comparing, map()) :: String.t()

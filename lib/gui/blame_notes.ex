@@ -14,7 +14,9 @@ defmodule Quillex.GUI.BlameNotes do
 
   # What is read in passing. The commit itself is a click away.
   @message_lines 12
-  @message_width 90
+  @line_length 300
+
+  @co_author ~r/\Aco-authored-by:/i
 
   @doc """
   The notes for `live`'s text, where `lines` has what each line is: a line of the
@@ -36,7 +38,7 @@ defmodule Quillex.GUI.BlameNotes do
   def outside, do: {:nothing, note("Not in this project", :dim)}
 
   def failed(message),
-    do: {:failed, %{note("No blame", :strong) | tip: message |> String.split("\n") |> wrapped()}}
+    do: {:failed, %{note("No blame", :strong) | tip: message |> String.split("\n")}}
 
   defp uncommitted, do: note("Not committed", :dim)
 
@@ -81,9 +83,22 @@ defmodule Quillex.GUI.BlameNotes do
     %{text: "#{id} #{author} #{age(commit.authored_at, now)}", tone: :text, tip: tip(commit, now)}
   end
 
+  # Who else is named in it is said beside the author, where a long message is
+  # cut before it comes to that.
   defp tip(commit, now) do
-    [subject | rest] = commit.message |> String.split("\n") |> Enum.map(&printable/1)
-    message = wrapped([subject | rest])
+    {others, message} =
+      commit.message
+      |> String.split("\n")
+      |> Enum.map(&printable/1)
+      |> Enum.split_with(&(&1 =~ @co_author))
+
+    message =
+      message
+      |> Enum.join("\n")
+      |> String.trim_trailing()
+      |> String.split("\n")
+      |> Enum.map(&cut(&1, @line_length))
+
     more = length(message) - @message_lines
 
     message =
@@ -92,33 +107,9 @@ defmodule Quillex.GUI.BlameNotes do
         else: message
 
     date = Calendar.strftime(commit.authored_at, "%Y-%m-%d %H:%M UTC")
-
-    message ++
-      [
-        "",
-        "#{printable(commit.author)} · #{date} (#{long_age(commit.authored_at, now)})",
-        commit.id
-      ]
-  end
-
-  # At spaces, or anywhere where there is none.
-  defp wrapped(lines), do: Enum.flat_map(lines, &wrap(&1, []))
-
-  defp wrap(line, acc) do
-    if String.length(line) <= @message_width do
-      Enum.reverse([line | acc])
-    else
-      {head, _} = String.split_at(line, @message_width)
-
-      at =
-        case :binary.matches(head, " ") do
-          [] -> byte_size(head)
-          spaces -> spaces |> List.last() |> elem(0) |> max(1)
-        end
-
-      <<first::binary-size(^at), rest::binary>> = line
-      wrap(String.trim_leading(rest), [first | acc])
-    end
+    author = "#{printable(commit.author)} · #{long_age(commit.authored_at, now)}"
+    others = for other <- others, do: "with " <> String.trim(Regex.replace(@co_author, other, ""))
+    message ++ ["", author, date] ++ others ++ [commit.id]
   end
 
   @units [{31_536_000, "y", "year"}, {2_592_000, "mo", "month"}, {604_800, "w", "week"}] ++

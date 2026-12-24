@@ -56,17 +56,24 @@ defmodule Quillex.GUI.BlameNotesTest do
     end
   end
 
-  test "the rest is what the commit said, folded and cut, and which it is" do
+  test "the rest is what the commit said, cut where it goes on, and which it is" do
     long = Enum.map_join(1..40, " ", fn _ -> "word" end)
 
     {%{tip: tip}, _} =
       note(%{message: "Subject\n\n#{long}\n#{String.duplicate("line\n", 30)}end"})
 
     assert hd(tip) == "Subject"
-    assert Enum.all?(tip, &(String.length(&1) <= 90))
+    assert Enum.all?(tip, &(String.length(&1) <= 300))
     assert Enum.any?(tip, &(&1 =~ ~r/\A… \d+ more\z/))
-    assert ["", "Ann · 2026-12-20 12:00 UTC (3 days ago)", "a4465ae" <> _] = Enum.take(tip, -3)
-    {%{tip: [first | _]}, _} = note(%{message: String.duplicate("é", 200)})
-    assert String.length(first) == 90
+    assert ["", "Ann · 3 days ago", "2026-12-20 12:00 UTC", "a4465ae" <> _] = Enum.take(tip, -4)
+    {%{tip: [first | _]}, _} = note(%{message: String.duplicate("é", 400)})
+    assert String.length(first) == 300
+  end
+
+  test "whoever wrote it with the author is named" do
+    {%{tip: tip}, _} = note(%{message: "Subject\n\nCo-authored-by: Bob <bob@example.com>"})
+
+    assert ["Subject", "", "Ann · " <> _, _date, "with Bob <bob@example.com>", "a4465ae" <> _] =
+             tip
   end
 end

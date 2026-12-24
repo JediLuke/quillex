@@ -233,6 +233,36 @@ defmodule Quillex.Commands do
       description: "Open the next file that is not ticked, or has changed since it was."
     },
     %{
+      id: :vcs_blame,
+      label: "Blame",
+      shortcut: "Mod+Alt+B",
+      menu: :vcs,
+      description: "Show who last changed each line, beside the text the caret is in."
+    },
+    # O as in open, P as in previous.
+    %{
+      id: :vcs_open_commit,
+      label: "Show This Line's Commit",
+      shortcut: "Mod+Alt+O",
+      menu: :vcs,
+      description:
+        "With Blame on, compare the commit the caret's line is from with the one before."
+    },
+    %{
+      id: :vcs_blame_before,
+      label: "Blame Before This Commit",
+      shortcut: "Mod+Alt+P",
+      menu: :vcs,
+      description: "Show that commit, and blame the text as it was before it."
+    },
+    %{
+      id: :vcs_back,
+      label: "Back From Commit",
+      shortcut: nil,
+      menu: :vcs,
+      description: "Compare what was compared before the commit was shown."
+    },
+    %{
       id: :vcs_revert_change,
       label: "Revert This Change",
       shortcut: "Mod+Alt+R",

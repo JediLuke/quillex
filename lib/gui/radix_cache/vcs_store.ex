@@ -48,7 +48,8 @@ defmodule Quillex.RadixCache.VcsStore do
         undo: nil | %{label: String.t()},   # there is a discard to undo
         blame: %{pane: nil | :main | :base,   # whose lines it is shown beside
                  ignore_whitespace?: boolean, follow_moves?: boolean},
-        back: nil | %{commit: VCS.Blame.Commit.t()},  # it is on show; see open_commit/3
+        back: nil | %{commit: VCS.Blame.Commit.t(),   # it is on show; see open_commit/3
+                      to: %{base:, target:}},
         amend: nil | :loading | %{short: String.t(), message: String.t()},
         refs: nil                        # for a picker; see load_refs/0
             | :loading
@@ -710,7 +711,9 @@ defmodule Quillex.RadixCache.VcsStore do
 
     case result do
       {:ok, _parent} ->
-        {:noreply, state |> remember() |> compare_as(of_commit(commit, path, blame)) |> run()}
+        state = remember(state)
+        to = Map.take(hd(state.before), [:base, :target])
+        {:noreply, state |> compare_as(of_commit(commit, path, blame, to)) |> run()}
 
       {:error, %Error{kind: :bad_revision}} ->
         {:noreply, tell(state, nothing_before(state.view.status, commit))}
@@ -762,14 +765,14 @@ defmodule Quillex.RadixCache.VcsStore do
 
   # ── A commit, and the way back from it ──
 
-  defp of_commit(commit, path, blame) do
+  defp of_commit(commit, path, blame, to) do
     %{
       base: commit.short <> "^",
       target: commit.short,
       mode: :direct,
       select: {path, nil},
       blame: blame,
-      back: %{commit: commit}
+      back: %{commit: commit, to: to}
     }
   end
 

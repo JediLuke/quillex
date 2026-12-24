@@ -3,7 +3,7 @@ defmodule Quillex.RootScene do
   alias Quillex.RootScene
   alias Quillex.GUI.{BasePickerModel, ChangesPaneModel, Comparison, QueryEdit, Staging}
   alias Quillex.VCS.Change
-  alias Quillex.RadixCache.{DiffStore, PaneStore, Sources, VcsStore, ViewStore}
+  alias Quillex.RadixCache.{BlameStore, DiffStore, PaneStore, Sources, VcsStore, ViewStore}
   require Logger
 
   # Layout constants — must stay in sync with qlx_root_scene_renderizer.ex
@@ -537,6 +537,23 @@ defmodule Quillex.RootScene do
          %{assigns: %{state: %{vcs: %{active?: true}}}} = scene
        ),
        do: {:noreply, unless_overlaid(scene, &other_side/1)}
+
+  # Mod+Alt+B, O and P — blame, a line's commit, and what was there before it.
+  defp route_input(
+         {:key, {key, 1, [_, _] = mods}},
+         _context,
+         %{assigns: %{state: %{vcs: %{active?: true}}}} = scene
+       )
+       when key in [:key_b, :key_o, :key_p] and is_staging_chord(mods) do
+    do_it =
+      case key do
+        :key_b -> &toggle_blame/1
+        :key_o -> &open_line_commit/1
+        :key_p -> &blame_before/1
+      end
+
+    {:noreply, unless_overlaid(scene, do_it)}
+  end
 
   # Mod+Alt+R — the base's text back for the change the caret is in.
   defp route_input(
@@ -1130,10 +1147,14 @@ defmodule Quillex.RootScene do
       Quillex.RootScene.Renderizer.commit_box?(%{old_state | vcs: vcs}) !=
         Quillex.RootScene.Renderizer.commit_box?(old_state)
 
+    # Blame has the line numbers with it.
+    blame_changed? = vcs.blame.pane != old_state.vcs.blame.pane
+
     scene =
-      if vcs.active? != old_state.vcs.active? or target_changed? or box_changed?,
-        do: render_snapshot(scene, %{old_state | vcs: vcs}),
-        else: assign(scene, state: %{old_state | vcs: vcs})
+      if vcs.active? != old_state.vcs.active? or target_changed? or box_changed? or
+           blame_changed?,
+         do: render_snapshot(scene, %{old_state | vcs: vcs}),
+         else: assign(scene, state: %{old_state | vcs: vcs})
 
     replace_menus(scene, old_state)
 
@@ -2213,6 +2234,19 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
+  def handle_event({:menu_value_changed, "vcs_blame", _on?}, _from, scene),
+    do: {:noreply, toggle_blame(scene)}
+
+  def handle_event({:menu_value_changed, "vcs_blame_whitespace", on?}, _from, scene) do
+    VcsStore.set_blame(:ignore_whitespace?, on?)
+    {:noreply, scene}
+  end
+
+  def handle_event({:menu_value_changed, "vcs_blame_moves", on?}, _from, scene) do
+    VcsStore.set_blame(:follow_moves?, on?)
+    {:noreply, scene}
+  end
+
   def handle_event({:menu_value_changed, "vcs_reviewed", _on?}, _from, scene),
     do: {:noreply, tick_shown(scene)}
 
@@ -2334,6 +2368,16 @@ defmodule Quillex.RootScene do
 
       "vcs_next_unreviewed" ->
         {:noreply, go_to_unreviewed(scene)}
+
+      "vcs_open_commit" ->
+        {:noreply, open_line_commit(scene)}
+
+      "vcs_blame_before" ->
+        {:noreply, blame_before(scene)}
+
+      "vcs_back" ->
+        VcsStore.back()
+        {:noreply, scene}
 
       "vcs_revert_change" ->
         {:noreply, revert_change(scene)}
@@ -2642,6 +2686,12 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
+  # Who changed this line: the commit, then.
+  def handle_event({:annotation_clicked, pane, line}, _from, scene) do
+    pane = if pane == :base_pane, do: :base, else: :main
+    {:noreply, open_commit_of(scene, pane, line, nil)}
+  end
+
   # Lines hidden as unchanged: clicked, or come upon by a caret.
   def handle_event({:collapsed_clicked, pane, line}, _from, scene) do
     DiffStore.show_lines(side(pane), line, :run)
@@ -2759,6 +2809,11 @@ defmodule Quillex.RootScene do
 
   def handle_event({:row_pane, :filter_changed, text}, _from, scene) do
     VcsStore.set_view(:filter, text)
+    {:noreply, scene}
+  end
+
+  def handle_event({:row_pane, :header, :back}, _from, scene) do
+    VcsStore.back()
     {:noreply, scene}
   end
 
@@ -5389,6 +5444,27 @@ defmodule Quillex.RootScene do
   # A file asked for has arrived: to the change that was asked for in it.
   defp land(%{assigns: %{state: %{landing: nil}}} = scene), do: scene
 
+  # To a line of a commit. Until it is there the same file is on show from
+  # another comparison.
+  defp land(%{assigns: %{state: %{landing: %{commit: id} = landing} = state}} = scene) do
+    case state.diff do
+      %{state: :ready, path: path, right: %{revision: %{id: ^id}}} when path == landing.path ->
+        scene = assign(scene, state: %{state | landing: nil})
+        Scenic.Scene.put_child(scene, :buffer_pane, {:go_to, {landing.line, 1}})
+
+        if landing.blame == :base and not state.diff.left.absent? do
+          line = Comparison.line_before(DiffStore.get_state().hunks, landing.line)
+          Scenic.Scene.put_child(scene, :base_pane, {:go_to, {line, 1}})
+          grant_keyboard(scene, :base_pane)
+        else
+          grant_keyboard(scene, :buffer)
+        end
+
+      _on_its_way ->
+        scene
+    end
+  end
+
   defp land(%{assigns: %{state: %{landing: landing, diff: diff} = state}} = scene) do
     cond do
       diff.path != landing.path or diff.state in [:loading, :waiting] ->
@@ -5414,6 +5490,12 @@ defmodule Quillex.RootScene do
 
   # The user went to another file than the one on its way.
   defp forget_landing_elsewhere(%{assigns: %{state: %{landing: nil}}} = scene), do: scene
+
+  # Or its tab has come, and is not in the list by the name of a file.
+  defp forget_landing_elsewhere(
+         %{assigns: %{state: %{landing: %{path: path}, active_buf: %{revision_of: path}}}} = scene
+       ),
+       do: scene
 
   defp forget_landing_elsewhere(%{assigns: %{state: state}} = scene) do
     if active_change(state) == state.landing.path,
@@ -5449,8 +5531,9 @@ defmodule Quillex.RootScene do
   defp other_side(scene), do: grant_keyboard(scene, :buffer)
 
   # Past the last change of a file is the first one of the next.
-  defp step_change(%{assigns: %{state: %{landing: landing}}} = scene, _step) when landing != nil,
-    do: scene
+  defp step_change(%{assigns: %{state: %{landing: landing}}} = scene, _step)
+       when landing != nil and not is_map_key(landing, :commit),
+       do: scene
 
   defp step_change(scene, step) do
     %{cursor: %{line: line}} = Scenic.PubSub.get!(PaneStore.source())
@@ -5616,6 +5699,64 @@ defmodule Quillex.RootScene do
   end
 
   defp tell_outcome(scene, _old_state), do: scene
+
+  # ── Blame ──
+
+  # Beside the text the keyboard is in. On the other side it moves over.
+  defp toggle_blame(scene) do
+    state = scene.assigns.state
+    pane = if state.keyboard_owner == :base_pane, do: :base, else: :main
+
+    if Comparison.covered?(state.compare) do
+      say_covered(scene)
+    else
+      VcsStore.set_blame(:pane, if(state.vcs.blame.pane == pane, do: nil, else: pane))
+      scene
+    end
+  end
+
+  defp open_line_commit(scene), do: open_commit_at_caret(scene, nil)
+
+  # Of the commit on show it is the left side that was there before.
+  defp blame_before(%{assigns: %{state: %{vcs: %{blame: %{pane: nil}, back: %{}}}}} = scene) do
+    VcsStore.set_blame(:pane, :base)
+    scene
+  end
+
+  defp blame_before(scene), do: open_commit_at_caret(scene, :base)
+
+  defp open_commit_at_caret(scene, blame) do
+    case BlameStore.pane() do
+      nil ->
+        say(scene, "Turn on Blame first")
+
+      pane ->
+        %{cursor: %{line: line}} = Scenic.PubSub.get!(PaneStore.source(pane))
+        open_commit_of(scene, pane, line, blame)
+    end
+  end
+
+  # `blame` is the side to go on blaming in the commit.
+  defp open_commit_of(scene, pane, line, blame) do
+    case BlameStore.at(pane, line) do
+      {:ok, %{commit: commit, path: path, line: line}} ->
+        VcsStore.open_commit(commit, path, blame)
+        landing = %{path: path, line: line, commit: commit.id, blame: blame}
+        assign(scene, state: %{scene.assigns.state | landing: landing})
+
+      :uncommitted ->
+        say(scene, "This line is not committed yet")
+
+      :nothing ->
+        say(scene, "There is no commit to show for this line")
+
+      :reading ->
+        say(scene, "Blame is still being read")
+
+      :changed ->
+        say(scene, "The text has just changed. Try again")
+    end
+  end
 
   # ── Reviewing ──
 

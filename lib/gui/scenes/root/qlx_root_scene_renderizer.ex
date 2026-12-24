@@ -402,7 +402,8 @@ defmodule Quillex.RootScene.Renderizer do
     %{
       frame: frame,
       colors: Quillex.GUI.Palette.text_field_colors(palette(state)),
-      show_line_numbers: state.show_line_numbers,
+      # Blame stands beside them.
+      show_line_numbers: state.show_line_numbers or state.vcs.blame.pane != nil,
       show_matching_brace: state.show_matching_brace,
       highlight_current_line: state.highlight_current_line,
       highlight_current_column: state.highlight_current_column,
@@ -412,7 +413,8 @@ defmodule Quillex.RootScene.Renderizer do
       gutter_menu_theme: icon_menu_theme(state),
       highlight_styles: highlight_styles(state),
       font: Quillex.GUI.Theme.editor_font(state.text_size),
-      decoration_styles: Quillex.GUI.Palette.decoration_styles(palette(state))
+      decoration_styles: Quillex.GUI.Palette.decoration_styles(palette(state)),
+      annotation_styles: Quillex.GUI.Palette.annotation_styles(palette(state))
     }
   end
 
@@ -668,6 +670,7 @@ defmodule Quillex.RootScene.Renderizer do
         buffer_id: buf.uuid,
         highlight_source: HighlightStore.source(:base),
         decoration_source: Sources.decorations(:base),
+        annotation_source: Sources.annotations(:base),
         # It has a caret, and may be selected in and copied from.
         editable: true,
         read_only: true,
@@ -1859,6 +1862,10 @@ defmodule Quillex.RootScene.Renderizer do
               command_item(:vcs_next_unreviewed)
               | enabled?: vcs.active? and vcs.changes != []
             },
+            %Divider{id: "vcs_blame_divider"}
+          ] ++
+          blame_rows(vcs, state) ++
+          [
             %Divider{id: "vcs_change_divider"},
             %Item{
               command_item(:vcs_revert_change)
@@ -1896,6 +1903,45 @@ defmodule Quillex.RootScene.Renderizer do
       enabled?: vcs.active? and reviewed != nil
     }
   end
+
+  # What there is to do with blame is there while it is on show: the menu is long.
+  defp blame_rows(vcs, state) do
+    on? = vcs.active? and vcs.blame.pane != nil
+    item = command_item(:vcs_blame)
+
+    toggle = %Toggle{
+      id: item.id,
+      label: item.label,
+      shortcut: item.shortcut,
+      tooltip: item.tooltip,
+      checked?: on?,
+      enabled?: vcs.active? and MapSet.member?(vcs.capabilities, :blame)
+    }
+
+    options = [
+      %Toggle{
+        id: "vcs_blame_whitespace",
+        label: "Ignore whitespace in blame",
+        checked?: vcs.blame.ignore_whitespace?,
+        tooltip: "Look past commits that only changed spaces."
+      },
+      %Toggle{
+        id: "vcs_blame_moves",
+        label: "Follow moved lines",
+        checked?: vcs.blame.follow_moves?,
+        tooltip: "Look past commits that only moved or copied a line. Slower."
+      },
+      command_item(:vcs_open_commit)
+    ]
+
+    before = if on? or vcs.back != nil, do: [command_item(:vcs_blame_before)], else: []
+    back = if vcs.back != nil, do: [command_item(:vcs_back)], else: []
+
+    [%{toggle | enabled?: toggle.enabled? and not covered?(state)}] ++
+      if(on?, do: options, else: []) ++ before ++ back
+  end
+
+  defp covered?(state), do: Quillex.GUI.Comparison.covered?(state.compare)
 
   # Offered where there can be something to do; what a caret is on is looked at
   # when the command is given.
@@ -2308,6 +2354,8 @@ defmodule Quillex.RootScene.Renderizer do
         highlight_source: Quillex.RadixCache.HighlightStore.source(),
         # Silent until a file is compared.
         decoration_source: Quillex.RadixCache.Sources.decorations(:main),
+        # And until blame is asked for.
+        annotation_source: Quillex.RadixCache.Sources.annotations(:main),
         # QA A5: a thin line either side of the text pane, none on top/bottom
         # (top would double the tab bar's edge; bottom hugs the window edge)
         border_sides: [:left, :right],

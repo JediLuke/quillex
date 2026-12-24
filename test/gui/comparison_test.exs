@@ -176,4 +176,23 @@ defmodule Quillex.GUI.ComparisonTest do
     assert VcsStore.initial().selected == nil
     assert Comparison.header(diff(%{path: nil, left: nil, right: nil}), :base, 1) == {"", ""}
   end
+
+  test "the line that was there before a line" do
+    alias Quillex.Diff.Hunk
+    hunk = &%Hunk{old_start: &1, old_count: &2, new_start: &3, new_count: &4}
+    before = fn hunks, lines -> Enum.map(lines, &Comparison.line_before(hunks, &1)) end
+
+    assert before.([], [1, 9]) == [1, 9]
+    # Two lines became three.
+    assert before.([hunk.(5, 2, 5, 3)], 4..8) == [4, 5, 6, 6, 7]
+    # Two were added after the fourth.
+    assert before.([hunk.(4, 0, 5, 2)], 4..7) == [4, 4, 4, 5]
+    # Two were removed after the fourth.
+    assert before.([hunk.(5, 2, 4, 0)], 3..5) == [3, 4, 7]
+    # The whole file is new, or its start is gone.
+    assert before.([hunk.(0, 0, 1, 3)], 1..3) == [1, 1, 1]
+    assert before.([hunk.(1, 2, 0, 0)], 1..2) == [3, 4]
+    # The last hunk above is the one that counts.
+    assert before.([hunk.(2, 1, 2, 2), hunk.(9, 1, 10, 1)], [5, 10, 11]) == [4, 9, 10]
+  end
 end

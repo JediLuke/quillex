@@ -538,6 +538,21 @@ defmodule Quillex.GUI.Palette do
     }
   end
 
+  @doc "The notes beside the lines, and what is said on hover: `annotation_styles`."
+  def annotation_styles(p) do
+    %{
+      text: p.diff_mark,
+      strong: p.diff_mark,
+      dim: p.diff_mark,
+      rule: p.line_numbers,
+      hover_bg: p.diff_filler,
+      tip_bg: p.dropdown_bg,
+      tip_border: p.dropdown_border,
+      tip_text: p.dropdown_fg,
+      tip_dim: p.dropdown_fg
+    }
+  end
+
   @doc "The strip that shows where a file's changes are: a `ScenicWidgets.OverviewStrip`."
   def overview_colors(p) do
     %{

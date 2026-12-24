@@ -22,7 +22,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   The header's clickable ids are `:target`, `:base` (its name, and every other
   line about what is compared), `:compare_directly`, `:layout`, `:clear_filter`,
-  `:error_details`, `:undo_discard`, `:hide_reviewed` and `:show_reviewed`.
+  `:error_details`, `:undo_discard`, `:back` (from a commit that was opened), `:hide_reviewed` and `:show_reviewed`.
 
   A file has a box to tick it as reviewed, neither ticked nor not (`:mixed`) when
   it has changed since. With the reviewed ones hidden they are left out, and
@@ -228,7 +228,8 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   defp lines(%{availability: :ok, comparison: %{base: base}} = vcs, columns, now)
        when base != nil do
-    comparison(vcs.comparison) ++
+    back(vcs, columns, now) ++
+      comparison(vcs.comparison) ++
       note(vcs.comparison, columns) ++
       commit(vcs, now) ++ totals(vcs) ++ review(vcs, columns) ++ undo(vcs, columns)
   end
@@ -242,6 +243,24 @@ defmodule Quillex.GUI.ChangesPaneModel do
   defp comparison(%{target: target, base: base}) do
     parts = [{target_name(target), :target}, {"  vs  ", nil}, {printable(base), :base}]
     [Map.put(line(Enum.map_join(parts, &elem(&1, 0)), :text), :parts, parts)]
+  end
+
+  # A commit was opened from another comparison: which, and the way back to it.
+  defp back(%{back: nil}, _columns, _now), do: []
+
+  defp back(%{back: %{commit: commit, to: to}}, columns, now) do
+    base = if to.base, do: printable(to.base), else: "base"
+    way = cut("‹ Back to #{target_name(to.target)} vs #{base}", columns)
+
+    [
+      Map.put(line(way, :text), :parts, [{way, :back}]),
+      line(cut(printable(commit.subject), columns), :text),
+      line(cut("#{printable(commit.author)} · #{age(commit.authored_at, now)}", columns), :dim)
+    ]
+  end
+
+  defp cut(text, columns) do
+    if String.length(text) <= columns, do: text, else: String.slice(text, 0, columns - 1) <> "…"
   end
 
   # The commit really on the left, whichever way it was chosen.

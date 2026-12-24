@@ -7,7 +7,7 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
 
   import Quillex.TestHelpers.VersionControl
 
-  alias Quillex.RadixCache.{DiffStore, VcsStore, ViewStore}
+  alias Quillex.RadixCache.{BlameStore, DiffStore, VcsStore, ViewStore}
   alias Quillex.RootScene.Renderizer
   alias Quillex.TestHelpers.ScratchRepo
   alias ScenicMcp.Probes
@@ -34,6 +34,9 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
     :scroll_link,
     :host_keys,
     :decorations,
+    :annotations,
+    :line_number_width,
+    :show_line_numbers,
     :read_only,
     :lines
   ]
@@ -105,6 +108,10 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
         settle()
         click_name("row_pane_check_unstaged_lib/folds.ex")
         assert wait_until(fn -> VcsStore.get_state().reviews != %{} end)
+        Probes.send_keys("f6", [])
+        Probes.send_keys("b", ["ctrl", "alt"])
+        assert wait_until(fn -> working().annotations != nil or base().annotations != nil end)
+        settle()
         row = menu_item(:view, "word_wrap")
         refute row.enabled?
         assert row.tooltip == "Not available while comparing side by side."
@@ -133,7 +140,7 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
                ) == []
 
         for row <- ~w(vcs_stage vcs_unstage vcs_discard vcs_undo_discard vcs_commit
-                      vcs_reviewed vcs_next_unreviewed),
+                      vcs_reviewed vcs_next_unreviewed vcs_blame),
             do: refute(menu_item(:vcs, row).enabled?, row)
 
         now = editor()
@@ -156,6 +163,8 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
 
         refute Enum.any?(messages, &(inspect(&1) =~ "scrolled")), inspect(messages, limit: 10)
         assert working().decorations == nil
+        assert working().annotations == nil
+        assert :sys.get_state(BlameStore).following == nil
         {:ok, context}
       end
 

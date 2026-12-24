@@ -8,10 +8,11 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
   import Quillex.TestHelpers.VersionControl
 
   alias Quillex.Files.WorkingCopySync
-  alias Quillex.RadixCache.VcsStore
+  alias Quillex.RadixCache.{BlameStore, VcsStore}
   alias Quillex.TestHelpers.ScratchRepo
   alias Quillex.VCS.Git.Exec
   alias ScenicMcp.Probes
+  alias ScenicWidgets.TextField.State
 
   setup_all do
     {:ok, scratch: start!()}
@@ -23,6 +24,7 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
 
     assert :sys.get_state(VcsStore).poll == nil
     refute VcsStore.get_state().active?
+    assert %{following: nil, reading: nil, kept: []} = :sys.get_state(BlameStore)
   end
 
   spex "Version Control costs nothing until it is used" do
@@ -70,6 +72,8 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
         settle()
         pane = working()
         assert pane.decorations == nil
+        assert pane.annotations == nil
+        assert State.annotation_width(pane) == 0
         assert pane.host_keys == []
         assert rows_of(pane) == length(pane.lines)
 
@@ -87,8 +91,9 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
             ],
             do: assert(Scenic.Scene.child(root_scene(), id) == {:ok, []}, "#{id}")
 
-        # Revert, stage, unstage, discard, commit, tick, the next one to tick.
-        for key <- ~w(r s u k c v n), do: Probes.send_keys(key, ["ctrl", "alt"])
+        # Revert, stage, unstage, discard, commit, tick, the next one to tick, blame,
+        # a line's commit, and before it.
+        for key <- ~w(r s u k c v n b o p), do: Probes.send_keys(key, ["ctrl", "alt"])
         settle()
         assert working().lines == pane.lines
         assert root_state().vcs_prompt == nil
@@ -96,8 +101,12 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
         assert Exec.call_count() == context.calls
 
         for row <- ~w(vcs_stage vcs_unstage vcs_discard vcs_undo_discard vcs_commit
-                      vcs_reviewed vcs_next_unreviewed),
+                      vcs_reviewed vcs_next_unreviewed vcs_blame),
             do: refute(menu_item(:vcs, row).enabled?, row)
+
+        for row <- ~w(vcs_blame_whitespace vcs_blame_moves vcs_open_commit vcs_blame_before
+                      vcs_back),
+            do: assert(menu_item(:vcs, row) == nil, row)
 
         assert ScratchRepo.git!(context.scratch, ["diff", "--cached", "--name-only"]) == ""
         refute menu_item(:vcs, "vcs_revert_change").enabled?

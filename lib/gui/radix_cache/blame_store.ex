@@ -26,7 +26,7 @@ defmodule Quillex.RadixCache.BlameStore do
   alias Quillex.Diff
   alias Quillex.Diff.{Hunk, Options}
   alias Quillex.GUI.BlameNotes
-  alias Quillex.RadixCache.{PaneStore, Sources, VcsStore}
+  alias Quillex.RadixCache.{PaneStore, Sources}
   alias Quillex.VCS.{Blame, Error, Revision}
 
   @debounce_ms 150
