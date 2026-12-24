@@ -15,6 +15,12 @@ defmodule Quillex.GUI.CommitBoxTest do
     assert CommitBox.label(%{@view | amend: %{message: "m", short: "abc"}}) == "Amend last commit"
     assert CommitBox.label(%{@view | amend: :loading, count: 1}) == "Commit 1 file"
     assert CommitBox.label(%{@view | count: 1, committing?: true}) == "Committing…"
+
+    # Where that does not fit.
+    assert CommitBox.label(%{@view | count: 12}, 15) == "Commit 12 files"
+    assert CommitBox.label(%{@view | count: 12}, 14) == "Commit"
+    assert CommitBox.label(%{@view | amend: %{message: "m", short: "abc"}}, 8) == "Amend"
+    assert CommitBox.label(%{@view | committing?: true}, 8) == "Wait…"
   end
 
   test "of a hook's output the end is shown, in as many columns as there are" do

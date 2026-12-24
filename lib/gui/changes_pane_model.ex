@@ -809,7 +809,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
     changes
     |> Enum.reject(&(view.checklist? and view.hide_reviewed? and reviewed(vcs, &1) == true))
     |> Enum.filter(&String.contains?(String.downcase(printable(&1.path)), wanted))
-    |> Enum.sort_by(&place(&1, sort))
+    |> Enum.sort_by(&place(&1, if(every_file?(vcs), do: :name, else: sort)))
   end
 
   defp list_row(change, vcs) do
@@ -871,7 +871,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
       |> Enum.group_by(fn {[first | _], _} -> first end, fn {[_ | rest], change} ->
         {rest, change}
       end)
-      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.sort_by(fn {name, _inside} -> FileTree.place({name, :folder}) end)
       |> Enum.flat_map(fn {name, inside} ->
         {name, inside} = compact(name, inside)
         folder(name, inside, prefix, depth, vcs, section)
@@ -905,11 +905,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
   # ── Every file ──
 
   defp every_file(%{tree: tree, view: view} = vcs, changes, section) do
-    # A filter that has just changed still has what the one before it found.
-    there =
-      if view.filter == "",
-        do: tree.folders,
-        else: if(tree.found, do: nested(tree.found.paths), else: %{})
+    there = if view.filter == "", do: tree.folders, else: nested(found(tree.found, view.filter))
 
     changed = for change <- vcs.changes, change.area == section, do: change.path
     staged = for change <- vcs.changes, change.area == :staged, do: change.path
@@ -928,6 +924,15 @@ defmodule Quillex.GUI.ChangesPaneModel do
     }
 
     all_in("", 0, vcs, about) ++ more_found(tree.found)
+  end
+
+  # A filter that has just changed has at first what the one before it found.
+  defp found(nil, _filter), do: []
+  defp found(%{filter: filter, paths: paths}, filter), do: paths
+
+  defp found(%{paths: paths}, filter) do
+    wanted = String.downcase(filter)
+    Enum.filter(paths, &String.contains?(String.downcase(&1), wanted))
   end
 
   defp more_found(%{more?: true, paths: paths}),

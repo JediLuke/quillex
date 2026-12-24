@@ -64,6 +64,18 @@ defmodule Quillex.GUI.CommitBox do
   def label(%{count: 1}), do: "Commit 1 file"
   def label(%{count: count}), do: "Commit #{count} files"
 
+  @doc "Those words, or in a narrow box the one that matters: how many is over the list."
+  def label(view, columns) do
+    long = label(view)
+
+    cond do
+      String.length(long) <= columns -> long
+      view.committing? -> "Wait…"
+      view.amend != nil -> "Amend"
+      true -> "Commit"
+    end
+  end
+
   @doc """
   The lines below the button, no wider than `columns`: `{tone, text}`. Of more
   output than there is room for, the end is shown: that is where a hook says why.
@@ -406,7 +418,9 @@ defmodule Quillex.GUI.CommitBox do
     })
   end
 
-  defp button(graph, %{theme: theme, view: view, label: label}, top, height) do
+  defp button(graph, %{theme: theme, view: view, frame: frame}, top, height) do
+    room = frame.size.width - 5 * theme.padding - amend_width(theme)
+    label = label(view, trunc(room / (theme.font_size * @character)))
     ready? = (view.count > 0 or view.amend != nil) and not view.committing?
 
     graph
@@ -427,9 +441,12 @@ defmodule Quillex.GUI.CommitBox do
   defp button_width(theme, label),
     do: String.length(label) * theme.font_size * @character + 2 * theme.padding
 
+  defp amend_width(%{small_font_size: size, padding: padding}),
+    do: size + padding + String.length("Amend") * size * @character
+
   defp amend(graph, %{theme: theme, view: view, frame: frame}, top, height) do
     size = theme.small_font_size
-    width = size + theme.padding + String.length("Amend") * size * @character
+    width = amend_width(theme)
     left = frame.size.width - theme.padding - width
     box = top + (height - size) / 2
 

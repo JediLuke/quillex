@@ -130,7 +130,10 @@ defmodule Quillex.VcsUnmodifiedFilesSpex do
         assert order == Enum.filter(row_ids(), &(&1 in order))
         assert length(order) == 4
         Probes.send_keys("pagedown", ["alt"])
-        assert wait_until(fn -> VcsStore.get_state().selected == "fresh.txt" end), inspect({VcsStore.get_state().selected, order})
+
+        assert wait_until(fn -> VcsStore.get_state().selected == "fresh.txt" end),
+               inspect({VcsStore.get_state().selected, order})
+
         settle()
         {:ok, context}
       end
@@ -146,13 +149,12 @@ defmodule Quillex.VcsUnmodifiedFilesSpex do
 
       then_ "the filter finds any file, in folders that were never opened too", context do
         VcsStore.set_view(:filter, "page_1")
-        settle()
-        assert ["docs/" | pages] = tree()
-        assert length(pages) == 10
+        assert wait_until(fn -> length(tree()) == 11 end)
+        assert hd(tree()) == "docs/"
         VcsStore.set_view(:filter, "calc")
-        assert tree() == ["lib/", "lib/calc.ex"]
+        assert wait_until(fn -> tree() == ["lib/", "lib/calc.ex"] end)
         VcsStore.set_view(:filter, "")
-        assert "same.txt" in tree()
+        assert wait_until(fn -> "same.txt" in tree() end)
         refute "docs/page_10.md" in tree()
         {:ok, context}
       end
