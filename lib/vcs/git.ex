@@ -12,7 +12,7 @@ defmodule Quillex.VCS.Git do
 
   alias Quillex.Diff.Options
   alias Quillex.VCS.{Change, Error, Ref, Repo, Revision, Status}
-  alias Quillex.VCS.Git.{Blame, DiffArgs, Exec, Write}
+  alias Quillex.VCS.Git.{Bisect, Blame, DiffArgs, Exec, Write}
 
   # Reading a large working copy is allowed longer than a lookup.
   @changes_timeout_ms 30_000
@@ -45,7 +45,7 @@ defmodule Quillex.VCS.Git do
   end
 
   @impl true
-  def capabilities(%Repo{}), do: MapSet.new([:staging, :blame])
+  def capabilities(%Repo{}), do: MapSet.new([:staging, :blame, :bisect])
 
   @impl true
   defdelegate stage(repo, what), to: Write
@@ -64,6 +64,30 @@ defmodule Quillex.VCS.Git do
 
   @impl true
   defdelegate commit(repo, message, opts), to: Write
+
+  @impl true
+  defdelegate bisect(repo), to: Bisect, as: :read
+
+  @impl true
+  defdelegate bisect_range(repo, bad, good), to: Bisect, as: :range
+
+  @impl true
+  defdelegate bisect_start(repo, range), to: Bisect, as: :start
+
+  @impl true
+  defdelegate bisect_resume(repo), to: Bisect, as: :resume
+
+  @impl true
+  defdelegate bisect_mark(repo, id, answer), to: Bisect, as: :mark
+
+  @impl true
+  defdelegate bisect_undo(repo), to: Bisect, as: :undo
+
+  @impl true
+  defdelegate bisect_stop(repo), to: Bisect, as: :stop
+
+  @impl true
+  defdelegate bisect_log(bisect), to: Bisect, as: :log
 
   @impl true
   def status(%Repo{} = repo) do

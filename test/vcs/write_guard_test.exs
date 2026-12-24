@@ -42,6 +42,23 @@ defmodule Quillex.VCS.WriteGuardTest do
     refute String.starts_with?(scratch.path, File.cwd!())
   end
 
+  test "a copy for bisecting is kept in a scratch folder too, and can be written to" do
+    folder = Application.fetch_env!(:quillex, :bisect_folder)
+    assert Path.basename(folder) =~ ~r/\Aquillex-scratch-/
+    copy = Path.join(folder, "copy")
+    File.mkdir_p!(copy)
+    assert Exec.assert_writable!(copy) == :ok
+
+    # One step in, and no further; and only in the temporary folder.
+    File.mkdir_p!(Path.join(copy, "deeper"))
+
+    for dir <- [Path.join(copy, "deeper"), "/quillex-scratch-x/copy"] do
+      assert_raise ArgumentError, ~r/not a scratch repository/, fn ->
+        Exec.assert_writable!(dir)
+      end
+    end
+  end
+
   test "it has an identity and hooks of its own, not the machine's" do
     scratch = ScratchRepo.create!()
     on_exit(fn -> ScratchRepo.cleanup(scratch) end)

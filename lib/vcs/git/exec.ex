@@ -100,7 +100,8 @@ defmodule Quillex.VCS.Git.Exec do
   @doc """
   Raises for a folder that is not to be written to. Where the application's
   `:vcs_writes_only_in` names a prefix, as it does in the tests, that is every
-  folder but those directly in the temporary directory with such a name.
+  folder but those directly in the temporary directory with such a name, and the
+  folders directly in one of those: a copy for bisecting is one.
   """
   @spec assert_writable!(Path.t()) :: :ok
   def assert_writable!(dir) do
@@ -109,7 +110,9 @@ defmodule Quillex.VCS.Git.Exec do
         :ok
 
       prefix ->
-        if String.starts_with?(Path.basename(dir), prefix) and in_temporary_folder?(dir),
+        scratch? = &(String.starts_with?(Path.basename(&1), prefix) and in_temporary_folder?(&1))
+
+        if scratch?.(dir) or scratch?.(Path.dirname(dir)),
           do: :ok,
           else: raise(ArgumentError, "not a scratch repository: #{inspect(dir)}")
     end

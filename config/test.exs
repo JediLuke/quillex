@@ -18,6 +18,11 @@ config :quillex,
 # any folder but the ones Quillex.TestHelpers.ScratchRepo makes.
 config :quillex, vcs_writes_only_in: "quillex-scratch-"
 
+# Nor keep its copies for bisecting where the user's are. A folder for each run,
+# which test_helper.exs and the Version Control spex clear away.
+config :quillex,
+  bisect_folder: Path.join(System.tmp_dir!(), "quillex-scratch-bisect-#{System.pid()}")
+
 # scenic_mcp port for the test environment. 9987 is the default, so spex can
 # run beside a dev instance (Quillex=9997, Flamelex=9999). SCENIC_MCP_TEST_PORT
 # overrides it so several checkouts (fast-worktree worktrees) can run spex at
