@@ -56,15 +56,27 @@ defmodule Quillex.Diff.IntralineTest do
              {"a long enough line [one two]", "a long enough line [three four]"}
   end
 
-  test "coincidental matches are given up on" do
-    assert Intraline.ranges(
-             "    do: %{document | col: max(1, document.col - count)}",
-             "    if document.col == 1 and document.line > 1,"
-           ) == :whole_line
+  test "every difference is marked, however much of the line it is" do
+    assert both(
+             "    result = old_call(a)",
+             "    result = Some.Other.Module.with_a_long_name(first, second, third)"
+           ) ==
+             {"    result = [old_call(a])",
+              "    result = [Some.Other.Module.with_a_long_name(first, second, third])"}
   end
 
-  test "mostly different, or very long, is the whole line" do
+  test "and however many of them there are" do
+    assert both(
+             "  move(from_x, keep_a, from_y, keep_b, from_z, keep_c, from_w, keep_d)",
+             "  move(to_x, keep_a, to_y, keep_b, to_z, keep_c, to_w, keep_d)"
+           ) ==
+             {"  move([from_x], keep_a, [from_y], keep_b, [from_z], keep_c, [from_w], keep_d)",
+              "  move([to_x], keep_a, [to_y], keep_b, [to_z], keep_c, [to_w], keep_d)"}
+  end
+
+  test "lines without a word in common, or very long ones, are changed as a whole" do
     assert Intraline.ranges("", "x") == :whole_line
+    assert Intraline.ranges("  alpha(beta)", "  gamma = delta(epsilon)") == :whole_line
     long = String.duplicate("a ", 300)
     assert Intraline.ranges(long, long <> "b") == :whole_line
   end

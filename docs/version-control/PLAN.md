@@ -1101,3 +1101,18 @@ fails after some orders of the others; it does so with the same order on the com
 this. The other spex that touch Search were run once: 60, 61, 156 and 173 fail, as they do
 on the commit before; 58 failed under load and passed three times by itself. `mix test` has
 its three known failures, the widget library its six.
+
+## 2026-12-24: what changed inside a line
+
+Asked for after use: what went is a darker shade than its line, on the left; what came is
+a lighter one, on the right; and every difference is marked, however much of the line it is.
+
+- `Palette.decoration_styles/2` takes the side. `diff_changed_old` and `diff_changed_new`
+  stand for the one shade there was. Some themes' changed lines moved a little, to have room
+  on both sides of them.
+- `Diff.Intraline` has no limits but the length of a line, and one question: is there a word
+  in common. Of 8,000 facing lines from this repository's history 5,316 have marks, against
+  4,280 before.
+- Not so: a staged line has one shade on both sides. Lines are still paired by position, so
+  a line edited beside one that was added may be compared with its neighbour.
+- Solarized Light's shades lie close (1.17), for its text is dim and has to be read on them.

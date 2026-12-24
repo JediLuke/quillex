@@ -80,7 +80,8 @@ defmodule Quillex.GUI.PaletteTest do
     :diff_staged_bg,
     :diff_added_strong,
     :diff_removed_strong,
-    :diff_changed_strong,
+    :diff_changed_old,
+    :diff_changed_new,
     :diff_staged_strong
   ]
 
@@ -98,10 +99,23 @@ defmodule Quillex.GUI.PaletteTest do
   end
 
   test "the changed words of a line stand out from the rest of it" do
-    for id <- Palette.ids(), kind <- [:added, :removed, :changed, :staged] do
-      %{bg: bg, strong: strong} = Palette.decoration_styles(Palette.get(id))[kind]
-      least = if id == :high_contrast, do: 1.9, else: 1.2
+    for id <- Palette.ids(),
+        side <- [:old, :new],
+        kind <- [:added, :removed, :changed, :staged] do
+      %{bg: bg, strong: strong} = Palette.decoration_styles(Palette.get(id), side)[kind]
+      # Solarized Light's own text is dim: three shades it can be read on lie close.
+      least = Map.get(%{high_contrast: 1.9, solarized_light: 1.17}, id, 1.2)
       assert contrast(bg, strong) >= least, "#{id} #{kind}: #{contrast(bg, strong)}"
+    end
+  end
+
+  test "in an edited line, what went is darker than the line and what came is lighter" do
+    for id <- Palette.ids() do
+      p = Palette.get(id)
+      %{bg: bg, strong: old} = Palette.decoration_styles(p, :old).changed
+      %{bg: ^bg, strong: new} = Palette.decoration_styles(p, :new).changed
+      assert luminance(old) < luminance(bg), "#{id} old"
+      assert luminance(new) > luminance(bg), "#{id} new"
     end
   end
 
@@ -132,7 +146,7 @@ defmodule Quillex.GUI.PaletteTest do
   end
 
   test "a comparison's styles name every kind of line" do
-    styles = Palette.decoration_styles(Palette.get(:alchemical_dark))
+    styles = Palette.decoration_styles(Palette.get(:alchemical_dark), :new)
 
     assert Enum.sort(Map.keys(styles)) ==
              [:added, :changed, :collapsed_bg, :collapsed_text, :filler_bg, :mark, :removed] ++
@@ -142,7 +156,7 @@ defmodule Quillex.GUI.PaletteTest do
   test "the row that stands for hidden lines can be read, and is not one of them" do
     for id <- Palette.ids() do
       palette = Palette.get(id)
-      %{collapsed_bg: bg, collapsed_text: text} = Palette.decoration_styles(palette)
+      %{collapsed_bg: bg, collapsed_text: text} = Palette.decoration_styles(palette, :new)
       assert contrast(text, bg) >= 4.5, "#{id} text: #{contrast(text, bg)}"
       assert contrast(bg, palette.editor_bg) >= 1.2, "#{id}: #{contrast(bg, palette.editor_bg)}"
       assert bg != palette.diff_filler

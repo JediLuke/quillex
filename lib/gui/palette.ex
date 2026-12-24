@@ -128,7 +128,8 @@ defmodule Quillex.GUI.Palette do
       diff_staged_bg: {22, 28, 100},
       diff_added_strong: {36, 84, 66},
       diff_removed_strong: {112, 28, 66},
-      diff_changed_strong: {94, 60, 16},
+      diff_changed_old: {74, 44, 10},
+      diff_changed_new: {160, 112, 44},
       diff_staged_strong: {58, 74, 170},
       diff_filler: {92, 76, 190},
       diff_collapsed: {55, 58, 70},
@@ -201,11 +202,12 @@ defmodule Quillex.GUI.Palette do
       diff_conflict: {150, 30, 140},
       diff_added_bg: {200, 236, 206},
       diff_removed_bg: {250, 208, 214},
-      diff_changed_bg: {250, 230, 180},
+      diff_changed_bg: {246, 214, 140},
       diff_staged_bg: {170, 226, 246},
       diff_added_strong: {150, 214, 162},
       diff_removed_strong: {240, 160, 172},
-      diff_changed_strong: {238, 202, 110},
+      diff_changed_old: {232, 174, 64},
+      diff_changed_new: {255, 240, 204},
       diff_staged_strong: {110, 196, 230},
       diff_filler: {210, 203, 232},
       diff_collapsed: {186, 177, 220},
@@ -281,7 +283,8 @@ defmodule Quillex.GUI.Palette do
       diff_staged_bg: {62, 22, 92},
       diff_added_strong: {0, 76, 42},
       diff_removed_strong: {112, 32, 44},
-      diff_changed_strong: {82, 60, 0},
+      diff_changed_old: {28, 22, 4},
+      diff_changed_new: {82, 68, 8},
       diff_staged_strong: {96, 40, 138},
       diff_filler: {16, 74, 88},
       diff_collapsed: {28, 90, 106},
@@ -353,11 +356,12 @@ defmodule Quillex.GUI.Palette do
       diff_conflict: {175, 28, 102},
       diff_added_bg: {232, 242, 200},
       diff_removed_bg: {255, 229, 218},
-      diff_changed_bg: {252, 236, 186},
+      diff_changed_bg: {255, 230, 152},
       diff_staged_bg: {248, 224, 252},
       diff_added_strong: {198, 226, 150},
       diff_removed_strong: {250, 202, 190},
-      diff_changed_strong: {240, 212, 130},
+      diff_changed_old: {255, 207, 88},
+      diff_changed_new: {255, 250, 234},
       diff_staged_strong: {226, 204, 246},
       diff_filler: {228, 220, 196},
       diff_collapsed: {212, 202, 172},
@@ -430,11 +434,12 @@ defmodule Quillex.GUI.Palette do
       diff_conflict: {255, 130, 255},
       diff_added_bg: {0, 62, 28},
       diff_removed_bg: {92, 12, 12},
-      diff_changed_bg: {70, 54, 0},
+      diff_changed_bg: {96, 72, 0},
       diff_staged_bg: {84, 0, 130},
       diff_added_strong: {0, 118, 54},
       diff_removed_strong: {172, 34, 34},
-      diff_changed_strong: {135, 104, 0},
+      diff_changed_old: {40, 28, 0},
+      diff_changed_new: {152, 116, 0},
       diff_staged_strong: {150, 20, 220},
       diff_filler: {52, 52, 52},
       diff_collapsed: {0, 50, 110},
@@ -501,11 +506,12 @@ defmodule Quillex.GUI.Palette do
       diff_conflict: {120, 0, 120},
       diff_added_bg: {205, 240, 212},
       diff_removed_bg: {255, 214, 214},
-      diff_changed_bg: {255, 238, 170},
+      diff_changed_bg: {255, 218, 116},
       diff_staged_bg: {234, 206, 255},
       diff_added_strong: {150, 220, 165},
       diff_removed_strong: {250, 165, 165},
-      diff_changed_strong: {245, 210, 90},
+      diff_changed_old: {244, 184, 50},
+      diff_changed_new: {255, 244, 200},
       diff_staged_strong: {200, 146, 250},
       diff_filler: {216, 216, 216},
       diff_collapsed: {192, 206, 226},
@@ -543,12 +549,17 @@ defmodule Quillex.GUI.Palette do
     }
   end
 
-  @doc "How the text pane draws the lines of a comparison: its `decoration_styles`."
-  def decoration_styles(p) do
+  @doc """
+  How the text pane of one side of a comparison draws its lines: `decoration_styles`.
+  In an edited line, what went is darker than the line and what came is lighter.
+  """
+  def decoration_styles(p, side) when side in [:old, :new] do
+    changed = if side == :old, do: p.diff_changed_old, else: p.diff_changed_new
+
     %{
       added: %{bg: p.diff_added_bg, strong: p.diff_added_strong},
       removed: %{bg: p.diff_removed_bg, strong: p.diff_removed_strong},
-      changed: %{bg: p.diff_changed_bg, strong: p.diff_changed_strong},
+      changed: %{bg: p.diff_changed_bg, strong: changed},
       staged: %{bg: p.diff_staged_bg, strong: p.diff_staged_strong},
       filler_bg: p.diff_filler,
       mark: p.diff_mark,

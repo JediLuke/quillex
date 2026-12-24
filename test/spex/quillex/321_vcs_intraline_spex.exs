@@ -8,6 +8,7 @@ defmodule Quillex.VcsIntralineSpex do
 
   import Quillex.TestHelpers.VersionControl
 
+  alias Quillex.GUI.Palette
   alias Quillex.RadixCache.VcsStore
   alias Quillex.TestHelpers.ScratchRepo
   alias ScenicMcp.Probes
@@ -29,6 +30,17 @@ defmodule Quillex.VcsIntralineSpex do
 
     on_exit(fn -> VcsStore.set_option(:intraline, true) end)
     {:ok, scratch: scratch}
+  end
+
+  # What the stronger marks of a pane are filled with.
+  defp shades(id) do
+    for %{
+          id: {:decoration_range, _, _, _},
+          styles: %{fill: {:color, {:color_rgba, {r, g, b, 255}}}}
+        } <-
+          Map.values(:sys.get_state(child_pid(id)).assigns.graph.primitives),
+        uniq: true,
+        do: {r, g, b}
   end
 
   # The words under a pane's stronger marks, and whether that is what is drawn.
@@ -61,6 +73,13 @@ defmodule Quillex.VcsIntralineSpex do
       then_ "that word is marked on both sides, and a rewritten line is not", context do
         assert marked(base(), :base_pane) == [{2, "hello", :changed}]
         assert marked(working(), :buffer_pane) == [{2, "goodbye", :changed}]
+        {:ok, context}
+      end
+
+      then_ "it is darker than its line where it went, and lighter where it came", context do
+        palette = Palette.get(root_state().theme)
+        assert shades(:base_pane) == [palette.diff_changed_old]
+        assert shades(:buffer_pane) == [palette.diff_changed_new]
         {:ok, context}
       end
 
