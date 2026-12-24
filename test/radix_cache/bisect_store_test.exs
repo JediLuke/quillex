@@ -29,6 +29,7 @@ defmodule Quillex.RadixCache.BisectStoreTest do
       VcsStore.leave()
       settled()
       VcsStore.set_base(nil)
+      VcsStore.show(:uncommitted)
       VcsStore.await_idle()
 
       for ref <- Buffer.list(), ref.name == "bisect output", do: BufferManager.close_tab(ref)

@@ -1063,6 +1063,10 @@ defmodule Quillex.RadixCache.VcsStore do
 
   defp perform(repo, {:unstage, what}, _given), do: answer(repo.impl.unstage(repo, what))
 
+  # Asked for twice before the first had been done.
+  defp perform(_repo, {:undo_discard, :last}, %{discards: []}),
+    do: refused("There is no discard to undo")
+
   defp perform(repo, {:undo_discard, :last}, %{discards: discards}) do
     with {:ok, _} <- answer(repo.impl.undo_discard(repo, discards)) do
       ExternalFileSync.poll_now()

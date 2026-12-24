@@ -152,6 +152,10 @@ defmodule Quillex.RadixCache.VcsStoreWriteTest do
     assert view.undo == nil
     assert length(view.changes) == 3
     assert File.read!(ScratchRepo.path(scratch, "new.txt")) == "new\n"
+
+    # As by a second click on what was still there to be clicked.
+    VcsStore.undo_discard()
+    assert %{ok?: false, message: "There is no discard to undo"} = settled().outcome
   end
 
   test "an undo that is refused is still offered", %{scratch: scratch} do

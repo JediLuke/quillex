@@ -33,7 +33,7 @@ differently, and no git command runs.
 ## 3. Modes and transitions
 
 ```
-                     Mod+Shift+G, or Version Control ▸ Compare Changes
+                     Mod+Shift+G, or Version Control ▸ Show File Diffs
    ┌──────────────┐ ─────────────────────────────────────────────▶ ┌────────────────────┐
    │   EDITING    │                                                │  VERSION CONTROL   │
    │ (as today)   │ ◀───────────────────────────────────────────── │  sidebar: changes  │
@@ -76,71 +76,61 @@ an empty state, not an error.
 A fifth icon (a branch glyph: two dots joined to a third) sits after View and
 before Help. The icon strip widens from 140 px to 175 px (five 35 px cells).
 
-Rows marked ① ship in phase 1, ② in phase 2, and so on. Rows for a later phase
-do not appear before it is built: there are no greyed-out promises.
+What is compared, and which files are listed, is chosen **in the list itself**, where
+it is seen (section 5). The menu has the mode's switch, the options that are used less,
+and the commands with a shortcut. A row for something that is not built is not there.
 
 ```
 ┌─ Version Control ────────────────────────────────────┐
-│ ✓ Compare Changes                        Ctrl+Shift+G │ ①  toggle: enter / leave the mode
-│ ───────────────────────────────────────────────────── │
-│   COMPARING                                            │ ①  section heading
-│   Base            main  (where this branch started) … │ ①  opens the base picker
-│   Target          Working copy                      … │ ①b opens the target picker
-│   Compare    [ Since branching | Directly ]           │ ①  segmented: merge-base or direct
-│   Swap Sides                                           │ ①b
+│ ✓ Show File Diffs                        Ctrl+Shift+G │   toggle: enter / leave the mode
 │ ───────────────────────────────────────────────────── │
 │   HOW TO COMPARE                                       │
-│   Method          Patience                          ▾ │ ①  select: algorithm
-│   Whitespace      Show all changes                  ▾ │ ①  select: whitespace policy
-│   ☐ Ignore blank lines                                │ ①
-│   ☑ Changes within lines                              │ ①  toggle: intra-line detail
-│   ☑ Detect renames                                    │ ①b
+│   Method          Patience                          ◂ │   select: algorithm
+│   Whitespace      Show all changes                  ◂ │   select: whitespace policy
+│   ☐ Ignore blank lines                                │
+│   ☑ Changes within lines                              │
 │ ───────────────────────────────────────────────────── │
 │   SHOW                                                 │
-│   ☐ Collapse unchanged lines                          │ ①c
-│   Files as     [ List | Tree ]                        │ ①
-│   ☐ Hide reviewed files                               │ ③
-│   ☑ Include untracked files                           │ ①
+│   ☐ Collapse unchanged lines                          │
+│   Sorted by       Path                              ◂ │
+│   ☑ Include untracked files                           │
+│   ☐ Review checklist                                  │   off by default, section 14
 │ ───────────────────────────────────────────────────── │
-│   Next Change                                  Alt+↓  │ ①
-│   Previous Change                              Alt+↑  │ ①
-│   Next Changed File                       Alt+PageDn  │ ①
-│   Previous Changed File                   Alt+PageUp  │ ①
-│   Other Side                                     F6   │ ①
+│   Next Change                                  Alt+↓  │
+│   Previous Change                              Alt+↑  │
+│   Next Changed File                       Alt+PageDn  │
+│   Previous Changed File                   Alt+PageUp  │
+│   Other Side                                     F6   │
 │ ───────────────────────────────────────────────────── │
-│   Revert This Change                       Ctrl+Alt+R │ ①c
+│   ☐ Reviewed                               Ctrl+Alt+V │   these three only with the
+│   Next Unreviewed File                     Ctrl+Alt+N │   review checklist on
+│   ☐ Hide reviewed files                               │
 │ ───────────────────────────────────────────────────── │
-│   Refresh                                        F5   │ ①
+│   ☐ Blame                                  Ctrl+Alt+B │   with more rows while it is on
 │ ───────────────────────────────────────────────────── │
-│   Stage                                    Ctrl+Alt+S │ ②
-│   Unstage                                  Ctrl+Alt+U │ ②
-│   Discard…                                 Ctrl+Alt+K │ ②
-│   Undo Discard                                         │ ②
-│   Commit…                                  Ctrl+Alt+C │ ②
+│   Bisect…                                              │
 │ ───────────────────────────────────────────────────── │
-│   ☐ Reviewed                               Ctrl+Alt+V │ ③
-│   Next Unreviewed File                     Ctrl+Alt+N │ ③
+│   Revert This Change                       Ctrl+Alt+R │
 │ ───────────────────────────────────────────────────── │
-│   ☐ Blame                                  Ctrl+Alt+B │ ③
-│   ☐ Ignore whitespace in blame                        │ ③  these four only while
-│   ☐ Follow moved lines                                │ ③  blame is on; the fourth
-│   Show This Line's Commit                  Ctrl+Alt+O │ ③  and the last also while a
-│   Blame Before This Commit                 Ctrl+Alt+P │ ③  commit is on show
-│   Back From Commit                                    │ ③
-│   Bisect…                                              │ ④
+│   Stage Change                             Ctrl+Alt+S │
+│   Unstage Change                           Ctrl+Alt+U │
+│   Discard Change…                          Ctrl+Alt+K │
+│   Undo Discard                                         │
+│   Commit…                                  Ctrl+Alt+C │
+│ ───────────────────────────────────────────────────── │
+│   Refresh                                        F5   │
 └───────────────────────────────────────────────────────┘
 ```
 
-The rows use widget types that already exist (`Item`, `Toggle`, `Select`,
-`Segmented`, `Section`, `Divider`), so no nested submenus are needed. "Base …"
-and "Target …" open a picker dialog rather than a submenu.
+The rows use widget types that already exist (`Item`, `Toggle`, `Select`, `Section`,
+`Divider`), so no nested submenus are needed.
 
 **Every option acts at once.** Changing Method or Whitespace while a diff is on
 screen re-runs the comparison and redraws; the menu stays open so the effect can
 be watched (a `Select` row already keeps the menu open). Measured cost of a
 re-run is in `DIFFING.md` section 7.7: a few milliseconds per file.
 
-**Plain labels.** The menu never says "merge-base", "patience diff" without
+**Plain labels.** Nothing on screen says "merge-base", "patience diff" without
 help, or `-w`. Each row's tooltip is the plain-language sentence from the options
 table in `DIFFING.md`. The method names are kept (Histogram, Myers, Patience,
 Minimal) because they are what people search for, with tooltips that say what
@@ -158,51 +148,69 @@ each buffer's line ending separately and shows it, so a CRLF conversion is
 reported once, in the file's header line ("line endings: LF → CRLF"), not as a
 change on every line.
 
-**What persists.** `vcs_algorithm`, `vcs_whitespace`, `vcs_ignore_blank_lines`,
-`vcs_intraline`, `vcs_collapse_unchanged`, `vcs_changes_view` (list or tree) and `vcs_include_untracked`
-join the settings that "Save Settings as Default" writes. The base, the target
-and the compare mode do not persist: they are facts about one repository at one
-moment, and a stale base is exactly trap 1 of the brief.
+**What persists.** "Save Settings as Default" writes the options above, list or tree, the
+order, "Show unmodified files", the review checklist, which of Uncommitted and Branches
+was on show, and the two sides of Branches **with the repository they are of**: in another
+one they are names of nothing and are not used. That is the way every setting of Quillex
+is kept; a choice that is not saved lasts until the editor is closed.
 
 ## 5. The comparison, and never misleading about it
 
-The brief's three traps all come from a tool silently choosing what to compare.
-The rule here: **the comparison is always spelled out, in words, at the top of
-the sidebar**, and anything surprising about it is said there too.
+The rule: **what is compared is always spelled out, in words, at the top of the list, and
+is changed there.** The first version said "Working copy vs main · since branching" and
+kept the choices in the menu. Its first user could not tell whether branches or the
+"current git situation" was compared, and never saw that anything can be staged, for
+that needed HEAD as the base.
 
 ```
-┌──────────────────────────────────────┐
-│ VERSION CONTROL                    ✕ │
-│ Working copy  vs  main               │   ← target vs base, click either to change
-│ since branching · a4465ae (3 days)   │   ← mode · the commit actually used · its age
-│ 36 files   +2,140  −318              │
-├──────────────────────────────────────┤
+┌──────────────────────────────────────┐   ┌──────────────────────────────────────┐
+│ [ UNCOMMITTED |  Branches  ]       ✕ │   │ [ Uncommitted |  BRANCHES  ]       ✕ │
+│ work · since its last commit         │   │ [ From main                       ▾ ] │
+│ (HEAD 6d256cc)                       │   │ [ To   Your files now       ▾ ] [⇅]  │
+│ 5 files  +7  −206                    │   │ What work added since it left main,  │
+│ ☐ Show unmodified files              │   │ uncommitted work included            │
+│ [ filter files…               ] [≡] │   │ left at a4465ae · 3 days             │
+├──────────────────────────────────────┤   │ Show everything that differs         │
+│ ▾ Staged                             │   │ 36 files  +2,140  −318               │
+│   Nothing staged yet                 │   │ ☐ Show unmodified files              │
 ```
 
-- **Since branching** (git: merge-base; the default) answers "what did this
-  branch change?". **Directly** answers "how do these two differ now?". The
-  second line always names the commit really used as the left side and how old
-  it is.
-- **When the two modes disagree wildly** the header says so. If the branching
+- **Uncommitted** is the git status: the index and the working copy against the last
+  commit. **Show File Diffs always lands here** until the user has chosen Branches with
+  the switch: a base that was remembered or found by itself never decides it. The line
+  names the branch for whoever thinks of files and the commit for whoever thinks of git.
+  With no branch it is "No branch · since commit 6d256cc (HEAD)", and before the first
+  commit "main · no commits yet".
+- **Branches** is any two revisions, or one and the working copy. Both sides are bordered
+  buttons with an arrow and open the picker; ⇅ swaps two revisions. Under them stands the
+  question in a sentence, the commit really on the left and its age, and the other
+  question as a link: "Show everything that differs", "Show only what was added since
+  leaving main".
+- Each of the two is as it was left when it is shown again.
+- **HEAD against the working copy is Uncommitted**, however it is asked for: picked in
+  Branches, it switches there and says so. The *name of the current branch* as the base
+  does not switch, for it may be the first half of another question (this branch against
+  a tag); a line over the comparison says "work is the branch you are on: Uncommitted
+  shows the same", and leads there.
+- **A commit from blame and a step of a bisect** are neither: then no half of the switch
+  is lit, the header says what is on show ("‹ Back to Uncommitted", "Bisect: what commit …
+  changed"), and either half is a way out.
+- **When the two questions disagree wildly** the header says so. If the branching
   point is more than 200 commits behind the base, or the direct comparison has
   less than a tenth as many changed files, a line appears: *"main has moved 412
   commits since this branch started. Compare directly? (2 files)"* with a click
-  target. That is trap 1 made visible. (Cost: one extra `git diff --shortstat`,
-  3 ms.)
-- **Default base.** The remote's default branch (`origin/HEAD`), else `main`,
-  else `master`, else the branch's upstream. If none exists the mode opens with
-  *"No base chosen. Pick what to compare against."* and the picker open. There
-  is no silent fallback to HEAD (VimScenic's behaviour, which the brief
-  rejects).
-- **Stacked branches** (trap 2). The picker lists refs by most recent commit and
+  target. (Cost: one extra `git diff --shortstat`, 3 ms.)
+- **Default base of Branches.** The remote's default branch (`origin/HEAD`), else `main`,
+  else `master`, else the branch's upstream. If none exists it says *"No base chosen.
+  Pick what to compare against."*
+- **Stacked branches.** The picker lists refs by most recent commit and
   marks those that are ancestors of HEAD with how far back they are ("3 commits
   behind"). A parent branch of a stack is therefore near the top and visibly
   nearer than `main`. The chosen base is remembered per branch for the session.
-- **No common ancestor.** "Since branching" is impossible; the header says
-  *"main and this branch share no history; comparing directly"* and the
-  segmented control shows Directly, with Since branching disabled and a tooltip
-  explaining why. This is a stated behaviour, not a fallback: the user sees
-  which comparison is on screen.
+- **No common ancestor.** The header says *"main and this branch share no history;
+  comparing directly"*, and the link to the other question is not there.
+- **The headers over the two sides** use the same words: "Last commit (6d256cc)" and "Your
+  file · a.ex"; "main, where your work branched off (a4465ae)"; "What will be committed".
 
 ### The base and target pickers
 
@@ -248,27 +256,35 @@ the right pane says so, and typing does nothing but flash the status line
 
 ## 6. The sidebar: changed files
 
+A list, two lines to a file with its folder under the name, or a tree; `≡` in the header
+goes between them. In Uncommitted there are always two sections (section 8).
+
+**Show unmodified files**, a switch in the header, off by default, shows the whole project:
+
 ```
-List view                                   Tree view
-┌──────────────────────────────────────┐    ┌──────────────────────────────────────┐
-│ Working copy  vs  main             ✕ │    │ Working copy  vs  main             ✕ │
-│ since branching · a4465ae (3 days)   │    │ since branching · a4465ae (3 days)   │
-│ 36 files   +2,140  −318              │    │ 36 files   +2,140  −318              │
-│ [ filter files…            ] [≡][▾] │    │ [ filter files…            ] [≡][▾] │
-├──────────────────────────────────────┤    ├──────────────────────────────────────┤
-│ M qlx_root_scene.ex        +212  −40 │    │ ▾ lib/gui/scenes/root            2   │
-│   lib/gui/scenes/root                │    │     M qlx_root_scene.ex    +212  −40 │
-│ M qlx_root_scene_render…    +96  −12 │    │     M qlx_root_scene_ren…   +96  −12 │
-│   lib/gui/scenes/root                │    │ ▾ lib/vcs                        4   │
-│ A git.ex                   +340      │    │     A git.ex               +340      │
-│   lib/vcs                            │    │     A hunks.ex             +120      │
-│ D old_helper.ex                  −88 │    │ ▸ test/vcs                       6   │
-│   lib/utils                          │    │   D lib/utils/old_helper.ex      −88 │
-│ R diff.ex ← differ.ex       +10   −4 │    │   ? notes.txt                        │
-│   lib/vcs                            │    │                                      │
-│ ? notes.txt                          │    │                                      │
-└──────────────────────────────────────┘    └──────────────────────────────────────┘
+│ ▾ Changes                    3  [+] │
+│ ▸ docs                              │   nothing changed in it: shut, and not read
+│ ▾ lib                     2 [↺] [+] │   something changed in it: open, counted, coloured
+│   ▾ gui                   1 [↺] [+] │
+│       pane.ex                       │
+│     M pane_store.ex   +2 −1 [↺] [+] │
+│   M calc.ex         +1 −201 [↺] [+] │
+│ ▾ test                    1 [↺] [+] │
+│   D calc_test.exs      −2 [↺] [+] │   deleted, struck through, where it was
+│   fresh.txt                  staged │   all of it is staged: it is in the section above
+│   same.txt                          │
 ```
+
+- They are the files the ordinary navigator shows, by the same code. A changed file that
+  the navigator hides (`.github/ci.yml`) is there all the same; the unchanged ones beside
+  it are not. For two revisions it is the tree of the second one, from git.
+- It is always a tree, in the navigator's order, whatever the list's order and layout are.
+- A folder is read when it is open, not before; the whole project is walked for a filter
+  only, which then finds files in folders that were never opened. More than 500 are not
+  shown, and the last row says so.
+- A file that is not changed opens as an ordinary single editor, still in the mode, and
+  its row is lit. Of two revisions it is opened read-only, as it is in the second. The
+  next and previous *changed* file go on from the last change that was on show.
 
 - **Status letters**, always shown, so the list reads without colour: `M`
   modified, `A` added, `D` deleted, `R` renamed (with `← old name`), `C`
@@ -283,12 +299,11 @@ List view                                   Tree view
   *"Deleted in the working copy"*. Dot-directories and `deps/`-style folders
   that the ordinary tree hides are listed too: the list comes from the
   repository, not from the tree walker.
-- **Tree view** compacts chains of single-child folders into one row
+- **Tree view** (of the changes alone) compacts chains of single-child folders into one row
   (`lib/gui/scenes/root`), as Git Tree Compare does. Folders show a file count.
 - **Narrowing** (trap 3: hundreds of files is normal). The filter field
-  narrows by path substring as you type; `[≡]` switches list and tree; `[▾]`
-  opens sort (path, name, status, most changed, recently modified) and scope
-  toggles (untracked, phase 3: hide reviewed). Typing while the list has focus
+  narrows by path substring as you type; `[≡]` switches list and tree; a `[▾]`
+  is not built: the order (path, name, status, most changed) is in the menu. Typing while the list has focus
   goes to the filter.
 - **Keys with the list focused:** `↑ ↓` move, `Enter` opens the diff and moves
   focus to the editor, `Space` opens the diff and keeps focus in the list (for
@@ -308,7 +323,7 @@ Empty states, each a sentence in the list area:
 
 | State | Text |
 |---|---|
-| No differences | "No differences between the working copy and main." |
+| No differences | "No differences between your files and main." |
 | Still loading (first time) | "Comparing…" |
 | Filter matches nothing | "No changed file matches 'xyz'." with a click target to clear |
 | git failed | The first line of git's own message, and "Details" opening the full output in a read-only buffer |
@@ -409,7 +424,8 @@ the same buffer through the same store as before the mode was entered. So:
   and copied from; it has a cursor. It refuses edits. `Tab`-style focus moves
   between the panes with `F6`, or by clicking.
 - **Copying a change across** (phase 1c): with the cursor in a change,
-  "Revert This Change" replaces the working side's lines with the base's. It is
+  "Revert This Change" replaces the working side's lines with the base's, which in
+  Uncommitted are the last commit's, staged or not. It is
   an ordinary buffer edit, so undo undoes it, and nothing is saved. Any line of
   the change will do. Removed lines are not there to be stood on, so for them it
   is the line after, where `Alt+↓` goes, or the one before. Away from a change,
@@ -447,38 +463,53 @@ The model is Magit's, made visible: **the change under the cursor is the thing
 commands act on**, and the same command works on a line selection, a change
 (hunk) or a whole file depending on where it is invoked.
 
-The sidebar gains foldable sections when the base is `HEAD`, by that name, and
-the target the working copy. Against any other base it is one list, as before:
+In Uncommitted, and nowhere else, the list has two places, **always both**:
 
 ```
-│ ▾ Staged                        2   │   ← [−] on the row: unstage all
-│     M git.ex                +40 −2  │
-│     A hunks.ex             +120     │
-│ ▾ Unstaged                      2   │   ← [+] on the row: stage all
-│     M qlx_root_scene.ex    +12 −4   │
-│     M palette.ex            +6      │
-│ ▾ Untracked                     1   │
-│     ? notes.txt                     │
-│ ┌──────────────────────────────────┐ │
-│ │ Commit message                   │ │
-│ │                                  │ │
-│ └──────────────────────────────────┘ │
-│ [ Commit ]  ☐ Amend                  │
+│ ▾ Staged                        0   │
+│   Nothing staged yet                │
+│   + beside a file stages it         │
+│ ▾ Changes                   4  [+]  │   ← stage all
+│   M git.ex        +40 −2  [↺] [+]   │
+│   ? notes.txt             [↺] [+]   │   ← not in git yet: among the changes, by its letter
+├─────────────────────────────────────┤
+│ ┌─────────────────────────────────┐ │
+│ │ Commit message                  │ │
+│ └─────────────────────────────────┘ │
+│ [ Commit 2 files ]        ☐ Amend   │
 ```
 
-- Hovering a file row shows `[+]` (stage) or `[−]` (unstage) and `[↺]`
-  (discard). In the diff, each change has the same buttons in the space
-  between the panes, level with its first line. With a selection inside a
-  change, the buttons act on the selected lines only; the status line says what
-  was done, and there is no tooltip.
+- **The buttons are always in sight**, not only under the pointer: `+` stage and `↺`
+  discard on a change, `−` unstage on what is staged; the headings stage or unstage all,
+  and a folder's row all that is in it. Each has a tooltip. In the narrowest sidebar
+  names come first: the counts go, and then `↺`, until the pointer is on the row.
+- **No dragging** of files between the two: neither list widget has it in a form that
+  could be used, and the buttons do the same.
+- **A file is shown with all that was done to it** since the last commit: that commit on the
+  left, the file on the right. **What is staged of it keeps its place** and takes a colour
+  of its own on both sides, with a `✓` in the margin where the others have `+ − ~`, and a
+  narrower mark in the strip at the right. Staging and unstaging change the colour and
+  nothing else: no line moves, and the caret stays.
+- Between the panes each change has its buttons, level with its first line: `+` and `↺`
+  while it is not staged, `−` when it is.
+- **What is staged is worked out from the three texts** (commit, index, file) each time, never
+  from a note of what was clicked. So `git add -p` in a terminal is seen as it is. Changes
+  beside each other are separate, each with its kind. Where a staged line was edited
+  again the two cannot be separated: it is one change, "partly staged", in which each line
+  still has its own colour and sign, with both `+` and `−` beside it. It can be discarded
+  by its key.
+- Text that was staged and is no longer in the file or the commit has no line to be shown
+  on: a blank row marks its place, with a `−`.
+- **The row under Staged shows exactly what will be committed**, the last commit against
+  the index, read-only, and its header says "What will be committed · a.ex". The row
+  under Changes is the view to work in. The two answer different questions and each says
+  which.
+- With a selection the keys act on the selected lines only; the status line says what was
+  done.
 - Keys, when the mode is on and the editor or list has focus: `Mod+Alt+S` stage,
   `Mod+Alt+U` unstage, `Mod+Alt+K` discard (asks first). They act on the
   selection, else the change under the cursor; in the list, and for a file with no
   lines to show, on the selected file.
-- **Three states, two views.** Selecting a file under Unstaged compares *index
-  → working copy*; under Staged, *HEAD → index*. The header of each pane says
-  which. This keeps "stage this change" exact: what is staged is what is
-  highlighted.
 - **Unsaved buffers.** Staging works on files, not buffers. If the buffer has
   unsaved edits, stage is refused with "Save qlx_root_scene.ex before staging
   (the change shown includes unsaved text)". Nothing is ever
@@ -623,7 +654,7 @@ Only the first is live outside the mode.
 
 | Keys | Action | Phase |
 |---|---|---|
-| `Mod+Shift+G` | Enter / leave Version Control | 1 |
+| `Mod+Shift+G` | Show File Diffs: enter / leave the mode | 1 |
 | `Alt+↓` / `Alt+↑` | Next / previous change | 1 |
 | `Alt+PageDown` / `Alt+PageUp` | Next / previous changed file | 1 |
 | `F5` | Refresh the comparison | 1 |
@@ -659,7 +690,9 @@ it, and never substitute something else silently.
 The whole mode serves requirement 8, and four things in it are there
 specifically for agents:
 
-1. **Since I last looked** (phase 3). A review tick per file, cleared
+1. **Since I last looked** (phase 3; **off** until "Review checklist" is chosen in the
+   menu: off, there are no boxes, no count, no menu rows, and the keys do nothing. The
+   ticks are kept for when it is on again). A review tick per file, cleared
    automatically when the file changes again (Git Tree Compare's best idea): a box
    in the list, or `Mod+Alt+V`. A tick is for the file's content against the base's.
    When either is another one the box shows a dash, the row says "changed since
