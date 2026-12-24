@@ -61,8 +61,8 @@ change marks in the ordinary editor, and groups for tests and generated files.
    leaves `b, A` in that order. Accept, or pair lines first?
 6. **The widget branch.** Widget work is on `version-control` in a fresh clone
    at `../scenic-widget-contrib-vc` (your `../scenic-widget-contrib` was not
-   touched). Quillex's `mix.exs` points at it by path on this branch. Before
-   merging: push that branch and re-pin by commit id.
+   touched). It is pushed, and `mix.exs` pins it by commit id. To settle before
+   merging: whether it goes into `quillex-develop` first.
 7. **Shortcuts:** `Mod+Shift+G` for the mode; `Alt+↓/↑` next and previous
    change; `Mod+Alt+S/U/K` stage, unstage, discard. Any clash with your habits?
 

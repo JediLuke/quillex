@@ -19,9 +19,9 @@ and what is deliberately left out.*
   ripgrep 12.1 ones and predate this work).
 - **Two repositories.** Widget work is on the branch `version-control` of
   `scenic-widget-contrib` (cut from `96a34b5`, the pinned commit), checked out
-  at `../scenic-widget-contrib-vc`. Quillex's `mix.exs` points at that checkout
-  by path on this branch until the widget branch is pushed and can be pinned
-  by commit id. That re-pin is the one step left for Luke before merging.
+  at `../scenic-widget-contrib-vc`. `mix.exs` pins it by commit id, so the
+  branch builds from a clone of Quillex alone. Widget work done after that pin
+  has to be pushed and pinned again before Quillex can use it elsewhere.
 - **A phase is solid when** its spex pass three runs in a row, the whole
   existing spex suite has been run once with no new failures, and its "known
   limits" are written at the foot of this file.

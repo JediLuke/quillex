@@ -99,11 +99,12 @@ defmodule Quillex.MixProject do
         "97d241c464ef7aee7a749a839b3e2df63cdf6a82",
         override: true
       ),
-      # NOT YET PINNED. Version Control needs widget work that lives on the
-      # unpushed branch `version-control` of scenic-widget-contrib, checked out
-      # beside this repository. Before this branch is merged: push that branch
-      # and restore the constellation_dep/5 form with its commit id.
-      {:scenic_widget_contrib, path: "../scenic-widget-contrib-vc"},
+      constellation_dep(
+        :scenic_widget_contrib,
+        "../scenic-widget-contrib",
+        "https://github.com/JediLuke/scenic-widget-contrib.git",
+        "516d3a8e8e09dda3ed022ec73d0710b54e6c9303"
+      ),
       {:elixir_uuid, "~> 1.2"},
       {:font_metrics, "~> 0.5"},
       {:truetype_metrics, "~> 0.6"},

@@ -13,6 +13,7 @@ defmodule Quillex.PublicBoundaryTest do
     "Elixir.RadixCache.PaneStore",
     "Elixir.RadixCache.VcsStore",
     "Elixir.RadixCache.DiffStore",
+    "Elixir.RadixCache.BlameStore",
     "Elixir.GUI.Palette",
     "Elixir.GUI.Theme",
     "Elixir.GUI.SearchPaneModel",
@@ -26,7 +27,8 @@ defmodule Quillex.PublicBoundaryTest do
     "Elixir.Files.WorkingCopySync",
     "Elixir.Search.Backend.Elixir",
     "Elixir.RootScene.Renderizer",
-    "Elixir.VCS.Git.Exec"
+    "Elixir.VCS.Git.Exec",
+    "Elixir.VCS.Trust"
   ]
 
   test "the public boundary does not expose implementation modules to tests" do

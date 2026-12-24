@@ -70,6 +70,7 @@ defmodule Quillex do
       RadixCache.PaneStore,
       RadixCache.VcsStore,
       RadixCache.DiffStore,
+      RadixCache.BlameStore,
       GUI.Palette,
       GUI.Theme,
       GUI.SearchPaneModel,
@@ -85,6 +86,9 @@ defmodule Quillex do
       RootScene.Renderizer,
       # For its call count: a session that never enters Version Control must
       # start no git at all, and only the counter can say so.
-      VCS.Git.Exec
+      VCS.Git.Exec,
+      # Says a scratch repository may be written to, so that a spex about
+      # staging need not answer the question every time.
+      VCS.Trust
     ]
 end
