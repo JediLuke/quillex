@@ -88,6 +88,7 @@ defmodule Quillex.VcsBisectSpex do
       end
 
       then_ "the panel says what is asked, how much is left, and where the copy is", context do
+        assert list_in_place?()
         session = BisectStore.get_state().session
         said = Enum.join(bisect_header(), "\n")
         assert said =~ in_question()
@@ -204,6 +205,7 @@ defmodule Quillex.VcsBisectSpex do
         click_name("bisect_pane_header_stop")
         await_bisect!(:none)
         assert wait_until(fn -> child_state(:bisect_pane) == nil end)
+        assert list_in_place?()
         refute File.exists?(folder)
         assert trace(context.scratch) == context.before
         assert %{base: "HEAD", target: :working_copy} = VcsStore.get_state().comparison

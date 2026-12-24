@@ -1236,7 +1236,7 @@ defmodule Quillex.RootScene do
 
     scene =
       if there? != Renderizer.bisect_pane?(old_state) or begun?,
-        do: show_bisect(scene, there? and begun?),
+        do: show_bisect(scene, old_state.bisect, there? and begun?),
         else: put_bisect(scene)
 
     replace_menus(scene, old_state)
@@ -5451,14 +5451,16 @@ defmodule Quillex.RootScene do
   end
 
   # The panel comes or goes, or was there already and now has the keyboard. A new
-  # one is drawn with it: it cannot be told before it is there.
-  defp show_bisect(scene, take_keyboard?) do
+  # one is drawn with it: it cannot be told before it is there. What was on screen
+  # is `old`, by which the list below knows that it has to move.
+  defp show_bisect(scene, old, take_keyboard?) do
     state = scene.assigns.state
     there? = Quillex.RootScene.Renderizer.bisect_pane?(state)
     lost? = state.keyboard_owner == :bisect_pane and not there?
     take? = take_keyboard? and not keyboard_overlay_open?(state)
     drawn = if take?, do: %{state | keyboard_owner: :bisect_pane}, else: state
-    scene = scene |> render_snapshot(drawn) |> put_bisect()
+    shown = assign(scene, state: %{state | bisect: old})
+    scene = shown |> render_snapshot(drawn) |> put_bisect()
 
     cond do
       take? ->

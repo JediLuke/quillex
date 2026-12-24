@@ -8,7 +8,7 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
   import Quillex.TestHelpers.VersionControl
 
   alias Quillex.Files.WorkingCopySync
-  alias Quillex.RadixCache.{BlameStore, VcsStore}
+  alias Quillex.RadixCache.{BisectStore, BlameStore, VcsStore}
   alias Quillex.TestHelpers.ScratchRepo
   alias Quillex.VCS.Git.Exec
   alias ScenicMcp.Probes
@@ -25,6 +25,8 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
     assert :sys.get_state(VcsStore).poll == nil
     refute VcsStore.get_state().active?
     assert %{following: nil, reading: nil, kept: []} = :sys.get_state(BlameStore)
+    assert %{repo: nil, job: nil, step: nil, runner: nil} = :sys.get_state(BisectStore)
+    assert %{phase: :none, session: nil, panel?: false} = BisectStore.get_state()
   end
 
   spex "Version Control costs nothing until it is used" do
@@ -87,13 +89,14 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
               :base_header,
               :working_header,
               :margin_actions,
-              :commit_box
+              :commit_box,
+              :bisect_pane
             ],
             do: assert(Scenic.Scene.child(root_scene(), id) == {:ok, []}, "#{id}")
 
         # Revert, stage, unstage, discard, commit, tick, the next one to tick, blame,
-        # a line's commit, and before it.
-        for key <- ~w(r s u k c v n b o p), do: Probes.send_keys(key, ["ctrl", "alt"])
+        # a line's commit, and before it; the answers in a bisect.
+        for key <- ~w(r s u k c v n b o p g x j z), do: Probes.send_keys(key, ["ctrl", "alt"])
         settle()
         assert working().lines == pane.lines
         assert root_state().vcs_prompt == nil
@@ -101,11 +104,12 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
         assert Exec.call_count() == context.calls
 
         for row <- ~w(vcs_stage vcs_unstage vcs_discard vcs_undo_discard vcs_commit
-                      vcs_reviewed vcs_next_unreviewed vcs_blame),
+                      vcs_reviewed vcs_next_unreviewed vcs_blame vcs_bisect),
             do: refute(menu_item(:vcs, row).enabled?, row)
 
         for row <- ~w(vcs_blame_whitespace vcs_blame_moves vcs_open_commit vcs_blame_before
-                      vcs_back),
+                      vcs_back vcs_bisect_good vcs_bisect_bad vcs_bisect_skip
+                      vcs_bisect_undo),
             do: assert(menu_item(:vcs, row) == nil, row)
 
         assert ScratchRepo.git!(context.scratch, ["diff", "--cached", "--name-only"]) == ""

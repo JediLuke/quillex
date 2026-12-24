@@ -233,6 +233,12 @@ defmodule Quillex.TestHelpers.VersionControl do
     true
   end
 
+  @doc "The list of changes has the room the layout gives it, and no more."
+  def list_in_place? do
+    settle()
+    child_state(:changes_pane).frame == Renderizer.editor_layout(root_state()).side_pane
+  end
+
   @doc "The subject of the commit in question."
   def in_question do
     %{session: %{current: id, commits: commits}} = BisectStore.get_state()
