@@ -1,6 +1,6 @@
 # Elixir 1.20 and Quillex
 
-Quillex targets Elixir 1.20 on Erlang/OTP 28. The exact development toolchain
+Quillex targets Elixir 1.20 on Erlang/OTP 29. The exact development toolchain
 is recorded in `.tool-versions`; `mix.exs` accepts compatible 1.20 patch
 releases.
 
