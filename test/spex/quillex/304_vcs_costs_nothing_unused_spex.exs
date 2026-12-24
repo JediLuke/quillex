@@ -87,15 +87,16 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
             ],
             do: assert(Scenic.Scene.child(root_scene(), id) == {:ok, []}, "#{id}")
 
-        # Revert, stage, unstage, discard, commit.
-        for key <- ~w(r s u k c), do: Probes.send_keys(key, ["ctrl", "alt"])
+        # Revert, stage, unstage, discard, commit, tick, the next one to tick.
+        for key <- ~w(r s u k c v n), do: Probes.send_keys(key, ["ctrl", "alt"])
         settle()
         assert working().lines == pane.lines
         assert root_state().vcs_prompt == nil
         assert root_state().keyboard_owner == :buffer
         assert Exec.call_count() == context.calls
 
-        for row <- ~w(vcs_stage vcs_unstage vcs_discard vcs_undo_discard vcs_commit),
+        for row <- ~w(vcs_stage vcs_unstage vcs_discard vcs_undo_discard vcs_commit
+                      vcs_reviewed vcs_next_unreviewed),
             do: refute(menu_item(:vcs, row).enabled?, row)
 
         assert ScratchRepo.git!(context.scratch, ["diff", "--cached", "--name-only"]) == ""

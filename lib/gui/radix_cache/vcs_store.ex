@@ -28,13 +28,16 @@ defmodule Quillex.RadixCache.VcsStore do
         options: %{algorithm:, whitespace:, ignore_blank_lines:, intraline:,
                    collapse_unchanged:, renames:, include_untracked:},
         view: %{layout: :list | :tree, filter:, collapsed: MapSet,
-                sort: :path | :name | :status | :most_changed},
+                sort: :path | :name | :status | :most_changed, hide_reviewed?: boolean},
         changes: [VCS.Change],           # every one; filtering is the pane's job
         totals: %{files:, added:, removed:},
         load: :idle | :loading | {:error, VCS.Error},
         selected: path | nil,
         area: :staged | :unstaged | nil, # which of its two entries is selected
         touched: MapSet of VCS.Change keys, # changed since they were last selected
+        reviews: %{VCS.Change key => :reviewed | :changed},  # ticked; and changed since
+        review_news: nil                 # what there is to say about a tick
+            | %{id: integer, ok?: boolean, message: String.t()},
         staging: nil                     # one list of changes
             | %{index: term},            # two, see below; differs once it has moved
         asking: nil | :stage | :unstage | :discard | :commit,  # waits for answer_trust/1
@@ -69,9 +72,9 @@ defmodule Quillex.RadixCache.VcsStore do
   alias Quillex.RadixCache.{Sources, ViewStore}
   alias Quillex.Buffer
   alias Quillex.Buffer.{BufferManager, PathIdentity}
-  alias Quillex.Files.ExternalFileSync
+  alias Quillex.Files.{ExternalFileSync, TextFile}
   alias Quillex.VCS
-  alias Quillex.VCS.{Change, Error, Trust}
+  alias Quillex.VCS.{Change, Error, Reviews, Trust}
 
   @poll_ms 2_000
 
@@ -102,13 +105,21 @@ defmodule Quillex.RadixCache.VcsStore do
       renames: true,
       include_untracked: true
     },
-    view: %{layout: :list, filter: "", sort: :path, collapsed: MapSet.new()},
+    view: %{
+      layout: :list,
+      filter: "",
+      sort: :path,
+      collapsed: MapSet.new(),
+      hide_reviewed?: false
+    },
     changes: [],
     totals: @no_totals,
     load: :idle,
     selected: nil,
     area: nil,
     touched: MapSet.new(),
+    reviews: %{},
+    review_news: nil,
     staging: nil,
     asking: nil,
     writing: nil,
@@ -227,8 +238,15 @@ defmodule Quillex.RadixCache.VcsStore do
   defp valid_option?(_option, _value), do: false
 
   @doc "Set one of the snapshot's `view` fields: how the list is drawn."
-  def set_view(field, value) when field in [:layout, :filter, :sort, :collapsed],
+  def set_view(field, value) when field in [:layout, :filter, :sort, :collapsed, :hide_reviewed?],
     do: GenServer.cast(__MODULE__, {:set_view, field, value})
+
+  @doc """
+  Tick a file as reviewed as it is now, or take the tick away. Not a write to the
+  repository: see `Quillex.VCS.Reviews`.
+  """
+  def review(%Change{} = change, reviewed?) when is_boolean(reviewed?),
+    do: GenServer.cast(__MODULE__, {:review, change, reviewed?})
 
   @doc """
   Show a file's comparison, by its path in the repository. nil shows none.
@@ -457,6 +475,30 @@ defmodule Quillex.RadixCache.VcsStore do
   def handle_cast({:set_view, field, value}, state),
     do: {:noreply, state |> put_view(%{view: %{state.view.view | field => value}}) |> publish()}
 
+  def handle_cast({:review, _change, _reviewed?}, %{view: %{repo: nil}} = state),
+    do: {:noreply, state}
+
+  # Done here and now: it is one file read, and one small one written. A list on
+  # its way was made with the ticks there were, so it is made again.
+  def handle_cast({:review, change, reviewed?}, %{view: %{repo: repo} = view} = state) do
+    disk? = on_disk?(view.comparison, change)
+
+    with true <- Reviews.tickable?(change),
+         :ok <- if(reviewed? and disk?, do: check_seen(repo, change), else: :ok),
+         :ok <- Reviews.mark(repo.root, change, reviewed?, disk?) do
+      reviews =
+        if reviewed?,
+          do: Map.put(view.reviews, Change.key(change), :reviewed),
+          else: Map.delete(view.reviews, Change.key(change))
+
+      state = put_view(state, %{reviews: reviews})
+      {:noreply, publish(if(state.task, do: start_task(state), else: state))}
+    else
+      false -> {:noreply, state}
+      {:error, error} -> {:noreply, state |> put_review_news(false, error.message) |> publish()}
+    end
+  end
+
   def handle_cast({:select, path, area}, state) do
     area = if state.view.staging != nil and path != nil, do: area || :unstaged
     touched = MapSet.delete(state.view.touched, {area, path})
@@ -671,15 +713,41 @@ defmodule Quillex.RadixCache.VcsStore do
 
   defp check_saved(repo, what, kind) do
     case Enum.find(paths(what), &open_in(repo, &1, fn ref -> ref.dirty? end)) do
-      nil ->
-        :ok
-
-      path ->
-        how = if kind == :stage, do: "staging", else: "discarding"
-        message = "Save #{name(path)} before #{how} (the change shown includes unsaved text)"
-        {:error, %Error{kind: :refused, message: message, detail: message}}
+      nil -> :ok
+      path -> unsaved(path, if(kind == :stage, do: "staging", else: "discarding"))
     end
   end
+
+  defp unsaved(path, before),
+    do: refused("Save #{name(path)} before #{before} (the change shown includes unsaved text)")
+
+  defp refused(message),
+    do: {:error, %Error{kind: :refused, message: message, detail: message}}
+
+  # What is ticked is the file on disk. If the editor has it open and shows
+  # something else, that is not what was read: somebody wrote to it just now.
+  defp check_seen(repo, change) do
+    case open_in(repo, change.path, fn _any -> true end) do
+      nil -> :ok
+      %{dirty?: true} -> unsaved(change.path, "ticking it")
+      ref -> check_shown(ref, Path.join(repo.root, change.path))
+    end
+  end
+
+  defp check_shown(ref, path) do
+    with {:ok, content} <- TextFile.read(path),
+         {:ok, %{lines: shown}} <- Buffer.fetch(ref),
+         {lines, _ending} when lines != shown <- TextFile.split(content) do
+      ExternalFileSync.poll_now()
+      refused("#{name(path)} has just changed; look at it again")
+    else
+      # The same; or gone from the disk or the editor, and then nothing is shown.
+      _same_or_gone -> :ok
+    end
+  end
+
+  defp on_disk?(comparison, change),
+    do: comparison.target == :working_copy and change.area != :staged
 
   defp open_in(repo, path, which) do
     Enum.find(Buffer.list(), fn ref ->
@@ -845,7 +913,8 @@ defmodule Quillex.RadixCache.VcsStore do
          {:ok, comparison} <- sides(request, base, status),
          staging? = staging?(repo, comparison),
          {:ok, changes} <- changes(request, comparison, staging?),
-         {:ok, comparison} <- moved_on(repo, comparison, changes) do
+         {:ok, comparison} <- moved_on(repo, comparison, changes),
+         {:ok, reviews} <- Reviews.load(repo.root) do
       {:ok,
        %{
          repo: repo,
@@ -855,7 +924,8 @@ defmodule Quillex.RadixCache.VcsStore do
          comparison: comparison,
          staging: if(staging?, do: %{index: fingerprint}),
          changes: changes,
-         totals: totals(changes)
+         totals: totals(changes),
+         reviews: Reviews.states(repo.root, reviews, changes, &on_disk?(comparison, &1))
        }, fingerprint}
     else
       {:error, error} -> {:error, repo, error}
@@ -999,6 +1069,7 @@ defmodule Quillex.RadixCache.VcsStore do
         else: MapSet.new()
 
     %{state | fingerprint: fingerprint, answered: answered}
+    |> tell_changed(found.reviews)
     |> put_view(Map.merge(found, %{load: :idle, touched: touched, area: area(state.view, found)}))
   end
 
@@ -1013,6 +1084,30 @@ defmodule Quillex.RadixCache.VcsStore do
 
   defp put_answer(state, {:error, repo, error}),
     do: state |> put_view(%{repo: repo, availability: :ok}) |> put_error(error)
+
+  # A tick that has gone by itself is told of; the files are in the list.
+  defp tell_changed(state, reviews) do
+    gone =
+      for {{_area, path} = key, :changed} <- reviews,
+          state.view.reviews[key] == :reviewed,
+          uniq: true,
+          do: path
+
+    case gone do
+      [] ->
+        state
+
+      [path] ->
+        put_review_news(state, true, "#{name(path)} changed since you reviewed it")
+
+      paths ->
+        put_review_news(state, true, "#{length(paths)} files changed since you reviewed them")
+    end
+  end
+
+  # Apart from `outcome`, which the commit box may still be showing.
+  defp put_review_news(state, ok?, message),
+    do: put_view(state, %{review_news: %{id: next_id(), ok?: ok?, message: message}})
 
   # What was staged and no longer is has been committed or unstaged, perhaps
   # elsewhere. Then it is the file itself that is on show. The other way about
@@ -1031,6 +1126,7 @@ defmodule Quillex.RadixCache.VcsStore do
     |> put_view(%{
       load: {:error, error},
       changes: [],
+      reviews: %{},
       staging: nil,
       totals: @no_totals,
       comparison: %{state.view.comparison | left: nil, right: nil, note: nil}
@@ -1040,7 +1136,16 @@ defmodule Quillex.RadixCache.VcsStore do
   defp forget_repo(state) do
     %{state | answered: nil, fingerprint: nil}
     |> put_view(
-      Map.take(@initial, [:repo, :capabilities, :status, :comparison, :staging, :changes, :totals])
+      Map.take(@initial, [
+        :repo,
+        :capabilities,
+        :status,
+        :comparison,
+        :staging,
+        :changes,
+        :reviews,
+        :totals
+      ])
     )
   end
 

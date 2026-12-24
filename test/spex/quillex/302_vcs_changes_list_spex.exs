@@ -27,7 +27,9 @@ defmodule Quillex.VcsChangesListSpex do
       end
 
       then_ "the header spells the comparison out", context do
-        assert ["Working copy  vs  main", since, "6 files" <> totals] = header()
+        assert ["Working copy  vs  main", since, "6 files" <> totals, "0 of 6 reviewed"] =
+                 header()
+
         assert since =~ ~r/^since branching · [0-9a-f]{7}/
         assert totals =~ "+4" and totals =~ "−4"
         assert hd(header()) == "Working copy  vs  main"

@@ -22,11 +22,15 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   The header's clickable ids are `:target`, `:base` (its name, and every other
   line about what is compared), `:compare_directly`, `:layout`, `:clear_filter`,
-  `:error_details` and `:undo_discard`.
+  `:error_details`, `:undo_discard`, `:hide_reviewed` and `:show_reviewed`.
+
+  A file has a box to tick it as reviewed, neither ticked nor not (`:mixed`) when
+  it has changed since. With the reviewed ones hidden they are left out, and
+  still counted.
   """
 
   alias ScenicWidgets.DisplayText
-  alias Quillex.VCS.Change
+  alias Quillex.VCS.{Change, Reviews}
 
   @letters %{
     modified: "M",
@@ -64,6 +68,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
     %{
       rows: rows,
+      check_key: :key_v,
       selected_id: selected_id(vcs, rows),
       busy?: vcs.load == :loading,
       header: %{
@@ -119,18 +124,12 @@ defmodule Quillex.GUI.ChangesPaneModel do
   The id in `ids` before or after the selected file's, or nil at the end. With
   none selected, or one that is not listed, it is the first or the last; but
   where it was listed until it was staged or discarded, the one that is there by
-  now, or was before it.
+  now, or was before it; and where it is only hidden, the ones about it.
   """
   def beside(ids, vcs, step) do
     case {Enum.find_index(ids, &(&1 == selected_id(vcs))), step} do
-      {nil, step} when vcs.area != nil ->
-        beside_gap(ids, {vcs.area, printable(vcs.selected)}, step)
-
-      {nil, :next} ->
-        List.first(ids)
-
-      {nil, :previous} ->
-        List.last(ids)
+      {nil, step} ->
+        beside_missing(ids, vcs, step)
 
       {0, :previous} ->
         nil
@@ -143,11 +142,69 @@ defmodule Quillex.GUI.ChangesPaneModel do
     end
   end
 
+  defp beside_missing(ids, vcs, step) do
+    all = order(put_in(vcs.view.hide_reviewed?, false))
+
+    case {Enum.find_index(all, &(&1 == selected_id(vcs))), step} do
+      {nil, step} when vcs.area != nil ->
+        beside_gap(ids, {vcs.area, printable(vcs.selected)}, step)
+
+      {nil, :next} ->
+        List.first(ids)
+
+      {nil, :previous} ->
+        List.last(ids)
+
+      {index, :next} ->
+        all |> Enum.drop(index) |> Enum.find(&(&1 in ids))
+
+      {index, :previous} ->
+        all |> Enum.take(index) |> Enum.reverse() |> Enum.find(&(&1 in ids))
+    end
+  end
+
   defp beside_gap(ids, {area, path}, step) do
     {before, after_it} =
       for({^area, _} = id <- ids, do: id) |> Enum.split_with(&(elem(&1, 1) < path))
 
     if step == :next, do: List.first(after_it), else: List.last(before)
+  end
+
+  @doc """
+  The id of the next file, after the selected one and round to it again, that is
+  not reviewed as it is now; nil when all are.
+  """
+  def next_unreviewed(vcs) do
+    vcs = put_in(vcs.view.hide_reviewed?, false)
+    ids = order(vcs)
+    {before, after_it} = Enum.split(ids, place_of(ids, selected_id(vcs)))
+
+    left =
+      for change <- vcs.changes,
+          reviewed(vcs, change) in [false, :mixed],
+          into: MapSet.new(),
+          do: row_id(change)
+
+    Enum.find(after_it ++ before, &MapSet.member?(left, &1))
+  end
+
+  # How many of `ids` there are up to and with this one.
+  defp place_of(ids, id) do
+    case Enum.find_index(ids, &(&1 == id)) do
+      nil -> 0
+      index -> index + 1
+    end
+  end
+
+  @doc "Is a change's tick on, off, or out of date (`:mixed`)? nil where there can be none."
+  def reviewed(vcs, change) do
+    if Reviews.tickable?(change) do
+      case vcs.reviews[Change.key(change)] do
+        nil -> false
+        :reviewed -> true
+        :changed -> :mixed
+      end
+    end
   end
 
   # Until a file is chosen the first one is lit, and only lit.
@@ -156,19 +213,24 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   defp selected_id(vcs, _rows), do: selected_id(vcs)
 
-  defp selected_id(%{selected: path} = vcs) do
-    case Enum.find(vcs.changes, &(Change.key(&1) == {vcs.area, path})) do
+  defp selected_id(vcs) do
+    case selected_change(vcs) do
       nil -> nil
       change -> row_id(change)
     end
   end
+
+  @doc "The change that is selected, or nil when none in the list is."
+  def selected_change(%{selected: path} = vcs),
+    do: Enum.find(vcs.changes, &(Change.key(&1) == {vcs.area, path}))
 
   # ── The header ──
 
   defp lines(%{availability: :ok, comparison: %{base: base}} = vcs, columns, now)
        when base != nil do
     comparison(vcs.comparison) ++
-      note(vcs.comparison, columns) ++ commit(vcs, now) ++ totals(vcs) ++ undo(vcs, columns)
+      note(vcs.comparison, columns) ++
+      commit(vcs, now) ++ totals(vcs) ++ review(vcs, columns) ++ undo(vcs, columns)
   end
 
   defp lines(%{availability: :ok, status: %{head: head}, load: load}, columns, _now)
@@ -254,6 +316,35 @@ defmodule Quillex.GUI.ChangesPaneModel do
   defp totals(%{totals: totals}) do
     counts = for text <- counts(totals), do: "  " <> text
     [line("#{files(totals.files)}#{counts}", :dim)]
+  end
+
+  defp review(%{changes: []}, _columns), do: []
+
+  defp review(vcs, columns) do
+    count = Enum.frequencies_by(vcs.changes, &reviewed(vcs, &1))
+    [ticked, gone, never] = for state <- [true, :mixed, false], do: Map.get(count, state, 0)
+
+    counted = "#{thousands(ticked)} of #{thousands(ticked + gone + never)} reviewed"
+
+    toggle =
+      cond do
+        vcs.view.hide_reviewed? -> [{"  Show", :show_reviewed}]
+        ticked > 0 -> [{"  Hide", :hide_reviewed}]
+        true -> []
+      end
+
+    # In full if there is room beside what can be clicked.
+    since =
+      if gone > 0 do
+        all = " · #{thousands(gone)} changed since"
+        room = columns - String.length(counted) - String.length("  Hide")
+        [{if(String.length(all) <= room, do: all, else: " · #{thousands(gone)} changed"), nil}]
+      else
+        []
+      end
+
+    parts = [{counted, nil}] ++ since ++ toggle
+    [Map.put(line(Enum.map_join(parts, &elem(&1, 0)), :dim), :parts, parts)]
   end
 
   defp files(1), do: "1 file"
@@ -397,17 +488,20 @@ defmodule Quillex.GUI.ChangesPaneModel do
   defp place(%{added: nil} = change, :most_changed), do: {1, 0, change.path}
   defp place(change, :most_changed), do: {0, -(change.added + change.removed), change.path}
 
-  defp shown(%{changes: changes, view: %{filter: filter, sort: sort}}) do
+  defp shown(%{changes: changes, view: %{filter: filter, sort: sort} = view} = vcs) do
     wanted = String.downcase(filter)
 
     changes
+    |> Enum.reject(&(view.hide_reviewed? and reviewed(vcs, &1) == true))
     |> Enum.filter(&String.contains?(String.downcase(printable(&1.path)), wanted))
     |> Enum.sort_by(&place(&1, sort))
   end
 
   defp list_row(change, vcs) do
     folder = change.path |> Path.dirname() |> printable()
-    file_row(change, vcs, 0, if(folder == ".", do: nil, else: folder))
+    since = if reviewed(vcs, change) == :mixed, do: ["changed since reviewed"], else: []
+    about = if(folder == ".", do: [], else: [folder]) ++ since
+    file_row(change, vcs, 0, if(about != [], do: Enum.join(about, " · ")))
   end
 
   defp file_row(change, vcs, depth, sublabel) do
@@ -425,7 +519,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
       trailing: trailing(change),
       marker: if(MapSet.member?(vcs.touched, Change.key(change)), do: :dot),
       struck?: change.status == :deleted,
-      check: nil,
+      check: reviewed(vcs, change),
       actions: actions(change.area)
     }
   end
@@ -521,6 +615,9 @@ defmodule Quillex.GUI.ChangesPaneModel do
     action = if detail not in [nil, ""], do: %{id: :error_details, label: "Details"}
     message(error.message, action)
   end
+
+  defp empty(%{changes: [_ | _], view: %{filter: "", hide_reviewed?: true}}, _folder),
+    do: message("Every file is reviewed.", %{id: :show_reviewed, label: "Show them"})
 
   defp empty(%{changes: [_ | _], view: %{filter: filter}}, _folder) do
     message("No changed file matches '#{filter}'.", %{

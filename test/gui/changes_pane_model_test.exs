@@ -88,10 +88,11 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
       assert texts(model) == [
                "Working copy  vs  main",
                "since branching · a4465ae (3 days)",
-               "2 files  +2,140  −318"
+               "2 files  +2,140  −318",
+               "0 of 2 reviewed"
              ]
 
-      assert Enum.map(model.header.lines, & &1.id) == [nil, :base, nil]
+      assert Enum.map(model.header.lines, & &1.id) == [nil, :base, nil, nil]
       # Each name leads to the choice of that side.
       assert hd(model.header.lines).parts == [
                {"Working copy", :target},
@@ -453,6 +454,72 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
       line = List.last(model.header.lines)
       assert {"  Undo discard", :undo_discard} = List.last(line.parts)
       assert String.length(line.text) <= 40
+    end
+  end
+
+  describe "review ticks" do
+    setup do
+      changes = [
+        change("a.ex"),
+        change("lib/b.ex"),
+        change("lib/c.ex"),
+        change("sub/", :untracked)
+      ]
+
+      reviews = %{{nil, "a.ex"} => :reviewed, {nil, "lib/b.ex"} => :changed}
+      {:ok, vcs: vcs(changes, %{reviews: reviews})}
+    end
+
+    test "each file has a box, and one that has changed since says so", %{vcs: vcs} do
+      model = build(vcs)
+
+      assert Enum.map(model.rows, &{&1.id, &1.check, &1.sublabel}) == [
+               {"a.ex", true, nil},
+               {"lib/b.ex", :mixed, "lib · changed since reviewed"},
+               {"lib/c.ex", false, "lib"},
+               {"sub/", nil, "sub"}
+             ]
+
+      line = List.last(model.header.lines)
+      # Another repository is not counted: it cannot be ticked.
+      assert line.text == "1 of 3 reviewed · 1 changed since  Hide"
+      assert List.last(line.parts) == {"  Hide", :hide_reviewed}
+
+      assert List.last(build(vcs, columns: 34).header.lines).text ==
+               "1 of 3 reviewed · 1 changed  Hide"
+
+      assert Enum.find(build(in_tree(vcs)).rows, &(&1.kind == :branch)).check == nil
+    end
+
+    test "hidden, they are still counted, and the next file is the one after", %{vcs: vcs} do
+      vcs = put_in(vcs.view.hide_reviewed?, true)
+      assert Model.order(vcs) == ["lib/b.ex", "lib/c.ex", "sub/"]
+      assert List.last(build(vcs).header.lines).text =~ "1 of 3 reviewed"
+
+      vcs = %{
+        vcs
+        | reviews: Map.put(vcs.reviews, {nil, "lib/b.ex"}, :reviewed),
+          selected: "lib/b.ex"
+      }
+
+      assert Model.beside(Model.order(vcs), vcs, :next) == "lib/c.ex"
+      assert Model.beside(Model.order(vcs), vcs, :previous) == nil
+    end
+
+    test "the next unreviewed one is after the selected, and round", %{vcs: vcs} do
+      assert Model.next_unreviewed(vcs) == "lib/b.ex"
+      assert Model.next_unreviewed(%{vcs | selected: "lib/b.ex"}) == "lib/c.ex"
+      assert Model.next_unreviewed(%{vcs | selected: "lib/c.ex"}) == "lib/b.ex"
+      reviews = Map.new(~w(a.ex lib/b.ex lib/c.ex), &{{nil, &1}, :reviewed})
+      assert Model.next_unreviewed(%{vcs | reviews: reviews}) == nil
+    end
+
+    test "with nothing left the list says so", %{vcs: vcs} do
+      vcs = %{vcs | changes: [hd(vcs.changes)], view: %{vcs.view | hide_reviewed?: true}}
+      assert %{text: "Every file is reviewed.", action: %{id: :show_reviewed}} = build(vcs).empty
+      # What was typed is the reason, if it matches nothing.
+      vcs = put_in(vcs.view.filter, "zzz")
+      assert build(vcs).empty.action.id == :clear_filter
     end
   end
 end

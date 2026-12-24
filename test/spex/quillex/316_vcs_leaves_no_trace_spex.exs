@@ -103,6 +103,8 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
         assert wait_until(fn -> root_state().keyboard_owner == :commit_box end)
         Probes.send_text("a message")
         settle()
+        click_name("row_pane_check_unstaged_lib/folds.ex")
+        assert wait_until(fn -> VcsStore.get_state().reviews != %{} end)
         row = menu_item(:view, "word_wrap")
         refute row.enabled?
         assert row.tooltip == "Not available while comparing side by side."
@@ -130,7 +132,8 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
                  {context.base_uuid, Quillex.Buffer.Process}
                ) == []
 
-        for row <- ~w(vcs_stage vcs_unstage vcs_discard vcs_undo_discard vcs_commit),
+        for row <- ~w(vcs_stage vcs_unstage vcs_discard vcs_undo_discard vcs_commit
+                      vcs_reviewed vcs_next_unreviewed),
             do: refute(menu_item(:vcs, row).enabled?, row)
 
         now = editor()

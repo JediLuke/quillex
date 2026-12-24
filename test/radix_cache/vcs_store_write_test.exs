@@ -341,4 +341,50 @@ defmodule Quillex.RadixCache.VcsStoreWriteTest do
     assert message == "Another git command is running in this repository. Try again."
     assert %Error{} = %Error{kind: :locked, message: ""}
   end
+
+  describe "review ticks" do
+    test "one made while the list is on its way is in it", c do
+      change = change(settled(), :unstaged, "a.txt")
+      VcsStore.refresh()
+      VcsStore.review(change, true)
+      assert settled().reviews == %{{:unstaged, "a.txt"} => :reviewed}
+
+      ScratchRepo.write(c.scratch, "a.txt", "another\n")
+      VcsStore.refresh()
+      view = settled()
+      assert view.reviews == %{{:unstaged, "a.txt"} => :changed}
+      assert %{ok?: true, message: "a.txt changed since you reviewed it"} = view.review_news
+      # Said once.
+      VcsStore.refresh()
+      assert settled().review_news == view.review_news
+    end
+
+    test "what the editor does not show yet is not ticked", c do
+      {:ok, ref} = Quillex.Buffer.open(%{filepath: ScratchRepo.path(c.scratch, "a.txt")})
+      on_exit(fn -> Quillex.Buffer.BufferManager.close_tab(ref) end)
+      change = change(settled(), :unstaged, "a.txt")
+      ScratchRepo.write(c.scratch, "a.txt", "written just now\n")
+      VcsStore.review(change, true)
+      view = settled()
+      assert view.reviews == %{}
+      assert view.review_news.message == "a.txt has just changed; look at it again"
+      VcsStore.review(change, true)
+      assert settled().reviews == %{{:unstaged, "a.txt"} => :reviewed}
+    end
+
+    test "a file of ticks that cannot be read is an error that names it", c do
+      change = change(settled(), :unstaged, "a.txt")
+      VcsStore.review(change, true)
+      settled()
+      file = Quillex.VCS.Reviews.file(VcsStore.get_state().repo.root)
+      File.write!(file, "Reviewed in x\nnonsense\n")
+      VcsStore.refresh()
+      assert {:error, %Error{detail: detail}} = settled().load
+      assert detail =~ file
+      File.rm!(file)
+      VcsStore.refresh()
+      assert length(settled().changes) == 3
+      assert ScratchRepo.path(c.scratch, "a.txt") |> File.exists?()
+    end
+  end
 end

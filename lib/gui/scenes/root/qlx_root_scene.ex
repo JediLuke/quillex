@@ -565,6 +565,27 @@ defmodule Quillex.RootScene do
       else: {:noreply, unless_overlaid(scene, &staging(&1, Map.fetch!(@staging_keys, key)))}
   end
 
+  # Mod+Alt+V — tick the file on show as reviewed. In the list, the list's own.
+  defp route_input(
+         {:key, {:key_v, 1, [_, _] = mods}},
+         _context,
+         %{assigns: %{state: %{vcs: %{active?: true}}}} = scene
+       )
+       when is_staging_chord(mods) do
+    if scene.assigns.state.keyboard_owner == :side_pane,
+      do: {:noreply, scene},
+      else: {:noreply, unless_overlaid(scene, &tick_shown/1)}
+  end
+
+  # Mod+Alt+N — to the next file that is not.
+  defp route_input(
+         {:key, {:key_n, 1, [_, _] = mods}},
+         _context,
+         %{assigns: %{state: %{vcs: %{active?: true}}}} = scene
+       )
+       when is_staging_chord(mods),
+       do: {:noreply, unless_overlaid(scene, &go_to_unreviewed/1)}
+
   # Mod+Alt+C — to the next commit.
   defp route_input(
          {:key, {:key_c, 1, [_, _] = mods}},
@@ -1133,6 +1154,7 @@ defmodule Quillex.RootScene do
          |> put_picker()
          |> settle_commit_box()
          |> tell_outcome(old_state)
+         |> tell_review_news(old_state)
          |> put_trust_prompt()}
     end
   end
@@ -2186,6 +2208,14 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
+  def handle_event({:menu_value_changed, "vcs_hide_reviewed", hide?}, _from, scene) do
+    VcsStore.set_view(:hide_reviewed?, hide?)
+    {:noreply, scene}
+  end
+
+  def handle_event({:menu_value_changed, "vcs_reviewed", _on?}, _from, scene),
+    do: {:noreply, tick_shown(scene)}
+
   @vcs_options %{
     "vcs_algorithm" => :algorithm,
     "vcs_whitespace" => :whitespace,
@@ -2301,6 +2331,9 @@ defmodule Quillex.RootScene do
 
       "vcs_previous_file" ->
         {:noreply, step_file(scene, :previous, :first)}
+
+      "vcs_next_unreviewed" ->
+        {:noreply, go_to_unreviewed(scene)}
 
       "vcs_revert_change" ->
         {:noreply, revert_change(scene)}
@@ -2678,6 +2711,22 @@ defmodule Quillex.RootScene do
       [] -> {:noreply, scene}
       changes -> {:noreply, act(scene, action, {:files, changes}, nil)}
     end
+  end
+
+  def handle_event({:row_pane, :check, id, reviewed?}, _from, scene) do
+    case ChangesPaneModel.find(scene.assigns.state.vcs, id) do
+      # Refreshed away between the click and here.
+      nil -> :ok
+      change -> VcsStore.review(change, reviewed?)
+    end
+
+    {:noreply, scene}
+  end
+
+  def handle_event({:row_pane, :header, show}, _from, scene)
+      when show in [:hide_reviewed, :show_reviewed] do
+    VcsStore.set_view(:hide_reviewed?, show == :hide_reviewed)
+    {:noreply, scene}
   end
 
   def handle_event({:row_pane, :header, :undo_discard}, _from, scene) do
@@ -5567,6 +5616,36 @@ defmodule Quillex.RootScene do
   end
 
   defp tell_outcome(scene, _old_state), do: scene
+
+  # ── Reviewing ──
+
+  defp tell_review_news(%{assigns: %{state: %{vcs: %{review_news: news}}}} = scene, old_state) do
+    if news != nil and news != old_state.vcs.review_news,
+      do: ViewStore.show_status(news.message, if(news.ok?, do: :info, else: :error))
+
+    scene
+  end
+
+  defp tick_shown(scene) do
+    vcs = scene.assigns.state.vcs
+    change = ChangesPaneModel.selected_change(vcs)
+
+    case change && ChangesPaneModel.reviewed(vcs, change) do
+      nil ->
+        say(scene, "There is no changed file on show to tick")
+
+      reviewed ->
+        VcsStore.review(change, reviewed != true)
+        scene
+    end
+  end
+
+  defp go_to_unreviewed(scene) do
+    case ChangesPaneModel.next_unreviewed(scene.assigns.state.vcs) do
+      nil -> say(scene, "Every file is reviewed")
+      id -> open_change(scene, id, :buffer)
+    end
+  end
 
   # Something is to be written to a repository for the first time. Under another
   # dialog the question waits: the store says it again with its next snapshot.

@@ -1835,6 +1835,12 @@ defmodule Quillex.RootScene.Renderizer do
               tooltip: "The order of the files, which going to the next one follows."
             },
             %Toggle{
+              id: "vcs_hide_reviewed",
+              label: "Hide reviewed files",
+              checked?: vcs.view.hide_reviewed?,
+              tooltip: "List only the files you have not ticked, or that have changed since."
+            },
+            %Toggle{
               id: "vcs_include_untracked",
               label: "Include untracked files",
               checked?: vcs.options.include_untracked,
@@ -1847,6 +1853,12 @@ defmodule Quillex.RootScene.Renderizer do
           end ++
           [
             %Item{command_item(:vcs_other_side) | enabled?: state.compare == :both},
+            %Divider{id: "vcs_review_divider"},
+            reviewed_row(vcs),
+            %Item{
+              command_item(:vcs_next_unreviewed)
+              | enabled?: vcs.active? and vcs.changes != []
+            },
             %Divider{id: "vcs_change_divider"},
             %Item{
               command_item(:vcs_revert_change)
@@ -1868,6 +1880,22 @@ defmodule Quillex.RootScene.Renderizer do
   end
 
   defp no_repository(_vcs, _state), do: []
+
+  # Of the file on show. A tick that is out of date is none.
+  defp reviewed_row(vcs) do
+    change = Quillex.GUI.ChangesPaneModel.selected_change(vcs)
+    reviewed = change && Quillex.GUI.ChangesPaneModel.reviewed(vcs, change)
+    item = command_item(:vcs_reviewed)
+
+    %Toggle{
+      id: item.id,
+      label: item.label,
+      shortcut: item.shortcut,
+      tooltip: item.tooltip,
+      checked?: reviewed == true,
+      enabled?: vcs.active? and reviewed != nil
+    }
+  end
 
   # Offered where there can be something to do; what a caret is on is looked at
   # when the command is given.

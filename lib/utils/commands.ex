@@ -216,6 +216,22 @@ defmodule Quillex.Commands do
       menu: :vcs,
       description: "Open the previous file in the list of changes."
     },
+    # V as in viewed.
+    %{
+      id: :vcs_reviewed,
+      label: "Reviewed",
+      shortcut: "Mod+Alt+V",
+      menu: :vcs,
+      description:
+        "Tick the file on show as reviewed. The tick goes by itself when the file changes."
+    },
+    %{
+      id: :vcs_next_unreviewed,
+      label: "Next Unreviewed File",
+      shortcut: "Mod+Alt+N",
+      menu: :vcs,
+      description: "Open the next file that is not ticked, or has changed since it was."
+    },
     %{
       id: :vcs_revert_change,
       label: "Revert This Change",
