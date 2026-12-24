@@ -27,7 +27,8 @@ defmodule Quillex.GUI.VcsMenuTest do
   test "what is chosen in the list itself is not in the menu too" do
     items = items(%{active?: true, repo: %{}, showing: :branches})
 
-    for id <- ~w(vcs_base vcs_target vcs_mode vcs_swap_sides vcs_changes_view),
+    for id <- ~w(vcs_base vcs_target vcs_mode vcs_swap_sides vcs_changes_view vcs_sort
+                 vcs_include_untracked vcs_review_checklist vcs_hide_reviewed),
         do: refute(Map.has_key?(items, id))
   end
 
@@ -36,16 +37,14 @@ defmodule Quillex.GUI.VcsMenuTest do
     assert items["vcs_no_repository"].label == "No repository found at /some/folder"
   end
 
-  @checklist ~w(vcs_reviewed vcs_next_unreviewed vcs_hide_reviewed)
+  @checklist ~w(vcs_reviewed vcs_next_unreviewed)
 
   test "the rows of the review checklist are there with it, and not without" do
     off = items(%{active?: true, repo: %{}})
-    refute off["vcs_review_checklist"].checked?
     for id <- @checklist, do: refute(Map.has_key?(off, id))
 
     view = %{VcsStore.initial().view | checklist?: true}
     on = items(%{active?: true, repo: %{}, view: view})
-    assert on["vcs_review_checklist"].checked?
     for id <- @checklist, do: assert(Map.has_key?(on, id))
   end
 

@@ -13,21 +13,29 @@ defmodule Quillex.TestHelpers.VersionControl do
   alias ScenicMcp.Probes
 
   @doc """
-  The running editor, reset, with `fixture!/0`'s repository as its project.
-  Call it in `setup_all`: it cleans up after itself.
+  The running editor, reset, with `fixture!/0`'s repository as its project, and the
+  changes shown as a tree or as a list. Call it in `setup_all`: it cleans up after
+  itself.
   """
-  def start! do
+  def start!(layout \\ :tree) when layout in [:tree, :list] do
     {:ok, _} = Application.ensure_all_started(:quillex)
     wait_until(fn -> Process.whereis(Quillex.RootScene) != nil end)
     AppReset.reset!()
     scratch = fixture!()
     use_project(scratch.path)
+    VcsStore.set_view(:layout, layout)
 
     ExUnit.Callbacks.on_exit(fn ->
       AppReset.reset!()
       AppReset.reset_project_root!()
       VcsStore.set_option(:collapse_unchanged, false)
-      VcsStore.set_view(:checklist?, false)
+
+      for field <- [:layout, :sort, :collapsed, :opened],
+          do: VcsStore.set_view(field, Map.fetch!(VcsStore.initial().view, field))
+
+      for field <- [:checklist?, :hide_reviewed?, :show_unmodified?, :filter?, :commit?],
+          do: VcsStore.set_view(field, false)
+
       VcsStore.show(:uncommitted)
       ScratchRepo.cleanup(scratch)
     end)
@@ -159,6 +167,43 @@ defmodule Quillex.TestHelpers.VersionControl do
   @doc "The changes in sight that have buttons over them, with those."
   def section_buttons, do: ScenicWidgets.TextField.RowButtons.placed(working())
 
+  # ── Behind the gear of the list ──
+
+  def open_settings do
+    if not child_state(:changes_pane).settings_open?, do: click_name("row_pane_gear")
+    true = wait_until(fn -> child_state(:changes_pane).settings_open? end)
+    settle()
+  end
+
+  def close_settings do
+    if child_state(:changes_pane).settings_open?, do: click_name("row_pane_gear")
+    true = wait_until(fn -> not child_state(:changes_pane).settings_open? end)
+    settle()
+  end
+
+  @doc """
+  Press what is behind the gear, as "filter", or "layout_list" for one of two, and
+  shut that again.
+  """
+  def setting(name) do
+    open_settings()
+    click_name("row_pane_setting_#{name}")
+    settle()
+    close_settings()
+  end
+
+  @doc "Have the field to filter the list with, or not."
+  def filter_field(on?) do
+    VcsStore.set_view(:filter?, on?)
+    settle()
+  end
+
+  @doc "Have the box to commit from all the time, or not."
+  def commit_section(on?) do
+    VcsStore.set_view(:commit?, on?)
+    settle()
+  end
+
   defp row_name(path, nil),
     do: if(VcsStore.get_state().staging, do: "unstaged_#{path}", else: path)
 
@@ -289,7 +334,7 @@ defmodule Quillex.TestHelpers.VersionControl do
       fn
         {:section, name}, nil -> {:cont, {name, []}}
         {:section, name}, found -> {:cont, found, {name, []}}
-        {kind, _section}, found when kind in [:note, :more] -> {:cont, found}
+        {:note, _what}, found -> {:cont, found}
         {_area, path}, {name, paths} -> {:cont, {name, [path | paths]}}
       end,
       &{:cont, &1, nil}
@@ -312,7 +357,9 @@ defmodule Quillex.TestHelpers.VersionControl do
       # Opening or closing the sidebar replaces the editor's component; for a
       # moment the one found is still the old one, at the old width.
       true = wait_until(&editor_in_place?/0)
-      for id <- [:changes_pane, :icon_menu, :base_pane, :buffer_pane], do: child_state(id)
+
+      for id <- [:changes_pane, :icon_menu, :base_pane, :buffer_pane],
+          do: child_state(id)
     end
 
     drawn()
@@ -403,9 +450,34 @@ defmodule Quillex.TestHelpers.VersionControl do
 
   @doc "The rows of the list, top to bottom."
   def rows, do: Tuple.to_list(child_state(:changes_pane).rows)
-  def row_ids, do: Enum.map(rows(), & &1.id)
+
+  @doc "Those, without the bars over the parts of the list."
+  def files, do: Enum.reject(rows(), &(&1.kind == :section))
+
+  @doc "What is listed. Of branches without the one bar there is, over all of it."
+  def row_ids, do: for(%{id: id} <- rows(), id != {:section, :changes}, do: id)
   def row(id), do: Enum.find(rows(), &(&1.id == id))
+  @doc "What is out of the ordinary, in words over the list. Mostly nothing."
   def header, do: Enum.map(child_state(:changes_pane).header.lines, & &1.text)
+
+  @doc "What is compared, and how much of it there is: what the switch says of itself."
+  def compared do
+    %{options: options} =
+      Enum.find(child_state(:changes_pane).header.controls, &(&1.kind == :segmented))
+
+    Enum.find(options, & &1.active?).tooltip
+  end
+
+  @doc "How many files there are of a part of the list, as its bar has it."
+  def count(section), do: hd(said_on_bar(section))
+
+  @doc "That, and with the review checklist on how far one is: a text each."
+  def said_on_bar(section), do: Enum.map(row({:section, section}).trailing, & &1.text)
+
+  @doc "The words on the button of the box to commit from, or nil without one."
+  def commit_label do
+    with %{} = box <- child_state(:commit_box), do: box.label
+  end
 
   @doc "The button of the list's header for one side of the branches: `:base` or `:target`."
   def side(id), do: Enum.find(child_state(:changes_pane).header.controls, &(&1[:id] == id))

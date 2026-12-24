@@ -12,7 +12,7 @@ defmodule Quillex.VcsTypedRevisionSpex do
   alias ScenicMcp.{Probes, Query}
 
   setup_all do
-    {:ok, scratch: start!()}
+    {:ok, scratch: start!(:list)}
   end
 
   defp picker, do: child_state(:base_picker)

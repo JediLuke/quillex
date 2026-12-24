@@ -62,7 +62,9 @@ defmodule Quillex.SettingsFile do
     :vcs_ignore_blank_lines,
     :vcs_intraline,
     :vcs_collapse_unchanged,
-    :vcs_changes_view,
+    :vcs_show_files_as,
+    :vcs_filter_files,
+    :vcs_show_commit,
     :vcs_sort,
     :vcs_include_untracked,
     :vcs_showing,
@@ -75,7 +77,9 @@ defmodule Quillex.SettingsFile do
   @choices %{
     vcs_algorithm: Quillex.Diff.Options.algorithms(),
     vcs_whitespace: Quillex.Diff.Options.whitespace_choices(),
-    vcs_changes_view: [:list, :tree],
+    # Not `vcs_changes_view`, as it was when a list was the default: everybody
+    # who saved anything has that, whether they chose it or not.
+    vcs_show_files_as: [:list, :tree],
     vcs_sort: [:path, :name, :status, :most_changed],
     vcs_showing: [:uncommitted, :branches]
   }

@@ -14,7 +14,7 @@ defmodule Quillex.VcsBlameCommitSpex do
   alias ScenicWidgets.TextField.{Annotations, State}
 
   setup_all do
-    scratch = start!()
+    scratch = start!(:list)
     text = &Enum.map_join(1..80, "\n", fn n -> if n == 60, do: &1, else: "row #{n}" end)
 
     ids =
@@ -110,7 +110,7 @@ defmodule Quillex.VcsBlameCommitSpex do
         await_split!("sub/story.txt")
         await_blame!(:buffer_pane, 60, List.last(context.ids))
         assert working().cursor == {50, 1}
-        refute hd(header()) =~ "Back to"
+        assert header() == []
         {:ok, context}
       end
     end

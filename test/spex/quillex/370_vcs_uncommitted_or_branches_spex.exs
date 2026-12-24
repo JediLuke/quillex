@@ -15,7 +15,7 @@ defmodule Quillex.VcsUncommittedOrBranchesSpex do
   # `work` has left main, has an upstream, and origin has a default branch: three
   # things there are to compare with, and none of them is what is wanted first.
   setup_all do
-    scratch = start!()
+    scratch = start!(:list)
     git = &ScratchRepo.git!(scratch, &1)
     git.(["config", "remote.origin.url", "/nowhere"])
     git.(["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"])
@@ -28,7 +28,7 @@ defmodule Quillex.VcsUncommittedOrBranchesSpex do
     {:ok, scratch: scratch}
   end
 
-  defp said, do: Enum.join(header(), " ")
+  defp said, do: compared()
   defp short(scratch), do: scratch |> ScratchRepo.head() |> String.slice(0, 7)
 
   defp switch(to) do
@@ -94,7 +94,7 @@ defmodule Quillex.VcsUncommittedOrBranchesSpex do
       end
 
       then_ "which commit is meant can be switched there", context do
-        click_name("row_pane_header_mode")
+        setting("everything")
         assert wait_until(fn -> VcsStore.get_state().comparison.mode == :direct end)
         settle()
         assert said() =~ "Everything that differs between origin/main and your files"

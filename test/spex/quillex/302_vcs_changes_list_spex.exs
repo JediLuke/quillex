@@ -12,7 +12,7 @@ defmodule Quillex.VcsChangesListSpex do
   alias ScenicMcp.{Probes, Query}
 
   setup_all do
-    {:ok, scratch: start!()}
+    {:ok, scratch: start!(:list)}
   end
 
   defp selected, do: child_state(:changes_pane).selected_id
@@ -26,15 +26,11 @@ defmodule Quillex.VcsChangesListSpex do
         {:ok, context}
       end
 
-      then_ "the header spells the comparison out", context do
-        assert [
-                 "What work added since it left main" <> _,
-                 _included,
-                 since,
-                 _other,
-                 "6 files" <> totals
-               ] =
-                 header()
+      then_ "the switch spells the comparison out", context do
+        assert header() == []
+
+        assert ["What work added since it left main" <> _, since, "6 files" <> totals] =
+                 String.split(compared(), "\n")
 
         assert since =~ ~r/^left at [0-9a-f]{7}/
         assert totals =~ "+4" and totals =~ "−4"
@@ -43,7 +39,7 @@ defmodule Quillex.VcsChangesListSpex do
       end
 
       then_ "each row has its letter, its counts and its folder", context do
-        assert Enum.map(rows(), &{&1.badge.text, &1.label, &1.sublabel}) == [
+        assert Enum.map(files(), &{&1.badge.text, &1.label, &1.sublabel}) == [
                  {"M", "calc.ex", "lib"},
                  {"R", "new_name.ex ← old_name.ex", "lib/gui"},
                  {"D", "unused.ex", "lib/gui"},
@@ -111,6 +107,7 @@ defmodule Quillex.VcsChangesListSpex do
 
     scenario "narrowing the list" do
       then_ "typing in the filter leaves the paths that contain it", context do
+        filter_field(true)
         Probes.click_element("row_pane_filter")
         assert wait_until(fn -> child_state(:changes_pane).focused end)
         Probes.send_text("gui")
@@ -121,6 +118,7 @@ defmodule Quillex.VcsChangesListSpex do
         settle()
         VcsStore.set_view(:filter, "")
         assert wait_until(fn -> row_ids() == fixture_paths() end)
+        filter_field(false)
         {:ok, context}
       end
 

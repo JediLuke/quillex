@@ -99,6 +99,7 @@ defmodule Quillex.SettingsFileTest do
       |> put_in([:options, :collapse_unchanged], true)
       |> put_in([:view, :layout], :tree)
       |> put_in([:view, :sort], :name)
+      |> put_in([:view, :commit?], true)
       |> put_in([:view, :show_unmodified?], true)
       |> put_in([:comparison, :base], "main")
 
@@ -111,7 +112,9 @@ defmodule Quillex.SettingsFileTest do
              vcs_intraline: true,
              vcs_collapse_unchanged: true,
              vcs_include_untracked: false,
-             vcs_changes_view: :tree,
+             vcs_show_files_as: :tree,
+             vcs_filter_files: false,
+             vcs_show_commit: true,
              vcs_sort: :name,
              vcs_showing: :uncommitted,
              vcs_show_unmodified: true,
@@ -119,6 +122,12 @@ defmodule Quillex.SettingsFileTest do
            }
 
     refute File.read!(path) =~ "main"
+  end
+
+  test "a list that was only the default once does not undo the tree" do
+    {:ok, path} = SettingsFile.save(%{tab_width: 3})
+    File.write!(path, ~s({"vcs_changes_view": "list", "tab_width": 3}))
+    assert SettingsFile.load() == %{tab_width: 3}
   end
 
   test "the branches that were chosen are saved with the repository they are of" do

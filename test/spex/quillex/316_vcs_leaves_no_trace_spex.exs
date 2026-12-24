@@ -92,6 +92,7 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
       when_ "the mode is entered and the file is compared", context do
         enter!()
         VcsStore.set_view(:checklist?, true)
+        commit_section(true)
         await_split!("lib/folds.ex")
         VcsStore.set_option(:collapse_unchanged, true)
         settle()

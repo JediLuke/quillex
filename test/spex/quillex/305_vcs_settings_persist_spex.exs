@@ -24,7 +24,6 @@ defmodule Quillex.VcsSettingsPersistSpex do
         else: System.delete_env("XDG_CONFIG_HOME")
 
       for {option, value} <- VcsStore.initial().options, do: VcsStore.set_option(option, value)
-      VcsStore.set_view(:layout, :list)
       VcsStore.set_view(:sort, :path)
       VcsStore.sync()
       File.rm_rf!(dir)
@@ -35,12 +34,14 @@ defmodule Quillex.VcsSettingsPersistSpex do
 
   spex "The way files are compared is kept" do
     scenario "saved from the View menu, in the mode" do
-      given_ "a method, a whitespace choice and the tree", context do
+      given_ "a method, a whitespace choice and the list", context do
         enter_branches!()
         VcsStore.set_option(:algorithm, :minimal)
         VcsStore.set_option(:whitespace, :amount)
         VcsStore.set_option(:collapse_unchanged, true)
-        VcsStore.set_view(:layout, :tree)
+        VcsStore.set_view(:layout, :list)
+        VcsStore.set_view(:filter?, true)
+        VcsStore.set_view(:commit?, true)
         VcsStore.set_view(:sort, :status)
         settle()
         {:ok, context}
@@ -61,7 +62,8 @@ defmodule Quillex.VcsSettingsPersistSpex do
         saved = Quillex.SettingsFile.load()
         assert saved.vcs_algorithm == :minimal
         assert saved.vcs_whitespace == :amount
-        assert saved.vcs_changes_view == :tree
+        assert saved.vcs_show_files_as == :list
+        assert saved.vcs_filter_files and saved.vcs_show_commit
         assert saved.vcs_sort == :status
         assert saved.vcs_ignore_blank_lines == false
         assert saved.vcs_intraline == true
@@ -93,7 +95,7 @@ defmodule Quillex.VcsSettingsPersistSpex do
         assert state.options.algorithm == :minimal
         assert state.options.whitespace == :amount
         assert state.options.collapse_unchanged
-        assert state.view.layout == :tree
+        assert %{layout: :list, filter?: true, commit?: true, filter: ""} = state.view
         assert state.showing == :branches
         refute state.active?
         assert Quillex.VCS.Git.Exec.call_count() == calls

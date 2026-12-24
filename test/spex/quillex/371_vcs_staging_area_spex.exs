@@ -13,7 +13,7 @@ defmodule Quillex.VcsStagingAreaSpex do
   alias ScenicMcp.Probes
 
   setup_all do
-    scratch = start!()
+    scratch = start!(:list)
     ScratchRepo.write(scratch, "README.md", "# Changed\n")
     ScratchRepo.write(scratch, "docs/page_10.md", "changed\n")
     ScratchRepo.write(scratch, "docs/page_11.md", "changed\n")
@@ -37,10 +37,11 @@ defmodule Quillex.VcsStagingAreaSpex do
 
   spex "The staging area" do
     scenario "before anything is staged" do
-      then_ "it is there, and says how to fill it", context do
-        assert [%{id: {:section, :staged}, label: "Staged"}, note | _] = rows()
-        assert %{kind: :note, label: "Nothing staged yet"} = note
-        assert note.sublabel =~ "+"
+      then_ "it is there, a bar with nothing under it", context do
+        assert [%{id: {:section, :staged}, label: "Staged"}, %{id: {:section, :unstaged}} | _] =
+                 rows()
+
+        assert count(:staged) == "0"
         {:ok, context}
       end
 
@@ -48,7 +49,7 @@ defmodule Quillex.VcsStagingAreaSpex do
         assert row({:section, :unstaged}).label == "Changes"
 
         assert listed(:unstaged) ==
-                 ["README.md", "docs/page_10.md", "docs/page_11.md", "notes.txt"]
+                 ["docs/page_10.md", "docs/page_11.md", "notes.txt", "README.md"]
 
         assert row({:unstaged, "notes.txt"}).badge.text == "?"
         {:ok, context}
@@ -76,14 +77,14 @@ defmodule Quillex.VcsStagingAreaSpex do
 
         assert ScratchRepo.staged(context.scratch, "notes.txt") == "not tracked\n"
         assert drawn_buttons({:staged, "notes.txt"}) == [:unstage]
-        assert Enum.all?(rows(), &(&1.kind != :note))
+        assert count(:staged) == "1"
 
         goes(fn -> click_action(:unstage, "notes.txt", :staged) end, fn ->
           listed(:staged) == []
         end)
 
         assert "notes.txt" in listed(:unstaged)
-        assert Enum.at(rows(), 1).kind == :note
+        assert count(:staged) == "0"
         {:ok, context}
       end
 
@@ -107,9 +108,9 @@ defmodule Quillex.VcsStagingAreaSpex do
           length(listed(:staged)) == 4
         end)
 
-        # The other place is still there, and says that it is empty.
-        assert row({:section, :unstaged}) != nil
-        assert %{kind: :note} = List.last(rows())
+        # The other place is still there, and empty.
+        assert List.last(rows()).id == {:section, :unstaged}
+        assert count(:unstaged) == "0"
 
         goes(fn -> click_name("row_pane_action_unstage_section_staged") end, fn ->
           listed(:staged) == []

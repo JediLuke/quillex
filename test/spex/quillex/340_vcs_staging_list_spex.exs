@@ -13,7 +13,7 @@ defmodule Quillex.VcsStagingListSpex do
   alias ScenicMcp.{Probes, Query}
 
   setup_all do
-    scratch = start!()
+    scratch = start!(:list)
     ScratchRepo.write(scratch, "README.md", "# Changed\n")
     ScratchRepo.write(scratch, "same.txt", "another text\n")
     {:ok, scratch: scratch}
@@ -36,17 +36,16 @@ defmodule Quillex.VcsStagingListSpex do
       then_ "there are two places, with how many each has", context do
         assert row_ids() == [
                  {:section, :staged},
-                 {:note, :staged},
                  {:section, :unstaged},
-                 {:unstaged, "README.md"},
                  {:unstaged, "notes.txt"},
+                 {:unstaged, "README.md"},
                  {:unstaged, "same.txt"}
                ]
 
-        assert %{label: "Changes", kind: :branch, trailing: [%{text: "3"}]} =
+        assert %{label: "Changes", kind: :section, trailing: [%{text: "3"}]} =
                  row({:section, :unstaged})
 
-        assert Enum.join(header(), " ") =~ "since its last commit (HEAD "
+        assert compared() =~ "since its last commit (HEAD "
         {:ok, context}
       end
 
@@ -81,14 +80,14 @@ defmodule Quillex.VcsStagingListSpex do
     scenario "after that" do
       then_ "a button of a section is for all that is in it", context do
         goes(fn -> click_name("row_pane_action_stage_section_unstaged") end, fn ->
-          listed(:staged) == ["README.md", "notes.txt", "same.txt"]
+          listed(:staged) == ["notes.txt", "README.md", "same.txt"]
         end)
 
         goes(fn -> click_name("row_pane_action_unstage_section_staged") end, fn ->
           listed(:staged) == []
         end)
 
-        assert listed(:unstaged) == ["README.md", "notes.txt", "same.txt"]
+        assert listed(:unstaged) == ["notes.txt", "README.md", "same.txt"]
         {:ok, context}
       end
 

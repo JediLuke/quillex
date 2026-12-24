@@ -1024,3 +1024,80 @@ code. 341, 342, 373, 376 and 377 press the new buttons where they pressed the ol
 **Mended on the way.** A press on the pill between the sides, or on the sidebar's, also
 put the caret of the text under it there: a `TextField` hears of every press. It is told
 now what lies over it (`covers`). Found by 377.
+
+### 2026-12-24: the file navigator, with a slim section over it
+
+Asked for after more use: "I more or less wanted to see the normal file navigator, now
+with a new section up the top", like Search; "we don't need lots of what we have now".
+`DESIGN.md` 5, 6 and 8 have the result.
+
+| Spex | What |
+|---|---|
+| 378 | The title, the gear, the switch, and nothing in words; the bars, their carets, a part that is shut and stays so; an empty part; every setting behind the gear; the filter field that comes with the keys and goes with its text; the commit box for once, by its keys and by the menu, put away by Escape and by a commit, with its draft kept; the menu without what is behind the gear |
+| 379 | The navigator's open folders are open in the list, and with every file shown the same row is at the top, to the pixel; off, the navigator is as it was |
+| 376 | The pictures, now with the navigator and a search to hold them against |
+| 377 | The sidebar's pill can be dragged where it is drawn, with the commit box under the list and without it |
+
+![The navigator, the list, its settings, and Search with its own](images/beside_search_alchemical_dark.png)
+![The same, High Contrast](images/beside_search_high_contrast.png)
+![What is compared, said by the switch](images/tooltip_alchemical_dark.png)
+![The same, High Contrast](images/tooltip_high_contrast.png)
+![The filter, a list, and the commit box, all asked for](images/filter_and_commit_alchemical_dark.png)
+![The same, High Contrast](images/filter_and_commit_high_contrast.png)
+![The review checklist, and the orders](images/checklist_alchemical_dark.png)
+![The same, High Contrast](images/checklist_high_contrast.png)
+
+The pictures of the entry "After the first use" were taken again and show this one. Those
+of ticks, blame, commits, discarding and bisecting are of the older list.
+
+**Decisions**
+
+| Decision | Why |
+|---|---|
+| Search and this list draw their tops with one module, `ScenicWidgets.PaneLook` | Two copies would part. For Search nothing changed but its title: it was larger and brighter until the pane was drawn a second time, and is now from the start as it was after that |
+| What is compared, the commit it is from and the totals are in the tooltip of the lit half of the switch | It is one rest of the pointer away, and the two sides are named over the panes all the time |
+| A line stands under the switch only for what is out of the ordinary: a commit that was opened, histories with nothing in common, a discard that can be undone | Each of them is lost if it is not seen. "main has moved" and "this is the branch you are on" are not, and are in the tooltip |
+| No base, and a base that is gone, are said where the list would be, with a button | There is nothing else to show there |
+| The letter stands where a folder has its caret | So names are where they are in the navigator, to the pixel, and nothing moves when the mode is turned on |
+| Chains of folders are no longer one row, and a folder's number is there only when it is shut | The navigator has neither |
+| Names in capitals are among the others, as in the navigator | One tree, one order |
+| "Show files as" and "Sorted by" are not there while every file is shown | They have no effect then |
+| Files that are not in git are in the colour of the text, with their `?` | Dim is what the navigator has for nothing |
+| The settings are saved under new names (`vcs_show_files_as`, `vcs_filter_files`, `vcs_show_commit`); `vcs_changes_view` is not read | Everybody who had saved anything had "list" saved with it, and would not have had the tree |
+| The navigator's open folders replace those that were open or shut in the list when the mode is turned on, and only if the navigator was there | It is then the same tree. What is shut in the list stays shut while the mode is on |
+| How far the navigator is scrolled is carried only with every file shown | A list of the changes alone has other rows, and starts at its top |
+
+**Known limits**
+
+- At 160 px the title is cut to "VERSION …", and the two halves of the switch are one
+  under the other.
+- The bars scroll with the rows; they do not stay at the top.
+- On entering, the sidebar is at least 360 px wide, as it was before this. A navigator
+  that is narrower than that grows with it, and is given its width back afterwards.
+- "Show commit section" is behind the gear in Branches too, where there is never a box.
+- A file that is not in the navigator (deleted, or in a hidden folder) can move the rows
+  after it, so the tree with every file is not row for row the same.
+
+**Mended on the way**
+
+- The choice a setting has now could not be read in High Contrast: white on white. Seen in
+  the pictures.
+- A tooltip stayed on when the panel it was over shut under a pointer that did not move.
+  Found by a random test.
+- Closing the panel by its gear took the keys from the filter field.
+
+**How it was tested first.** 378 was seen to fail on the old code, at the title. A part of
+the new code was there by then, so that run was in a copy of the last commit. 379 came
+after its code and was not seen to fail for want of it. The spex changed because they
+described the old look: 300 to 303, 305, 314 to 316, 323 to 325, 340, 343, 350, 352, 370
+to 372, 374, 376 and 377. Most were seen to fail on the new code before they were changed; 300, 350, 370 and 374
+were changed without a run of the old text of them, for they share its words.
+
+**Not tested:** a real mouse, macOS, the four other themes by eye, the whole spex suite.
+
+**Regressions.** All vcs spex with 27, 31, 32, 41, 64, 127, 193, 203 and 205, twice: green
+the first time, and all but 27 the second. 27 counts on having folders enough to open, and
+fails after some orders of the others; it does so with the same order on the commit before
+this. The other spex that touch Search were run once: 60, 61, 156 and 173 fail, as they do
+on the commit before; 58 failed under load and passed three times by itself. `mix test` has
+its three known failures, the widget library its six.

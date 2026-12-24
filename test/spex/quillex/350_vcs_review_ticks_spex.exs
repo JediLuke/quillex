@@ -12,12 +12,12 @@ defmodule Quillex.VcsReviewTicksSpex do
   alias ScenicMcp.{Probes, Query}
 
   setup_all do
-    {:ok, scratch: start!()}
+    {:ok, scratch: start!(:list)}
   end
 
   defp tick(path), do: click_name("row_pane_check_#{path}")
-  defp ticks, do: Map.new(rows(), &{&1.id, &1.check})
-  defp counted, do: Enum.find(header(), &(&1 =~ "reviewed"))
+  defp ticks, do: Map.new(files(), &{&1.id, &1.check})
+  defp counted, do: said_on_bar(:changes)
 
   defp becomes(fun, check) do
     fun.()
@@ -33,7 +33,7 @@ defmodule Quillex.VcsReviewTicksSpex do
         settle()
         assert row_ids() == fixture_paths()
         assert Enum.all?(Map.values(ticks()), &(&1 == false))
-        assert counted() == "0 of 6 reviewed"
+        assert counted() == ["6"]
         {:ok, context}
       end
 
@@ -46,10 +46,10 @@ defmodule Quillex.VcsReviewTicksSpex do
       end
 
       then_ "it is ticked, and counted", context do
-        assert counted() =~ "1 of 6 reviewed"
+        assert counted() == ["6", "· 1 reviewed"]
         assert Enum.count(ticks(), &(elem(&1, 1) == true)) == 1
         becomes(fn -> tick("lib/calc.ex") end, fn -> ticks()["lib/calc.ex"] == false end)
-        assert counted() == "0 of 6 reviewed"
+        assert counted() == ["6"]
         {:ok, context}
       end
 
@@ -57,7 +57,7 @@ defmodule Quillex.VcsReviewTicksSpex do
         for path <- ["lib/gui/unused.ex", "logo.bin", "notes.txt"],
             do: becomes(fn -> tick(path) end, fn -> ticks()[path] == true end)
 
-        assert counted() =~ "3 of 6 reviewed"
+        assert counted() == ["6", "· 3 reviewed"]
         {:ok, context}
       end
 
@@ -90,7 +90,7 @@ defmodule Quillex.VcsReviewTicksSpex do
           ticks()["lib/gui/new_name.ex"] == true
         end)
 
-        assert counted() =~ "4 of 6 reviewed"
+        assert counted() == ["6", "· 4 reviewed"]
         {:ok, context}
       end
     end
@@ -117,7 +117,7 @@ defmodule Quillex.VcsReviewTicksSpex do
         for path <- ["lib/calc.ex", "lib/vcs/added.ex"],
             do: becomes(fn -> tick(path) end, fn -> ticks()[path] == true end)
 
-        assert counted() =~ "6 of 6 reviewed"
+        assert counted() == ["6", "· 6 reviewed"]
         Probes.send_keys("n", ["ctrl", "alt"])
         assert wait_until(fn -> Query.text_visible?("Every file is reviewed") end)
         {:ok, context}
@@ -139,7 +139,7 @@ defmodule Quillex.VcsReviewTicksSpex do
       end
 
       then_ "its tick has gone, and the editor says so", context do
-        assert counted() =~ "5 of 6 reviewed · 1 changed since"
+        assert counted() == ["6", "· 5 reviewed", "· 1 changed since"]
         assert row("lib/vcs/added.ex").sublabel == "lib/vcs · changed since reviewed"
         assert wait_until(fn -> Query.text_visible?("added.ex changed since you reviewed it") end)
         # It is the one left to look at.
@@ -182,20 +182,19 @@ defmodule Quillex.VcsReviewTicksSpex do
     end
 
     scenario "hiding what is reviewed" do
-      when_ "the header's Hide is clicked with two files left", context do
+      when_ "hiding them is asked for behind the gear, with two files left", context do
         for path <- ["lib/vcs/added.ex", "notes.txt"],
             do: becomes(fn -> tick(path) end, fn -> ticks()[path] == false end)
 
-        becomes(fn -> click_name("row_pane_header_hide_reviewed") end, fn ->
+        becomes(fn -> setting("hide_reviewed") end, fn ->
           row_ids() == ["lib/vcs/added.ex", "notes.txt"]
         end)
 
         {:ok, context}
       end
 
-      then_ "the count stays, and the menu says it is on", context do
-        assert counted() =~ "4 of 6 reviewed"
-        assert menu_item(:vcs, "vcs_hide_reviewed").checked?
+      then_ "the bar counts those that are left", context do
+        assert counted() == ["2"]
         {:ok, context}
       end
 
@@ -221,7 +220,7 @@ defmodule Quillex.VcsReviewTicksSpex do
           row_ids() == fixture_paths()
         end)
 
-        refute menu_item(:vcs, "vcs_hide_reviewed").checked?
+        refute VcsStore.get_state().view.hide_reviewed?
         {:ok, context}
       end
     end

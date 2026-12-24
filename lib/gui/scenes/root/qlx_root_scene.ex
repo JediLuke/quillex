@@ -1273,8 +1273,10 @@ defmodule Quillex.RootScene do
 
         {:noreply,
          scene
+         |> carry_tree()
          |> select_if_new(old_state)
          |> put_changes()
+         |> follow_filter_field(old_state)
          |> put_bisect()
          |> land_on_step(old_state)
          |> put_picker()
@@ -1574,7 +1576,7 @@ defmodule Quillex.RootScene do
   defp file_nav_resize_handle_hit?(scene, {x, y}) do
     state = scene.assigns.state
 
-    side_pane_open?(state) and not state.project_search_settings_open? and
+    side_pane_open?(state) and not state.side_settings_open? and
       abs(x - state.file_nav_width) <= 16 and
       abs(y - Quillex.RootScene.Renderizer.file_nav_pill_height(state)) <= 14
   end
@@ -2378,21 +2380,6 @@ defmodule Quillex.RootScene do
   def handle_event({:menu_value_changed, "vcs_compare", _on?}, _from, scene),
     do: toggle_version_control(scene)
 
-  def handle_event({:menu_value_changed, "vcs_sort", sort}, _from, scene) do
-    VcsStore.set_view(:sort, sort)
-    {:noreply, scene}
-  end
-
-  def handle_event({:menu_value_changed, "vcs_review_checklist", on?}, _from, scene) do
-    VcsStore.set_view(:checklist?, on?)
-    {:noreply, scene}
-  end
-
-  def handle_event({:menu_value_changed, "vcs_hide_reviewed", hide?}, _from, scene) do
-    VcsStore.set_view(:hide_reviewed?, hide?)
-    {:noreply, scene}
-  end
-
   def handle_event({:menu_value_changed, "vcs_blame", _on?}, _from, scene),
     do: {:noreply, toggle_blame(scene)}
 
@@ -2414,8 +2401,7 @@ defmodule Quillex.RootScene do
     "vcs_whitespace" => :whitespace,
     "vcs_ignore_blank_lines" => :ignore_blank_lines,
     "vcs_intraline" => :intraline,
-    "vcs_collapse_unchanged" => :collapse_unchanged,
-    "vcs_include_untracked" => :include_untracked
+    "vcs_collapse_unchanged" => :collapse_unchanged
   }
 
   def handle_event({:menu_value_changed, row, value}, _from, scene)
@@ -2841,7 +2827,7 @@ defmodule Quillex.RootScene do
     do: {:noreply, act_on(scene, action, {:line, :right, line})}
 
   def handle_event({:commit_box, :escape}, _from, scene),
-    do: {:noreply, grant_keyboard(scene, :side_pane)}
+    do: {:noreply, scene |> grant_keyboard(:side_pane) |> put_commit_away()}
 
   # A tab like any other, but for being read only.
   def handle_event({:commit_box, :output, text}, _from, scene) do
@@ -3004,9 +2990,8 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
-  def handle_event({:row_pane, :header, show}, _from, scene)
-      when show in [:hide_reviewed, :show_reviewed] do
-    VcsStore.set_view(:hide_reviewed?, show == :hide_reviewed)
+  def handle_event({:row_pane, :header, :show_reviewed}, _from, scene) do
+    VcsStore.set_view(:hide_reviewed?, false)
     {:noreply, scene}
   end
 
@@ -3032,8 +3017,31 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
-  def handle_event({:row_pane, :header, :show_unmodified}, _from, scene) do
-    VcsStore.set_view(:show_unmodified?, not VcsStore.get_state().view.show_unmodified?)
+  # ── Behind its gear ──
+
+  @list_settings %{
+    show_unmodified: :show_unmodified?,
+    filter: :filter?,
+    commit: :commit?,
+    layout: :layout,
+    sort: :sort,
+    checklist: :checklist?,
+    hide_reviewed: :hide_reviewed?
+  }
+
+  def handle_event({:row_pane, :setting, id, value}, _from, scene)
+      when is_map_key(@list_settings, id) do
+    VcsStore.set_view(@list_settings[id], value)
+    {:noreply, scene}
+  end
+
+  def handle_event({:row_pane, :setting, :include_untracked, on?}, _from, scene) do
+    VcsStore.set_option(:include_untracked, on?)
+    {:noreply, scene}
+  end
+
+  def handle_event({:row_pane, :setting, :everything, on?}, _from, scene) do
+    VcsStore.set_mode(if(on?, do: :direct, else: :since_branching))
     {:noreply, scene}
   end
 
@@ -3061,23 +3069,6 @@ defmodule Quillex.RootScene do
 
   def handle_event({:row_pane, :header, :swap}, _from, scene) do
     VcsStore.swap_sides()
-    {:noreply, scene}
-  end
-
-  def handle_event({:row_pane, :header, :mode}, _from, scene) do
-    now = VcsStore.get_state().comparison.mode
-    VcsStore.set_mode(if(now == :direct, do: :since_branching, else: :direct))
-    {:noreply, scene}
-  end
-
-  def handle_event({:row_pane, :header, :compare_directly}, _from, scene) do
-    VcsStore.set_mode(:direct)
-    {:noreply, scene}
-  end
-
-  def handle_event({:row_pane, :header, :layout}, _from, scene) do
-    layout = if VcsStore.get_state().view.layout == :list, do: :tree, else: :list
-    VcsStore.set_view(:layout, layout)
     {:noreply, scene}
   end
 
@@ -3110,7 +3101,7 @@ defmodule Quillex.RootScene do
 
   def handle_event({:search_pane, :close}, _from, scene) do
     Quillex.RadixCache.ViewStore.close_project_search()
-    scene = assign(scene, state: %{scene.assigns.state | project_search_settings_open?: false})
+    scene = assign(scene, state: %{scene.assigns.state | side_settings_open?: false})
     {:noreply, grant_keyboard(scene, :buffer)}
   end
 
@@ -3197,23 +3188,26 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
-  def handle_event({:search_pane, :settings_open, open?}, _from, scene) do
+  def handle_event({pane, :settings_open, open?}, _from, scene)
+      when pane in [:search_pane, :row_pane] do
     old_state = scene.assigns.state
-    new_state = %{old_state | project_search_settings_open?: open?}
+    new_state = %{old_state | side_settings_open?: open?}
     graph = Quillex.RootScene.Renderizer.render(scene.assigns.graph, scene, old_state, new_state)
     {:noreply, scene |> assign(state: new_state, graph: graph) |> push_graph(graph)}
   end
 
-  # The settings hang out of the pane over the document, which takes clicks
+  # The settings of a search, and of the list of changes, hang out of the pane over the document, which takes clicks
   # itself: a click on "list" or an option's label also moved the caret there
   # and took the keyboard (QA B-275). Gated the way the menubar's dropdowns are.
-  def handle_event({:search_pane, :settings_rect, nil}, _from, scene) do
+  def handle_event({pane, :settings_rect, nil}, _from, scene)
+      when pane in [:search_pane, :row_pane] do
     overlay = pane_overlay(scene.assigns.state)
     gate_editors(scene, overlay)
     {:noreply, scene}
   end
 
-  def handle_event({:search_pane, :settings_rect, rect}, _from, scene) do
+  def handle_event({pane, :settings_rect, rect}, _from, scene)
+      when pane in [:search_pane, :row_pane] do
     {root_x, root_y} = scene.assigns.state.frame.pin.point
     pane_x = root_x + scene.assigns.state.file_nav_width
     pane_y = root_y + scaled(@top_bar_height, scene.assigns.state)
@@ -5652,20 +5646,69 @@ defmodule Quillex.RootScene do
     close_menu(scene)
     ViewStore.open_changes()
 
-    assign(scene, state: %{scene.assigns.state | changes_take_keyboard?: true})
+    state = scene.assigns.state
+    tree = remember_file_nav(scene, state, %{side_mode: :changes})
+
+    carry_tree(assign(scene, state: %{state | changes_take_keyboard?: true, carried_tree: tree}))
+  end
+
+  # The list goes on where the navigator was: the same folders are open, once it is
+  # known what repository they are in, and the same row is at the top. That only
+  # when every file is listed: of a few changes there is no such row.
+  defp carry_tree(%{assigns: %{state: %{carried_tree: {_, _} = carried} = state}} = scene)
+       when state.vcs.repo != nil do
+    {folder, tree} = carried
+    root = state.vcs.repo.root
+
+    VcsStore.open_as(
+      for path <- tree.expanded,
+          {:ok, relative} <- [Quillex.Buffer.PathIdentity.below(path, root)],
+          do: relative <> "/"
+    )
+
+    top = if state.vcs.view.show_unmodified?, do: top_row(folder, tree, root, state)
+    assign(scene, state: %{state | carried_tree: nil, carried_top: top})
+  end
+
+  defp carry_tree(scene), do: scene
+
+  defp top_row(folder, %{expanded: expanded, scroll_offset: {_x, y}}, root, state) do
+    height = Quillex.RootScene.Renderizer.file_nav_theme(state).item_height
+    index = trunc(y / height)
+
+    with %{id: path, type: type} <-
+           folder |> Quillex.Utils.FileTree.build() |> in_sight(expanded) |> Enum.at(index),
+         {:ok, relative} <- Quillex.Buffer.PathIdentity.below(path, root) do
+      %{
+        path: if(type == :group, do: relative <> "/", else: relative),
+        below: index * height - y
+      }
+    else
+      # Nothing in it, or not in the repository.
+      _none -> nil
+    end
+  end
+
+  defp in_sight(items, expanded) do
+    Enum.flat_map(items, fn item ->
+      [item | if(item.id in expanded, do: in_sight(item.children, expanded), else: [])]
+    end)
   end
 
   # The sidebar goes last: see close_changes_once_off/1.
   defp leave_version_control(scene) do
     scene = scene |> close_picker() |> close_prompt()
-    scene = assign(scene, state: %{scene.assigns.state | commit_due?: false})
     close_menu(scene)
 
     state = %{
       scene.assigns.state
       | changes_take_keyboard?: false,
         landing: nil,
-        base_asked: nil
+        base_asked: nil,
+        commit_due?: false,
+        commit_once?: false,
+        carried_tree: nil,
+        carried_top: nil
     }
 
     scene |> assign(state: state) |> grant_keyboard(:buffer) |> close_changes_once_off()
@@ -6073,18 +6116,19 @@ defmodule Quillex.RootScene do
 
   # ── Staging ──
 
-  # What is staged is what the last commit has not got. The box is there once
-  # that is what is compared.
+  # What is staged is what the last commit has not got: the box is there once that is
+  # what is compared, and the list of it is in the sidebar. For this once, if it is not
+  # one of the user's settings.
   defp go_to_commit(scene) do
     state = scene.assigns.state
+    asked = %{state | commit_due?: true, commit_once?: not state.vcs.view.commit?}
 
-    if Quillex.RootScene.Renderizer.commit_box?(state) do
-      grant_keyboard(scene, :commit_box)
-    else
+    if not Quillex.RootScene.Renderizer.commit_box?(asked) do
       VcsStore.show(:uncommitted)
       ViewStore.open_changes()
-      assign(scene, state: %{state | commit_due?: true})
     end
+
+    settle_commit_box(redraw(scene, asked))
   end
 
   # The box has just come, for somebody who asked for it; or it has gone, and the
@@ -6097,10 +6141,40 @@ defmodule Quillex.RootScene do
       there? and state.commit_due? and not keyboard_overlay_open?(state) ->
         grant_keyboard(assign(scene, state: %{state | commit_due?: false}), :commit_box)
 
-      not there? and state.keyboard_owner == :commit_box ->
-        grant_keyboard(scene, if(state.side_mode == :changes, do: :side_pane, else: :buffer))
+      there? or state.commit_due? ->
+        scene
 
+      # Something else is compared by now: that was the once.
       true ->
+        scene = assign(scene, state: %{state | commit_once?: false})
+
+        if state.keyboard_owner == :commit_box,
+          do:
+            grant_keyboard(scene, if(state.side_mode == :changes, do: :side_pane, else: :buffer)),
+          else: scene
+    end
+  end
+
+  # What was written stays in the store.
+  defp put_commit_away(%{assigns: %{state: %{commit_once?: true} = state}} = scene),
+    do: settle_commit_box(redraw(scene, %{state | commit_once?: false}))
+
+  defp put_commit_away(scene), do: scene
+
+  # The field to filter with has just come, for somebody who is going to type in it;
+  # or it has gone, with what was in it.
+  defp follow_filter_field(%{assigns: %{state: %{vcs: vcs}}} = scene, %{vcs: old}) do
+    case {old.view.filter?, vcs.view.filter?} do
+      {false, true} ->
+        scene = grant_keyboard(scene, :side_pane)
+        Scenic.Scene.put_child(scene, :changes_pane, {:focus, :filter})
+        scene
+
+      {true, false} ->
+        Scenic.Scene.put_child(scene, :changes_pane, {:set_filter, ""})
+        scene
+
+      _the_same ->
         scene
     end
   end
@@ -6194,7 +6268,7 @@ defmodule Quillex.RootScene do
   defp tell_outcome(%{assigns: %{state: %{vcs: %{outcome: outcome}}}} = scene, _old_state)
        when outcome != nil do
     ViewStore.show_status(outcome.message, if(outcome.ok?, do: :info, else: :error))
-    scene
+    if outcome.ok? and outcome.action == :commit, do: put_commit_away(scene), else: scene
   end
 
   defp tell_outcome(scene, _old_state), do: scene
@@ -6458,10 +6532,29 @@ defmodule Quillex.RootScene do
   defp put_changes(%{assigns: %{state: %{side_mode: :changes} = state}} = scene) do
     model = Quillex.RootScene.Renderizer.changes_pane_model(state)
     Scenic.Scene.put_child(scene, :changes_pane, {:set_model, model})
-    scene
+    show_carried_top(scene, model)
   end
 
   defp put_changes(scene), do: scene
+
+  # Once all the folders that are open have been read, or the row would move on.
+  defp show_carried_top(%{assigns: %{state: %{carried_top: %{} = top} = state}} = scene, model) do
+    read? =
+      state.vcs
+      |> ChangesPaneModel.open_folders()
+      |> Enum.all?(&is_map_key(state.tree.folders, &1))
+
+    row = Enum.find(model.rows, &(&1.id in [top.path, {:unstaged, top.path}]))
+
+    if read? and row != nil do
+      Scenic.Scene.put_child(scene, :changes_pane, {:show_at, row.id, top.below})
+      assign(scene, state: %{state | carried_top: nil})
+    else
+      scene
+    end
+  end
+
+  defp show_carried_top(scene, _model), do: scene
 
   # New menus shut an open Select under the pointer, so only when they differ.
   defp replace_menus(scene, old_state) do
