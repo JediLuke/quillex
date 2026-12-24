@@ -27,7 +27,8 @@ defmodule Quillex.SettingsFile do
   ## What is saved
 
   The editor and appearance settings from `ViewStore` — the things the View
-  menu changes, and how the Version Control menu compares, from `VcsStore`.
+  menu changes, and from `VcsStore` how files are compared and listed, with the
+  branches that were compared and the repository they are of.
   Layout that is really "where I was" rather than "how I like
   it" (which files were open, sidebar visibility, dialog flags) is not saved:
   session restore is a different feature, deliberately not part of 1.0.
@@ -62,7 +63,11 @@ defmodule Quillex.SettingsFile do
     :vcs_collapse_unchanged,
     :vcs_changes_view,
     :vcs_sort,
-    :vcs_include_untracked
+    :vcs_include_untracked,
+    :vcs_showing,
+    :vcs_branches,
+    :vcs_show_unmodified,
+    :vcs_review_checklist
   ]
 
   # The version control settings that are one of a few names.
@@ -70,7 +75,8 @@ defmodule Quillex.SettingsFile do
     vcs_algorithm: Quillex.Diff.Options.algorithms(),
     vcs_whitespace: Quillex.Diff.Options.whitespace_choices(),
     vcs_changes_view: [:list, :tree],
-    vcs_sort: [:path, :name, :status, :most_changed]
+    vcs_sort: [:path, :name, :status, :most_changed],
+    vcs_showing: [:uncommitted, :branches]
   }
 
   @doc "The settings file's path, whether or not it exists."
@@ -136,8 +142,17 @@ defmodule Quillex.SettingsFile do
     |> encode_atom(:theme)
     |> encode_atom(:search_results_view)
     |> encode_atom(:primary_modifier)
+    |> encode_branches()
     |> then(&Enum.reduce(Map.keys(@choices), &1, fn key, all -> encode_atom(all, key) end))
   end
+
+  # The working copy is no name, so it is no text either: it is left out.
+  defp encode_branches(%{vcs_branches: branches} = settings) do
+    named = for {side, name} when is_binary(name) <- branches, into: %{}, do: {side, name}
+    %{settings | vcs_branches: Map.put(named, :mode, Atom.to_string(branches.mode))}
+  end
+
+  defp encode_branches(settings), do: settings
 
   defp encode_atom(settings, key) do
     case settings do
@@ -155,6 +170,7 @@ defmodule Quillex.SettingsFile do
         {:ok, :theme} -> theme_pair(value)
         {:ok, :search_results_view} -> results_view_pair(value)
         {:ok, :primary_modifier} -> modifier_pair(value)
+        {:ok, :vcs_branches} -> branches_pair(value)
         {:ok, key} when is_map_key(@choices, key) -> choice_pair(key, value)
         {:ok, atom} -> if valid?(atom, value), do: [{atom, value}], else: []
         :error -> []
@@ -200,6 +216,25 @@ defmodule Quillex.SettingsFile do
   defp choice_pair(key, name) do
     for choice <- Map.fetch!(@choices, key), Atom.to_string(choice) == name, do: {key, choice}
   end
+
+  defp branches_pair(%{"root" => root, "mode" => mode} = saved)
+       when is_binary(root) and mode in ["since_branching", "direct"] do
+    base = saved["base"]
+    target = Map.get(saved, "target", :working_copy)
+
+    if (is_binary(base) or base == nil) and (is_binary(target) or target == :working_copy),
+      do: [
+        vcs_branches: %{
+          root: root,
+          base: base,
+          target: target,
+          mode: if(mode == "direct", do: :direct, else: :since_branching)
+        }
+      ],
+      else: []
+  end
+
+  defp branches_pair(_), do: []
 
   defp modifier_pair("ctrl"), do: [primary_modifier: :ctrl]
   defp modifier_pair("meta"), do: [primary_modifier: :meta]

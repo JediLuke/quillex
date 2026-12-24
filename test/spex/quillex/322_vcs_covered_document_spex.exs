@@ -33,7 +33,7 @@ defmodule Quillex.VcsCoveredDocumentSpex do
   spex "What the top bar says while a file has no text to show" do
     scenario "a binary file" do
       given_ "a changed file in a tab, with its caret somewhere", context do
-        enter!()
+        enter_branches!()
         show!("lib/calc.ex")
         buf = root_state().active_buf
         {:ok, _} = Quillex.Buffer.dispatch(buf, {:set_cursor, {7, 3}})

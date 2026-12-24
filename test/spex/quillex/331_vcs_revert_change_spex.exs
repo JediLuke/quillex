@@ -219,6 +219,7 @@ defmodule Quillex.VcsRevertChangeSpex do
         VcsStore.set_base("main")
         VcsStore.set_target("work")
         settle()
+        click_row("lib/calc.ex")
         assert wait_until(fn -> root_state().compare == :both end)
         refute menu_item(:vcs, "vcs_revert_change").enabled?
         refused("and cannot be edited")

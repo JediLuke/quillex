@@ -69,7 +69,7 @@ defmodule Quillex.VcsModeEnterLeaveSpex do
       end
 
       when_ "Ctrl+Shift+G is pressed", context do
-        enter!()
+        enter_branches!()
         {:ok, context}
       end
 
@@ -124,7 +124,7 @@ defmodule Quillex.VcsModeEnterLeaveSpex do
       end
 
       when_ "the mode is entered, and left with Escape in the list", context do
-        enter!()
+        enter_branches!()
         assert child_state(:file_nav) == nil
         Probes.send_keys("escape", [])
         assert wait_until(fn -> child_state(:file_nav) != nil end)
@@ -148,7 +148,7 @@ defmodule Quillex.VcsModeEnterLeaveSpex do
       end
 
       then_ "leaving the mode brings the search back", context do
-        enter!()
+        enter_branches!()
         assert child_state(:project_search_pane) == nil
         refute root_state().show_project_search
         leave!()
@@ -161,7 +161,7 @@ defmodule Quillex.VcsModeEnterLeaveSpex do
       end
 
       then_ "a search opened in the mode does not end it, and gives way to the list", context do
-        enter!()
+        enter_branches!()
         Probes.send_keys("f", ["ctrl", "shift"])
         assert wait_until(fn -> child_state(:project_search_pane) != nil end)
         assert VcsStore.get_state().active?
@@ -185,7 +185,7 @@ defmodule Quillex.VcsModeEnterLeaveSpex do
       end
 
       then_ "F5 compares again inside it", context do
-        enter!()
+        enter_branches!()
         calls = Quillex.VCS.Git.Exec.call_count()
         Probes.send_keys("f5", [])
         assert wait_until(fn -> Quillex.VCS.Git.Exec.call_count() > calls end)

@@ -21,7 +21,8 @@ defmodule Quillex.RadixCache.VcsStoreWriteTest do
 
     on_exit(fn ->
       VcsStore.leave()
-      VcsStore.set_base(nil)
+      VcsStore.set_view(:checklist?, false)
+      VcsStore.show(:uncommitted)
       VcsStore.await_idle()
 
       if before,
@@ -34,7 +35,6 @@ defmodule Quillex.RadixCache.VcsStoreWriteTest do
 
     Trust.trust(scratch.path)
     VcsStore.enter(scratch.path)
-    VcsStore.set_base("HEAD")
     view = settled()
     Exec.assert_writable!(view.repo.root)
     {:ok, scratch: scratch}
@@ -343,6 +343,24 @@ defmodule Quillex.RadixCache.VcsStoreWriteTest do
   end
 
   describe "review ticks" do
+    setup do
+      VcsStore.set_view(:checklist?, true)
+      settled()
+      :ok
+    end
+
+    test "with the checklist off none is read, and they are there when it is on again", c do
+      VcsStore.review(change(settled(), :unstaged, "a.txt"), true)
+      assert map_size(settled().reviews) == 1
+      VcsStore.set_view(:checklist?, false)
+      assert settled().reviews == %{}
+      ScratchRepo.write(c.scratch, "a.txt", "another\n")
+      VcsStore.refresh()
+      assert settled().review_news == nil
+      VcsStore.set_view(:checklist?, true)
+      assert settled().reviews == %{{:unstaged, "a.txt"} => :changed}
+    end
+
     test "one made while the list is on its way is in it", c do
       change = change(settled(), :unstaged, "a.txt")
       VcsStore.refresh()

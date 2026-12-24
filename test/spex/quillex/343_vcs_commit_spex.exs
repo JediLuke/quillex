@@ -66,7 +66,7 @@ defmodule Quillex.VcsCommitSpex do
       then_ "not in a comparison with a branch", context do
         enter!()
         Quillex.VCS.Trust.trust(scratch_root!())
-        VcsStore.set_base("main")
+        VcsStore.show(:branches)
         settle()
         assert box() == nil
         assert Renderizer.editor_layout(root_state()).commit_box == nil
@@ -174,10 +174,9 @@ defmodule Quillex.VcsCommitSpex do
         assert wait_until(fn -> listed(:staged) == [] end)
         settle()
         assert listed(:unstaged) == ["same.txt"]
-        assert listed(:untracked) == []
         assert box().text == ""
         assert box().label == "Commit"
-        assert Enum.at(header(), 1) =~ log(context, "%h")
+        assert Enum.join(header(), " ") =~ "HEAD " <> log(context, "%h")
         assert Query.text_visible?("Committed")
         Process.sleep(500)
         Probes.take_screenshot("343_committed")
@@ -221,7 +220,7 @@ defmodule Quillex.VcsCommitSpex do
 
       then_ "with everything committed the list says so, and a message can still be written",
             context do
-        assert Query.text_visible?("Nothing to commit")
+        assert Query.text_visible?("Your files are as the last commit")
         assert box() != nil
         {:ok, context}
       end

@@ -14,17 +14,22 @@ defmodule Quillex.GUI.ChangesPaneModel do
   one that can be drawn, and `find/2` leads back from any of them to the
   `Quillex.VCS.Change`.
 
-  Against the last commit there are sections, `{:section, name}`, for what is
-  staged, what is not, and what is untracked. The same file can be in two, so the
-  ids of files and folders are then pairs, `{:staged | :unstaged, path}` (and
-  `{:untracked, path}` for a folder), and rows have buttons: `:stage`, `:unstage`
-  and `:discard`. `changes_of/2` is what a row's button is for.
+  Against the last commit there are two sections, `{:section, :staged}` and
+  `{:section, :unstaged}`, always both, for the first is a place to move files
+  into; with nothing in one a `{:note, section}` says so. The same file can be in
+  both, so the ids of files and folders are then pairs, `{:staged | :unstaged,
+  path}`, and rows have buttons, in sight all the time: `:stage`, `:unstage` and
+  `:discard`. `changes_of/2` is what a row's button is for.
 
-  The header's clickable ids are `:target`, `:base` (its name, and every other
-  line about what is compared), `:compare_directly`, `:layout`, `:clear_filter`,
-  `:error_details`, `:undo_discard`, `:back` (from a commit that was opened), `:hide_reviewed` and `:show_reviewed`.
+  Over the list is what is compared, and where to change it: the switch between
+  what is not committed yet and two branches, whose ids are `:show_uncommitted` and
+  `:show_branches`; and for branches the two sides, `:base` and `:target`, `:swap`,
+  and `:mode`, which of the base's commits is meant. The other ids of the header
+  are `:compare_directly`, `:layout`, `:clear_filter`, `:error_details`,
+  `:undo_discard`, `:back` (from a commit that was opened), `:hide_reviewed` and
+  `:show_reviewed`.
 
-  A file has a box to tick it as reviewed, neither ticked nor not (`:mixed`) when
+  With the review checklist on a file has a box to tick it as reviewed, neither ticked nor not (`:mixed`) when
   it has changed since. With the reviewed ones hidden they are left out, and
   still counted.
   """
@@ -68,10 +73,12 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
     %{
       rows: rows,
-      check_key: :key_v,
+      check_key: if(vcs.view.checklist?, do: :key_v),
+      actions: :always,
       selected_id: selected_id(vcs, rows),
       busy?: vcs.load == :loading,
       header: %{
+        controls: controls(vcs),
         lines: lines(vcs, columns, Keyword.fetch!(opts, :now)),
         close?: true,
         filter: if(vcs.changes != [], do: %{placeholder: "filter files…"}),
@@ -90,14 +97,14 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   @doc "The changes a row stands for: a file's one, or all in a section or a folder."
   def changes_of(vcs, {:section, section}),
-    do: Enum.filter(shown(vcs), &(section_of(&1) == section))
+    do: Enum.filter(shown(vcs), &(&1.area == section))
 
   def changes_of(vcs, {section, path} = id) do
     if String.ends_with?(path, "/") and find(vcs, id) == nil,
       do:
         Enum.filter(
           shown(vcs),
-          &(section_of(&1) == section and String.starts_with?(printable(&1.path), path))
+          &(&1.area == section and String.starts_with?(printable(&1.path), path))
         ),
       else: List.wrap(find(vcs, id))
   end
@@ -197,6 +204,8 @@ defmodule Quillex.GUI.ChangesPaneModel do
   end
 
   @doc "Is a change's tick on, off, or out of date (`:mixed`)? nil where there can be none."
+  def reviewed(%{view: %{checklist?: false}}, _change), do: nil
+
   def reviewed(vcs, change) do
     if Reviews.tickable?(change) do
       case vcs.reviews[Change.key(change)] do
@@ -226,55 +235,174 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   # ── The header ──
 
-  defp lines(%{availability: :ok, comparison: %{base: base}} = vcs, columns, now)
-       when base != nil do
-    back(vcs, columns, now) ++
-      comparison(vcs.comparison) ++
-      note(vcs.comparison, columns) ++
-      commit(vcs, now) ++ totals(vcs) ++ review(vcs, columns) ++ undo(vcs, columns)
-  end
+  # Neither is lit while something else is on show; either is then the way out.
+  defp controls(%{repo: nil}), do: []
 
-  defp lines(%{availability: :ok, status: %{head: head}, load: load}, columns, _now)
-       when head != nil and load in [:idle, :loading],
-       do: sentence("No base chosen. Pick what to compare against.", :base, :text, columns)
-
-  defp lines(_vcs, _columns, _now), do: [line("Version Control", :heading)]
-
-  defp comparison(%{target: target, base: base}) do
-    parts = [{target_name(target), :target}, {"  vs  ", nil}, {printable(base), :base}]
-    [Map.put(line(Enum.map_join(parts, &elem(&1, 0)), :text), :parts, parts)]
-  end
-
-  # A commit was opened from another comparison: which, and the way back to it.
-  defp back(%{back: nil}, _columns, _now), do: []
-
-  defp back(%{back: %{commit: commit, to: to}}, columns, now) do
-    base = if to.base, do: printable(to.base), else: "base"
-    way = cut("‹ Back to #{target_name(to.target)} vs #{base}", columns)
+  defp controls(%{showing: showing, over: over} = vcs) do
+    on? = &(over == nil and showing == &1)
 
     [
-      Map.put(line(way, :text), :parts, [{way, :back}]),
+      %{
+        kind: :segmented,
+        options: [
+          %{
+            id: :show_uncommitted,
+            label: "Uncommitted",
+            active?: on?.(:uncommitted),
+            tooltip: "What you changed since the last commit, to stage and commit"
+          },
+          %{
+            id: :show_branches,
+            label: "Branches",
+            active?: on?.(:branches),
+            tooltip: "Compare two branches, tags or commits"
+          }
+        ]
+      }
+    ] ++ if(on?.(:branches), do: sides(vcs.comparison), else: [])
+  end
+
+  defp sides(%{base: base, target: target}) do
+    revision? = target != :working_copy
+
+    [
+      %{
+        kind: :picker,
+        id: :base,
+        caption: "From",
+        label: if(base, do: printable(base), else: "choose…"),
+        tooltip: "Choose what to compare with",
+        beside: nil
+      },
+      %{
+        kind: :picker,
+        id: :target,
+        caption: "To",
+        label: target_name(target),
+        tooltip: "Choose what to see the changes in",
+        beside: %{
+          id: :swap,
+          glyph: "⇅",
+          active?: false,
+          enabled?: revision? and base != nil,
+          tooltip: "Swap the two"
+        }
+      }
+    ]
+  end
+
+  defp lines(%{availability: :ok, over: over} = vcs, columns, now) when over != nil,
+    do: instead(vcs, columns, now) ++ totals(vcs) ++ review(vcs, columns) ++ undo(vcs, columns)
+
+  defp lines(%{availability: :ok, showing: :uncommitted, status: status} = vcs, columns, _now)
+       when status != nil,
+       do:
+         sentence(since_commit(status), nil, :text, columns) ++
+           totals(vcs) ++ review(vcs, columns) ++ undo(vcs, columns)
+
+  defp lines(%{availability: :ok, comparison: %{base: base}} = vcs, columns, now)
+       when base != nil do
+    question(vcs, columns, now) ++
+      note(vcs.comparison, columns) ++
+      totals(vcs) ++ review(vcs, columns) ++ undo(vcs, columns)
+  end
+
+  defp lines(%{availability: :ok, status: %{head: head}, load: :idle}, columns, _now)
+       when head != nil,
+       do: sentence("No base chosen. Pick what to compare against.", :base, :text, columns)
+
+  defp lines(%{repo: nil}, _columns, _now), do: [line("Version Control", :heading)]
+  defp lines(_vcs, _columns, _now), do: []
+
+  # In the words of whoever thinks of files, and of whoever thinks of git.
+  defp since_commit(%{head: nil, branch: branch}), do: "#{printable(branch)} · no commits yet"
+
+  defp since_commit(%{head: head, branch: nil}),
+    do: "No branch · since commit #{head.short} (HEAD)"
+
+  defp since_commit(%{head: head, branch: branch}),
+    do: "#{printable(branch)} · since its last commit (HEAD #{head.short})"
+
+  # What the two sides are asked, and a click to ask the other thing.
+  defp question(%{comparison: comparison} = vcs, columns, now) do
+    %{base: base, target: target, mode: mode, note: note} = comparison
+    base_name = printable(base)
+    here = vcs.status && vcs.status.branch
+
+    {asked, other} =
+      case {mode, target} do
+        {:since_branching, :working_copy} ->
+          {"What #{if(here, do: printable(here), else: "your work")} added since it left " <>
+             "#{base_name}, uncommitted work included", "Show everything that differs"}
+
+        {:since_branching, target} ->
+          {"What #{printable(target)} added since it left #{base_name}",
+           "Show everything that differs"}
+
+        {:direct, :working_copy} ->
+          {"Everything that differs between #{base_name} and your files",
+           "Show only what was added since leaving #{base_name}"}
+
+        {:direct, target} ->
+          {"Everything that differs between #{base_name} and #{printable(target)}",
+           "Show only what #{printable(target)} added"}
+      end
+
+    switch? = not match?({reason, _} when reason in [:no_common_ancestor, :shallow], note)
+
+    same_as_uncommitted(vcs, columns) ++
+      sentence(asked, nil, :text, columns) ++
+      at(comparison, now) ++
+      if(switch?, do: [link(cut(other, columns), :mode)], else: [])
+  end
+
+  # A base that was kept or found can be the branch one is on by now.
+  defp same_as_uncommitted(
+         %{comparison: %{target: :working_copy, base: base}, status: %{branch: base}},
+         columns
+       ),
+       do:
+         sentence(
+           "#{printable(base)} is the branch you are on: Uncommitted shows the same",
+           :show_uncommitted,
+           :warning,
+           columns
+         )
+
+  defp same_as_uncommitted(_vcs, _columns), do: []
+
+  # The commit really on the left, whichever way it was chosen.
+  defp at(%{left: nil}, _now), do: []
+
+  defp at(%{mode: mode, left: left}, now) do
+    how = if mode == :since_branching, do: "left at", else: "now at"
+    [line("#{how} #{left.short} · #{age(left.committed_at, now)}", :dim)]
+  end
+
+  # What is on show in place of either: a commit that was opened, or what a bisect
+  # is at.
+  defp instead(%{over: :commit, back: %{commit: commit, to: to}}, columns, now) do
+    where =
+      case to do
+        %{over: :commit, target: target} -> "commit #{printable(target)}"
+        %{over: :step} -> "the bisect"
+        %{showing: :uncommitted} -> "Uncommitted"
+        %{showing: :branches} -> "Branches"
+      end
+
+    [
+      link(cut("‹ Back to #{where}", columns), :back),
+      line(cut("Commit #{commit.short}, and what it changed", columns), :text),
       line(cut(printable(commit.subject), columns), :text),
       line(cut("#{printable(commit.author)} · #{age(commit.authored_at, now)}", columns), :dim)
     ]
   end
 
+  defp instead(%{over: :step, comparison: %{target: target}}, columns, _now),
+    do: sentence("Bisect: what commit #{printable(target)} changed", nil, :text, columns)
+
   defp cut(text, columns) do
     if String.length(text) <= columns, do: text, else: String.slice(text, 0, columns - 1) <> "…"
-  end
-
-  # The commit really on the left, whichever way it was chosen.
-  defp commit(%{comparison: %{left: nil}}, _now), do: []
-
-  defp commit(%{comparison: %{mode: mode, left: left}, staging: staging}, now) do
-    how =
-      cond do
-        staging != nil -> "last commit"
-        mode == :since_branching -> "since branching"
-        true -> "directly"
-      end
-
-    [line("#{how} · #{left.short} (#{age(left.committed_at, now)})", :dim, :base)]
   end
 
   # The way back from a discard, for as long as there is one. The name gives way
@@ -337,6 +465,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
     [line("#{files(totals.files)}#{counts}", :dim)]
   end
 
+  defp review(%{view: %{checklist?: false}}, _columns), do: []
   defp review(%{changes: []}, _columns), do: []
 
   defp review(vcs, columns) do
@@ -391,13 +520,15 @@ defmodule Quillex.GUI.ChangesPaneModel do
   end
 
   defp line(text, tone, id \\ nil), do: %{text: text, tone: tone, id: id}
+  defp link(text, id), do: Map.put(line(text, :text, id), :link?, true)
 
   defp sentence(text, id, tone, columns),
     do: for(part <- wrap(text, columns), do: line(part, tone, id))
 
+  # A commit stays with the word before it: "HEAD" at the end of a line is another.
   defp wrap(text, columns) do
     text
-    |> String.split(" ")
+    |> String.split(~r/(?<!HEAD) /)
     |> Enum.chunk_while(
       nil,
       fn
@@ -435,14 +566,52 @@ defmodule Quillex.GUI.ChangesPaneModel do
   defp rows(%{staging: nil} = vcs), do: rows(vcs, shown(vcs), nil)
 
   defp rows(vcs) do
-    by_section = Enum.group_by(shown(vcs), &section_of/1)
+    by_section = Enum.group_by(shown(vcs), & &1.area)
 
-    for {section, title} <- [staged: "Staged", unstaged: "Unstaged", untracked: "Untracked"],
-        changes = by_section[section],
-        row = section_row(section, title, changes, vcs),
-        row <- [row | if(row.expanded?, do: rows(vcs, changes, section), else: [])],
-        do: row
+    # What a filter leaves nothing of is said once, for the whole list.
+    if by_section == %{} and vcs.changes != [],
+      do: [],
+      else:
+        for(
+          {section, title} <- [staged: "Staged", unstaged: "Changes"],
+          changes = Map.get(by_section, section, []),
+          row = section_row(section, title, changes, vcs),
+          row <- [row | if(row.expanded?, do: section(section, changes, vcs), else: [])],
+          do: row
+        )
   end
+
+  defp section(section, [], vcs), do: notes(section, vcs)
+  defp section(section, changes, vcs), do: rows(vcs, changes, section)
+
+  # In a tree the rows are one line high, so there it is two of them.
+  defp notes(section, %{view: %{layout: layout}} = vcs) do
+    # Something is there, and is not shown.
+    hidden? = Enum.any?(vcs.changes, &(&1.area == section))
+
+    {said, more} =
+      if hidden?,
+        do: {"Nothing to show here", "What is here is hidden or filtered out"},
+        else: nothing_in(section, vcs)
+
+    case layout do
+      :list -> [note_row({:note, section}, said, more)]
+      :tree -> [note_row({:note, section}, said, nil), note_row({:more, section}, more, nil)]
+    end
+  end
+
+  defp nothing_in(:staged, %{changes: []}),
+    do: {"Nothing staged yet", "What you stage goes into the next commit"}
+
+  defp nothing_in(:staged, _vcs), do: {"Nothing staged yet", "+ beside a file stages it"}
+
+  defp nothing_in(:unstaged, %{changes: []}),
+    do: {"No changes", "Your files are as the last commit left them"}
+
+  defp nothing_in(:unstaged, _vcs), do: {"No other changes", "Everything is staged"}
+
+  defp note_row(id, label, sublabel),
+    do: %{branch_row(id, label, 0, false, 0) | kind: :note, sublabel: sublabel, trailing: []}
 
   defp rows(%{view: %{layout: :list}} = vcs, changes, _section),
     do: Enum.map(changes, &list_row(&1, vcs))
@@ -461,17 +630,20 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   defp open?(_filtered, _id), do: true
 
-  defp section_of(%{status: :untracked}), do: :untracked
-  defp section_of(%{area: area}), do: area
-
   defp section_row(section, title, changes, vcs) do
     id = {:section, section}
     actions = for action <- actions(section), action.id != :discard, do: action
 
     id
     |> branch_row(title, 0, open?(vcs, id), length(changes))
-    |> Map.put(:actions, Enum.map(actions, &%{&1 | tooltip: &1.tooltip <> " all"}))
+    |> Map.put(:actions, if(changes == [], do: [], else: all(actions, "all")))
   end
+
+  defp all(actions, what),
+    do: for(action <- actions, do: %{action | tooltip: with_all(action.tooltip, what)})
+
+  defp with_all("Discard…", what), do: "Discard #{what}…"
+  defp with_all(tooltip, what), do: "#{tooltip} #{what}"
 
   # A key is the one that does the same to the change the caret is in, in the
   # comparison itself: see Quillex.Commands.
@@ -481,7 +653,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   defp actions(nil), do: []
   defp actions(:staged), do: [@unstage]
-  defp actions(section) when section in [:unstaged, :untracked], do: [@discard, @stage]
+  defp actions(:unstaged), do: [@discard, @stage]
 
   @statuses [
     :unmerged,
@@ -511,7 +683,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
     wanted = String.downcase(filter)
 
     changes
-    |> Enum.reject(&(view.hide_reviewed? and reviewed(vcs, &1) == true))
+    |> Enum.reject(&(view.checklist? and view.hide_reviewed? and reviewed(vcs, &1) == true))
     |> Enum.filter(&String.contains?(String.downcase(printable(&1.path)), wanted))
     |> Enum.sort_by(&place(&1, sort))
   end
@@ -601,7 +773,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
     row = branch_row(id, printable(name), depth, open?, length(inside))
 
     [
-      %{row | actions: actions(section)}
+      %{row | actions: all(actions(section), "all in this folder")}
       | if(open?, do: level(inside, path, depth + 1, vcs, section), else: [])
     ]
   end
@@ -635,8 +807,11 @@ defmodule Quillex.GUI.ChangesPaneModel do
     message(error.message, action)
   end
 
-  defp empty(%{changes: [_ | _], view: %{filter: "", hide_reviewed?: true}}, _folder),
-    do: message("Every file is reviewed.", %{id: :show_reviewed, label: "Show them"})
+  defp empty(
+         %{changes: [_ | _], view: %{filter: "", checklist?: true, hide_reviewed?: true}},
+         _folder
+       ),
+       do: message("Every file is reviewed.", %{id: :show_reviewed, label: "Show them"})
 
   defp empty(%{changes: [_ | _], view: %{filter: filter}}, _folder) do
     message("No changed file matches '#{filter}'.", %{
@@ -653,11 +828,8 @@ defmodule Quillex.GUI.ChangesPaneModel do
   # The header has said why there is no list.
   defp empty(%{comparison: %{left: nil}}, _folder), do: nil
 
-  defp empty(%{staging: %{}}, _folder),
-    do: message("Nothing to commit: the working copy is as the last commit left it.")
-
   defp empty(%{comparison: %{target: target, base: base}}, _folder) do
-    target = if target == :working_copy, do: "the working copy", else: printable(target)
+    target = if target == :working_copy, do: "your files", else: printable(target)
     message("No differences between #{target} and #{printable(base)}.")
   end
 
@@ -666,7 +838,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
   # ── Names ──
 
   @doc "What is compared, in words."
-  def target_name(:working_copy), do: "Working copy"
+  def target_name(:working_copy), do: "Your files now"
   def target_name(revspec), do: printable(revspec)
 
   # Names come from git as bytes. One that is not UTF-8 is shown with its odd

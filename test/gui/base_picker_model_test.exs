@@ -106,6 +106,8 @@ defmodule Quillex.GUI.BasePickerModelTest do
     model = build(loaded(), %{filter: " HEAD~3 "})
     assert ids(model) == [{:typed, "HEAD~3"}]
     assert model.selected_id == {:typed, "HEAD~3"}
+    # The name typed in full is taken before one that only has it in it.
+    assert build(loaded(), %{filter: "origin/main"}).selected_id == {:remote, "origin/main"}
     # A name in the list needs no second row.
     refute {:typed, "half"} in ids(build(loaded(), %{filter: "half"}))
   end

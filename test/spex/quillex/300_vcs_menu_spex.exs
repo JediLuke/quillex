@@ -74,15 +74,13 @@ defmodule Quillex.VcsMenuSpex do
 
       then_ "its rows are there, in plain words", context do
         for text <- [
-              "Compare Changes",
-              "COMPARING",
+              "Show File Diffs",
               "HOW TO COMPARE",
               "SHOW",
-              "Since branching",
-              "Directly",
               "Ignore blank lines",
               "Changes within lines",
               "Include untracked files",
+              "Review checklist",
               "Patience",
               "Show all changes",
               "Refresh"
@@ -116,7 +114,7 @@ defmodule Quillex.VcsMenuSpex do
       end
     end
 
-    scenario "choosing Compare Changes, and options that change the list" do
+    scenario "choosing Show File Diffs, and options that change the list" do
       when_ "the row is clicked", context do
         Probes.click_element("icon_menu_vcs_vcs_compare")
         assert wait_until(&changes_open?/0), "the list did not open"
@@ -128,37 +126,22 @@ defmodule Quillex.VcsMenuSpex do
         assert child_state(:icon_menu).active_menu == nil
         assert menu_item(:vcs, "vcs_compare").checked?
         assert menu_item(:vcs, "vcs_refresh").enabled?
-        assert menu_item(:vcs, "vcs_base").label == "Base  main…"
-        assert row_ids() == fixture_paths()
+
+        assert row_ids() ==
+                 [{:section, :staged}, {:note, :staged}, {:section, :unstaged}] ++
+                   [{:unstaged, "notes.txt"}]
+
         {:ok, context}
       end
 
       then_ "untracked files go and come back while the menu stays open", context do
         open_menu()
-        click("vcs_include_untracked", fn -> "notes.txt" not in row_ids() end)
-        click("vcs_include_untracked", fn -> "notes.txt" in row_ids() end)
+        click("vcs_include_untracked", fn -> listed(:unstaged) == [] end)
+        click("vcs_include_untracked", fn -> listed(:unstaged) == ["notes.txt"] end)
         {:ok, context}
       end
 
-      then_ "the comparison is made directly, and says so", context do
-        click("vcs_mode_direct", fn -> root_state().vcs.comparison.mode == :direct end)
-        assert Enum.any?(header(), &String.starts_with?(&1, "directly"))
-        assert menu_item(:vcs, "vcs_mode").value == :direct
-
-        click("vcs_mode_since_branching", fn ->
-          root_state().vcs.comparison.mode == :since_branching
-        end)
-
-        {:ok, context}
-      end
-
-      then_ "the files are shown as a tree, and as a list again", context do
-        click("vcs_changes_view_tree", fn -> "lib/" in row_ids() end)
-        click("vcs_changes_view_list", fn -> row_ids() == fixture_paths() end)
-        {:ok, context}
-      end
-
-      then_ "choosing Compare Changes again leaves", context do
+      then_ "choosing Show File Diffs again leaves", context do
         Probes.click_element("icon_menu_vcs_vcs_compare")
         assert wait_until(fn -> not changes_open?() end)
         settle()

@@ -27,7 +27,7 @@ defmodule Quillex.VcsTypedRevisionSpex do
   spex "A typed revision" do
     scenario "that is not one" do
       then_ "is refused in the dialog, which stays", context do
-        enter!()
+        enter_branches!()
         assert VcsStore.get_state().comparison.base == "main"
         Probes.click_element("row_pane_header_base")
         assert wait_until(fn -> picker() != nil end)

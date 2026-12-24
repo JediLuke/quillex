@@ -22,7 +22,7 @@ defmodule Quillex.VcsLiveDiffSpex do
   spex "A live comparison" do
     scenario "typing" do
       given_ "a changed file side by side", context do
-        enter!()
+        enter_branches!()
         show!("lib/calc.ex")
         at(90, 1)
         {:ok, context}

@@ -9,7 +9,6 @@ defmodule Quillex.RootScene.Renderizer do
     Divider,
     Item,
     Section,
-    Segmented,
     Select,
     Slider,
     Stepper,
@@ -1836,21 +1835,17 @@ defmodule Quillex.RootScene.Renderizer do
       icon: :vcs,
       tooltip: "Version control",
       items:
-        no_repository(vcs, state) ++
+        [
+          %Toggle{
+            id: "vcs_compare",
+            label: compare.label,
+            checked?: vcs.active?,
+            shortcut: Quillex.Shortcuts.render(compare.shortcut),
+            tooltip: compare.description
+          }
+        ] ++
+          no_repository(vcs, state) ++
           [
-            %Toggle{
-              id: "vcs_compare",
-              label: compare.label,
-              checked?: vcs.active?,
-              shortcut: Quillex.Shortcuts.render(compare.shortcut),
-              tooltip: compare.description
-            },
-            %Divider{id: "vcs_comparing_divider"},
-            %Section{id: "vcs_comparing", label: "COMPARING"}
-          ] ++
-          side_rows(vcs) ++
-          [
-            compare_mode(vcs),
             %Divider{id: "vcs_how_divider"},
             %Section{id: "vcs_how", label: "HOW TO COMPARE"},
             %Select{
@@ -1891,13 +1886,6 @@ defmodule Quillex.RootScene.Renderizer do
               checked?: vcs.options.collapse_unchanged,
               tooltip: "Hide long runs of lines that are the same. A click shows them again."
             },
-            %Segmented{
-              id: "vcs_changes_view",
-              label: "Files as",
-              value: vcs.view.layout,
-              options: [list: "List", tree: "Tree"],
-              tooltip: "One row for each file, or the files in their folders."
-            },
             %Select{
               id: "vcs_sort",
               label: "Sorted by",
@@ -1908,16 +1896,16 @@ defmodule Quillex.RootScene.Renderizer do
               tooltip: "The order of the files, which going to the next one follows."
             },
             %Toggle{
-              id: "vcs_hide_reviewed",
-              label: "Hide reviewed files",
-              checked?: vcs.view.hide_reviewed?,
-              tooltip: "List only the files you have not ticked, or that have changed since."
-            },
-            %Toggle{
               id: "vcs_include_untracked",
               label: "Include untracked files",
               checked?: vcs.options.include_untracked,
               tooltip: "List files that are not under version control yet."
+            },
+            %Toggle{
+              id: "vcs_review_checklist",
+              label: "Review checklist",
+              checked?: vcs.view.checklist?,
+              tooltip: "A box beside each file, to tick what you have been through."
             },
             %Divider{id: "vcs_move_divider"}
           ] ++
@@ -1925,15 +1913,10 @@ defmodule Quillex.RootScene.Renderizer do
             %Item{command_item(id) | enabled?: vcs.active? and vcs.changes != []}
           end ++
           [
-            %Item{command_item(:vcs_other_side) | enabled?: state.compare == :both},
-            %Divider{id: "vcs_review_divider"},
-            reviewed_row(vcs),
-            %Item{
-              command_item(:vcs_next_unreviewed)
-              | enabled?: vcs.active? and vcs.changes != []
-            },
-            %Divider{id: "vcs_blame_divider"}
+            %Item{command_item(:vcs_other_side) | enabled?: state.compare == :both}
           ] ++
+          checklist_rows(vcs) ++
+          [%Divider{id: "vcs_blame_divider"}] ++
           blame_rows(vcs, state) ++
           [%Divider{id: "vcs_bisect_divider"}] ++
           bisect_rows(vcs, state.bisect) ++
@@ -1959,6 +1942,26 @@ defmodule Quillex.RootScene.Renderizer do
   end
 
   defp no_repository(_vcs, _state), do: []
+
+  # What there is to do with the checklist is there while it is on.
+  defp checklist_rows(%{view: %{checklist?: false}}), do: []
+
+  defp checklist_rows(vcs) do
+    [
+      %Divider{id: "vcs_review_divider"},
+      reviewed_row(vcs),
+      %Item{
+        command_item(:vcs_next_unreviewed)
+        | enabled?: vcs.active? and vcs.changes != []
+      },
+      %Toggle{
+        id: "vcs_hide_reviewed",
+        label: "Hide reviewed files",
+        checked?: vcs.view.hide_reviewed?,
+        tooltip: "List only the files you have not ticked, or that have changed since."
+      }
+    ]
+  end
 
   # Of the file on show. A tick that is out of date is none.
   defp reviewed_row(vcs) do
@@ -2065,66 +2068,6 @@ defmodule Quillex.RootScene.Renderizer do
         | enabled?: vcs.active? and MapSet.member?(vcs.capabilities, :staging)
       }
     ]
-  end
-
-  # What is compared with what, once there is something.
-  defp side_rows(%{active?: true, comparison: %{base: base, target: target}})
-       when base != nil do
-    base = ScenicWidgets.DisplayText.visible(base)
-    revision? = target != :working_copy
-
-    [
-      %Item{
-        id: "vcs_target",
-        label: "Target  #{Quillex.GUI.ChangesPaneModel.target_name(target)}…",
-        tooltip: "Choose a branch, tag or commit to see the changes in, or the working copy."
-      },
-      %Item{
-        id: "vcs_base",
-        label: "Base  #{base}…",
-        tooltip: "Choose another branch, tag or commit to compare against."
-      },
-      %Item{
-        id: "vcs_swap_sides",
-        label: "Swap Sides",
-        enabled?: revision?,
-        tooltip:
-          if(revision?,
-            do:
-              "Compare the other way round: the target for the base, and the base for the target.",
-            else: "The working copy is always on the right. Choose another target first."
-          )
-      }
-    ]
-  end
-
-  defp side_rows(_vcs), do: []
-
-  defp compare_mode(vcs) do
-    {enabled?, tooltip} =
-      case vcs do
-        %{active?: false} ->
-          {false, "Turn on Compare Changes first."}
-
-        %{repo: nil} ->
-          {false, "There is no repository to compare in."}
-
-        %{comparison: %{note: {reason, _}}} when reason in [:no_common_ancestor, :shallow] ->
-          {false, "The two share no history that is known here, so they are compared directly."}
-
-        _comparing ->
-          {true,
-           "Since branching: what this branch changed. Directly: how the two differ right now."}
-      end
-
-    %Segmented{
-      id: "vcs_mode",
-      label: "Compare",
-      value: vcs.comparison.mode,
-      options: [since_branching: "Since branching", direct: "Directly"],
-      enabled?: enabled?,
-      tooltip: tooltip
-    }
   end
 
   @not_side_by_side "Not available while comparing side by side."

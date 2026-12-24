@@ -105,11 +105,22 @@ defmodule Quillex.GUI.ComparisonTest do
     defp working(diff, line \\ 1), do: diff |> diff() |> Comparison.header(:working, line)
 
     test "left: the revision, how it was chosen, and an old name" do
-      assert base(%{}) == {"a4465ae · main (since branching)", ""}
-      assert base(%{left: left(%{mode: :direct})}) == {"a4465ae · main (directly)", ""}
+      assert base(%{}) == {"main, where your work branched off (a4465ae)", ""}
+      assert base(%{left: left(%{mode: :direct})}) == {"main (a4465ae)", ""}
+
+      assert base(%{target: "1234567 · feature"}) ==
+               {"main, where feature branched off (a4465ae)", ""}
+
+      # What is not committed is counted from the last commit, and says that.
+      last = %{left: left(%{mode: nil, label: "a4465ae · HEAD"})}
+      assert base(last) == {"Last commit (a4465ae)", ""}
+      assert working(Map.put(last, :target, :index)) |> elem(0) == "What will be committed · a.ex"
+      # A commit is compared with the one before it.
+      assert base(%{left: left(%{mode: :direct, label: "a4465ae · beef123^"})}) ==
+               {"Before beef123", ""}
 
       assert base(%{left: left(%{path: "lib/old.ex"})}) ==
-               {"a4465ae · main (since branching) · lib/old.ex", ""}
+               {"main, where your work branched off (a4465ae) · lib/old.ex", ""}
 
       assert base(%{left: left(%{absent?: true})}) == {"Not in main", ""}
     end
@@ -117,12 +128,12 @@ defmodule Quillex.GUI.ComparisonTest do
     test "right: the file, and which change the caret is in or after" do
       starts = [{10, 10}, {20, 25}, {30, 40}]
       with_changes = %{change_starts: starts, change_count: 3}
-      assert working(with_changes, 1) == {"Working copy · a.ex", "3 changes"}
-      assert working(with_changes, 10) == {"Working copy · a.ex", "change 1 of 3"}
-      assert working(with_changes, 39) == {"Working copy · a.ex", "change 2 of 3"}
-      assert working(with_changes, 99) == {"Working copy · a.ex", "change 3 of 3"}
+      assert working(with_changes, 1) == {"Your file · a.ex", "3 changes"}
+      assert working(with_changes, 10) == {"Your file · a.ex", "change 1 of 3"}
+      assert working(with_changes, 39) == {"Your file · a.ex", "change 2 of 3"}
+      assert working(with_changes, 99) == {"Your file · a.ex", "change 3 of 3"}
       assert working(%{change_starts: [{1, 5}], change_count: 1}, 1) |> elem(1) == "1 change"
-      assert working(%{}) == {"Working copy · a.ex", "No differences"}
+      assert working(%{}) == {"Your file · a.ex", "No differences"}
     end
 
     test "what differs and is not a line is said" do
@@ -141,13 +152,13 @@ defmodule Quillex.GUI.ComparisonTest do
 
     test "a file that is gone has no changes to count" do
       gone = %{state: {:unshowable, :absent}, right: nil}
-      assert working(gone) == {"Working copy · a.ex", ""}
-      assert Comparison.gone(diff(gone)) == "Deleted in the working copy"
+      assert working(gone) == {"Your file · a.ex", ""}
+      assert Comparison.gone(diff(gone)) == "You deleted this file"
     end
 
     test "a target that is a revision is named as the base is" do
       other = %{target: "1234567 · feature/x"}
-      assert working(other) == {"1234567 · feature/x · a.ex", "No differences"}
+      assert working(other) == {"feature/x (1234567) · a.ex", "No differences"}
       assert Comparison.gone(diff(other)) == "Not in feature/x"
     end
   end

@@ -39,7 +39,7 @@ defmodule Quillex.VcsResizeAndZoomSpex do
   spex "A comparison while things change round it" do
     scenario "side by side" do
       given_ "a comparison, at its change", context do
-        enter!()
+        enter_branches!()
         show!("lib/calc.ex")
         in_place?()
 

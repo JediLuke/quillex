@@ -111,7 +111,7 @@ defmodule Quillex.VcsBlameCostSpex do
         path = ScratchRepo.path(context.scratch, "long.txt")
         {:ok, ref} = Quillex.Buffer.open(%{filepath: path})
         assert wait_until(fn -> root_state().active_buf.uuid == ref.uuid end)
-        enter!()
+        enter_branches!()
 
         started = now()
         VcsStore.set_blame(:pane, :main)

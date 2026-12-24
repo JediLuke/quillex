@@ -25,7 +25,7 @@ defmodule Quillex.VcsFocusSpex do
   spex "Two sides, one keyboard" do
     scenario "moving it" do
       given_ "a changed file side by side", context do
-        enter!()
+        enter_branches!()
         show!("lib/calc.ex")
         assert working().focused
         {:ok, context}

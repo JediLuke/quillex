@@ -1,7 +1,7 @@
 defmodule Quillex.VcsSettingsPersistSpex do
   @moduledoc """
-  Save Settings as Default keeps how files are compared, and never what was
-  being compared. A new start has the choices without running git.
+  Save Settings as Default keeps how files are compared, which of the two
+  comparisons it is, and the branches if they were chosen. A new start has the choices without running git.
   """
   use SexySpex
 
@@ -36,7 +36,7 @@ defmodule Quillex.VcsSettingsPersistSpex do
   spex "The way files are compared is kept" do
     scenario "saved from the View menu, in the mode" do
       given_ "a method, a whitespace choice and the tree", context do
-        enter!()
+        enter_branches!()
         VcsStore.set_option(:algorithm, :minimal)
         VcsStore.set_option(:whitespace, :amount)
         VcsStore.set_option(:collapse_unchanged, true)
@@ -57,7 +57,7 @@ defmodule Quillex.VcsSettingsPersistSpex do
         {:ok, context}
       end
 
-      then_ "the eight choices are in the file, and no comparison is", context do
+      then_ "the choices are in the file, and a base nobody chose is not", context do
         saved = Quillex.SettingsFile.load()
         assert saved.vcs_algorithm == :minimal
         assert saved.vcs_whitespace == :amount
@@ -67,6 +67,9 @@ defmodule Quillex.VcsSettingsPersistSpex do
         assert saved.vcs_intraline == true
         assert saved.vcs_collapse_unchanged == true
         assert saved.vcs_include_untracked == true
+        assert saved.vcs_showing == :branches
+        assert saved.vcs_show_unmodified == false
+        assert saved.vcs_review_checklist == false
 
         text = File.read!(Quillex.SettingsFile.path())
         for word <- ~w(main since_branching vcs_base vcs_target), do: refute(text =~ word)
@@ -91,6 +94,7 @@ defmodule Quillex.VcsSettingsPersistSpex do
         assert state.options.whitespace == :amount
         assert state.options.collapse_unchanged
         assert state.view.layout == :tree
+        assert state.showing == :branches
         refute state.active?
         assert Quillex.VCS.Git.Exec.call_count() == calls
         {:ok, context}

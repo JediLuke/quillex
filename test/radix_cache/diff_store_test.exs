@@ -36,6 +36,7 @@ defmodule Quillex.RadixCache.DiffStoreTest do
 
     on_exit(fn ->
       VcsStore.leave()
+      VcsStore.show(:uncommitted)
       VcsStore.set_option(:whitespace, :all)
       VcsStore.set_option(:collapse_unchanged, false)
       VcsStore.sync()
@@ -48,6 +49,8 @@ defmodule Quillex.RadixCache.DiffStoreTest do
       ScratchRepo.cleanup(scratch)
     end)
 
+    # Among the branches, but for what says otherwise.
+    VcsStore.show(:branches)
     VcsStore.enter(scratch.path)
     VcsStore.await_idle()
     {:ok, scratch: scratch}

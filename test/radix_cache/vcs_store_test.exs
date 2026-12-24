@@ -28,6 +28,7 @@ defmodule Quillex.RadixCache.VcsStoreTest do
           do: VcsStore.set_option(name, value)
 
       VcsStore.leave()
+      VcsStore.show(:uncommitted)
       VcsStore.sync()
       ScratchRepo.cleanup(scratch)
     end)
@@ -35,7 +36,9 @@ defmodule Quillex.RadixCache.VcsStoreTest do
     {:ok, scratch: scratch, fork: fork, main: main}
   end
 
+  # Among the branches, which is what most of these are about.
   defp entered(scratch) do
+    VcsStore.show(:branches)
     VcsStore.enter(scratch.path)
     settled()
   end
@@ -111,6 +114,108 @@ defmodule Quillex.RadixCache.VcsStoreTest do
     assert view.comparison.left.id == fork
     assert paths(view) == ["a.txt", "new.txt"]
     assert view.totals == %{files: 2, added: 1, removed: 1}
+  end
+
+  describe "Uncommitted and Branches" do
+    defp shown(which) do
+      VcsStore.show(which)
+      settled()
+    end
+
+    test "each has its own sides, its own file, and they are not mixed", %{scratch: scratch} do
+      ScratchRepo.write(scratch, "b.txt", "b\nedited\n")
+      VcsStore.enter(scratch.path)
+      view = settled()
+      assert %{showing: :uncommitted, over: nil} = view
+      assert %{base: "HEAD", target: :working_copy, note: nil} = view.comparison
+      assert paths(view) == ["b.txt"]
+      VcsStore.select("b.txt")
+
+      view = shown(:branches)
+      assert %{base: "main", mode: :since_branching} = view.comparison
+      assert view.staging == nil
+      VcsStore.set_mode(:direct)
+      VcsStore.set_target("work")
+      VcsStore.select("a.txt")
+      settled()
+
+      view = shown(:uncommitted)
+      # The editor opens that file, and says so when it has.
+      if Process.whereis(Quillex.RootScene), do: Process.sleep(300)
+      assert %{base: "HEAD", target: :working_copy} = view.comparison
+      assert {view.selected, view.area} == {"b.txt", :unstaged}
+      view = shown(:branches)
+      assert %{base: "main", target: "work", mode: :direct} = view.comparison
+      assert view.selected == "a.txt"
+      # Asked for again it is itself.
+      assert %{comparison: comparison} = shown(:branches)
+      assert comparison == view.comparison
+    end
+
+    test "choosing a side goes to the branches", %{scratch: scratch} do
+      VcsStore.enter(scratch.path)
+      settled()
+      VcsStore.set_base("main")
+      assert %{showing: :branches, comparison: %{base: "main"}} = settled()
+    end
+
+    test "HEAD is Uncommitted, and leaves the branches as they were",
+         %{scratch: scratch} do
+      entered(scratch)
+      VcsStore.set_base("HEAD~1")
+      settled()
+
+      for name <- ["HEAD", "@"] do
+        VcsStore.show(:branches)
+        settled()
+        VcsStore.choose(:base, name)
+        view = settled()
+        assert view.showing == :uncommitted
+        assert view.review_news.message =~ "under Uncommitted"
+        assert view.branches.base == "HEAD~1"
+      end
+
+      # Against another revision it is a comparison like any other.
+      VcsStore.set_target("main")
+      settled()
+      VcsStore.set_base("HEAD")
+      assert %{showing: :branches, comparison: %{base: "HEAD", target: "main"}} = settled()
+      # The branch's own name can be the first half of another question.
+      VcsStore.set_base("main")
+      VcsStore.set_target(:working_copy)
+      settled()
+      VcsStore.set_base("work")
+      assert %{showing: :branches, changes: []} = settled()
+    end
+
+    test "either is the way out of a commit that was opened", %{scratch: scratch, main: main} do
+      VcsStore.enter(scratch.path)
+      settled()
+
+      commit = %Quillex.VCS.Blame.Commit{
+        id: main,
+        short: String.slice(main, 0, 7),
+        author: "x",
+        authored_at: DateTime.utc_now(),
+        subject: "main moves",
+        message: "main moves"
+      }
+
+      VcsStore.open_commit(commit, "b.txt", nil)
+      assert %{showing: :uncommitted, over: :commit, back: %{to: %{over: nil}}} = settled()
+      assert %{over: nil, back: nil, comparison: %{base: "HEAD"}} = shown(:uncommitted)
+      VcsStore.open_commit(commit, "b.txt", nil)
+      settled()
+      assert %{showing: :branches, over: nil, comparison: %{base: "main"}} = shown(:branches)
+    end
+
+    test "a bisect's step is over whichever it was, which comes back", %{scratch: scratch} do
+      entered(scratch)
+      VcsStore.follow_step(%{base: "work^", target: "work"})
+      assert %{over: :step, showing: :branches, selected: "a.txt"} = settled()
+      VcsStore.follow_step(nil)
+      assert %{over: nil, comparison: %{base: "main", target: :working_copy}} = settled()
+    end
   end
 
   test "loading is published with the previous list still there", %{scratch: scratch} do
@@ -277,6 +382,7 @@ defmodule Quillex.RadixCache.VcsStoreTest do
 
   test "a folder that is no repository, and one before its first commit" do
     folder = ScratchRepo.folder!()
+    VcsStore.show(:uncommitted)
     VcsStore.enter(folder)
     assert %{availability: :no_repository, load: :idle, repo: nil} = settled()
     ScratchRepo.cleanup(folder)
@@ -441,7 +547,7 @@ defmodule Quillex.RadixCache.VcsStoreTest do
   end
 
   # As at startup: a second instance would need the name and the source.
-  test "saved settings are in force from the start, without git" do
+  test "saved settings are in force from the start, without git", %{scratch: scratch} do
     dir = Path.join(System.tmp_dir!(), "qlx_vcs_settings_#{System.unique_integer([:positive])}")
     before = System.get_env("XDG_CONFIG_HOME")
     System.put_env("XDG_CONFIG_HOME", dir)
@@ -461,14 +567,31 @@ defmodule Quillex.RadixCache.VcsStoreTest do
       restart.()
     end)
 
-    {:ok, _} = Quillex.SettingsFile.save(%{vcs_algorithm: :minimal, vcs_changes_view: :tree})
+    {:ok, _} =
+      Quillex.SettingsFile.save(%{
+        vcs_algorithm: :minimal,
+        vcs_changes_view: :tree,
+        vcs_showing: :branches,
+        vcs_branches: %{root: scratch.path, base: "work~1", target: "work", mode: :direct}
+      })
+
     calls = Exec.call_count()
     view = restart.()
     assert view.options.algorithm == :minimal
     assert view.options.whitespace == :all
     assert view.view.layout == :tree
+    assert view.showing == :branches
     refute view.active?
     assert Exec.call_count() == calls
+
+    # The branches are of one repository, and nowhere else.
+    VcsStore.enter(scratch.path)
+
+    assert %{base: "work~1", target: "work", mode: :direct, note: nil} = settled().comparison
+    other = ScratchRepo.create!()
+    VcsStore.enter(other.path)
+    assert %{base: nil, target: :working_copy, mode: :since_branching} = settled().comparison
+    ScratchRepo.cleanup(other)
   end
 
   defp received(messages) do

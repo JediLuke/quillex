@@ -28,7 +28,9 @@ defmodule Quillex.VcsReviewTicksSpex do
   spex "Review ticks" do
     scenario "ticking files" do
       given_ "the list of what the branch did", context do
-        enter!()
+        enter_branches!()
+        VcsStore.set_view(:checklist?, true)
+        settle()
         assert row_ids() == fixture_paths()
         assert Enum.all?(Map.values(ticks()), &(&1 == false))
         assert counted() == "0 of 6 reviewed"
@@ -228,7 +230,7 @@ defmodule Quillex.VcsReviewTicksSpex do
       then_ "the ticks are there after the mode was left", context do
         before = ticks()
         leave!()
-        enter!()
+        enter_branches!()
         assert ticks() == before
         {:ok, context}
       end
@@ -249,7 +251,7 @@ defmodule Quillex.VcsReviewTicksSpex do
         VcsStore.leave()
         assert wait_until(fn -> not root_state().vcs.active? end)
         ScratchRepo.cleanup(other)
-        enter!()
+        enter_branches!()
         assert ticks() == before
         {:ok, context}
       end
@@ -269,7 +271,7 @@ defmodule Quillex.VcsReviewTicksSpex do
 
     scenario "against the last commit" do
       then_ "a tick stays with a file that is staged", context do
-        enter!()
+        enter_branches!()
         start_staging!()
 
         # Ticked in the other comparison, where it was the same change.

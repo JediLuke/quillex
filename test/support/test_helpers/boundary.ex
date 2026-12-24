@@ -18,8 +18,11 @@ defmodule Quillex.TestHelpers do
   prevents test automation, assertions, and Scenic inspection utilities from
   shipping in production releases or appearing in the application's HexDocs.
   """
+  # A scratch repository is trusted without the question; the editor's own API has
+  # no way to do that, and is not to have one.
   use Boundary,
     deps: [Quillex],
+    dirty_xrefs: [Quillex.VCS.Trust],
     exports: [
       SemanticHelpers,
       TextAssertions,

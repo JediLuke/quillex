@@ -102,7 +102,8 @@ defmodule Quillex.GUI.BasePickerModel do
   defp empty({:ok, _none}), do: %{text: "There is no branch or tag here.", action: nil}
   defp empty(_not_yet), do: %{text: "Reading the branches and tags…", action: nil}
 
-  # What Enter takes: the first name that matches, or else what was typed.
+  # What Enter takes: the name that was typed in full, or the first that matches,
+  # or else what was typed as a revision.
   # Before anything is typed it is the base in use.
   defp selected(rows, %{filter: ""}, base) do
     names = for %{kind: :leaf, id: {_, name} = id} <- rows, do: {name, id}
@@ -113,12 +114,19 @@ defmodule Quillex.GUI.BasePickerModel do
     end
   end
 
-  defp selected(rows, _filtered, _base) do
-    case Enum.find(rows, &(&1.kind == :leaf)) do
+  defp selected(rows, %{filter: filter}, _base) do
+    typed = String.trim(filter)
+    names = Enum.filter(rows, &(&1.kind == :leaf))
+
+    case Enum.find(names, List.first(names), &typed?(&1.id, typed)) do
       nil -> nil
       row -> row.id
     end
   end
+
+  defp typed?({:typed, _}, _name), do: false
+  defp typed?({_section, name}, name), do: true
+  defp typed?(_another, _name), do: false
 
   defp rows(vcs, picker, in_use, now) do
     typed = String.trim(picker.filter)

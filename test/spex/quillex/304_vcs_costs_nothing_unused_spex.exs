@@ -104,10 +104,11 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
         assert Exec.call_count() == context.calls
 
         for row <- ~w(vcs_stage vcs_unstage vcs_discard vcs_undo_discard vcs_commit
-                      vcs_reviewed vcs_next_unreviewed vcs_blame vcs_bisect),
+                      vcs_blame vcs_bisect),
             do: refute(menu_item(:vcs, row).enabled?, row)
 
-        for row <- ~w(vcs_blame_whitespace vcs_blame_moves vcs_open_commit vcs_blame_before
+        for row <-
+              ~w(vcs_reviewed vcs_next_unreviewed vcs_blame_whitespace vcs_blame_moves vcs_open_commit vcs_blame_before
                       vcs_back vcs_bisect_good vcs_bisect_bad vcs_bisect_skip
                       vcs_bisect_undo),
             do: assert(menu_item(:vcs, row) == nil, row)

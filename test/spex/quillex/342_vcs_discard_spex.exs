@@ -154,7 +154,7 @@ defmodule Quillex.VcsDiscardSpex do
         asked!(["Delete fresh.txt?", "not tracked"])
         answer(:discard)
         disk!(context, "fresh.txt", nil)
-        assert wait_until(fn -> listed(:untracked) == [] end)
+        assert wait_until(fn -> "fresh.txt" not in listed(:unstaged) end)
 
         assert wait_until(fn ->
                  not Enum.any?(Quillex.Buffer.list(), &(&1.name =~ "fresh.txt"))
@@ -162,7 +162,7 @@ defmodule Quillex.VcsDiscardSpex do
 
         undo!()
         disk!(context, "fresh.txt", "not tracked\n")
-        assert wait_until(fn -> listed(:untracked) == ["fresh.txt"] end)
+        assert wait_until(fn -> "fresh.txt" in listed(:unstaged) end)
         {:ok, context}
       end
 
@@ -184,7 +184,7 @@ defmodule Quillex.VcsDiscardSpex do
         # Its own click left the keyboard in the document; back to the list.
         leave!()
         enter!()
-        for key <- ["home", "down", "down"], do: Probes.send_keys(key, [])
+        for key <- ["end", "up"], do: Probes.send_keys(key, [])
         settle()
         Probes.send_keys("k", ["ctrl", "alt"])
         asked!(["Discard the changes in other.txt?"])

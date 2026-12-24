@@ -32,7 +32,9 @@ defmodule Quillex.VcsReviewPicturesSpex do
   spex "What reviewing looks like" do
     scenario "ticks" do
       then_ "ticked, changed since, and neither", context do
-        enter!()
+        enter_branches!()
+        VcsStore.set_view(:checklist?, true)
+        settle()
 
         for path <- ["lib/calc.ex", "lib/vcs/added.ex", "notes.txt"],
             do: click_name("row_pane_check_#{path}")

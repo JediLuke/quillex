@@ -27,6 +27,8 @@ defmodule Quillex.TestHelpers.VersionControl do
       AppReset.reset!()
       AppReset.reset_project_root!()
       VcsStore.set_option(:collapse_unchanged, false)
+      VcsStore.set_view(:checklist?, false)
+      VcsStore.show(:uncommitted)
       ScratchRepo.cleanup(scratch)
     end)
 
@@ -99,6 +101,16 @@ defmodule Quillex.TestHelpers.VersionControl do
   def open_menu(menu \\ "vcs") do
     Probes.click_element("icon_menu_#{menu}")
     wait_until(fn -> child_state(:icon_menu).active_menu == String.to_existing_atom(menu) end)
+  end
+
+  @doc """
+  As `enter!/0`, for the comparison of the branches: the working copy with where
+  `work` left `main`.
+  """
+  def enter_branches! do
+    enter!()
+    VcsStore.show(:branches)
+    settle()
   end
 
   @doc "Choose a file in the list, and wait for its two sides."
@@ -258,7 +270,7 @@ defmodule Quillex.TestHelpers.VersionControl do
   """
   def start_staging! do
     Quillex.VCS.Trust.trust(scratch_root!())
-    VcsStore.set_base("HEAD")
+    VcsStore.show(:uncommitted)
     true = wait_until(fn -> VcsStore.get_state().staging != nil end)
     settle()
   end
@@ -270,7 +282,7 @@ defmodule Quillex.TestHelpers.VersionControl do
     root
   end
 
-  @doc "The paths listed under `:staged`, `:unstaged` and `:untracked`, folders left out."
+  @doc "The paths listed under `:staged` or `:unstaged`, with the folders of a tree."
   def listed(section) do
     row_ids()
     |> Enum.chunk_while(
@@ -278,6 +290,7 @@ defmodule Quillex.TestHelpers.VersionControl do
       fn
         {:section, name}, nil -> {:cont, {name, []}}
         {:section, name}, found -> {:cont, found, {name, []}}
+        {kind, _section}, found when kind in [:note, :more] -> {:cont, found}
         {_area, path}, {name, paths} -> {:cont, {name, [path | paths]}}
       end,
       &{:cont, &1, nil}
@@ -393,6 +406,9 @@ defmodule Quillex.TestHelpers.VersionControl do
   def row_ids, do: Enum.map(rows(), & &1.id)
   def row(id), do: Enum.find(rows(), &(&1.id == id))
   def header, do: Enum.map(child_state(:changes_pane).header.lines, & &1.text)
+
+  @doc "The button of the list's header for one side of the branches: `:base` or `:target`."
+  def side(id), do: Enum.find(child_state(:changes_pane).header.controls, &(&1[:id] == id))
 
   def menu_items(menu) do
     child_state(:icon_menu).menus |> Enum.find(&(&1.id == menu)) |> Map.fetch!(:items)

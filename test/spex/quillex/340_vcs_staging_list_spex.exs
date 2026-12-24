@@ -1,6 +1,6 @@
 defmodule Quillex.VcsStagingListSpex do
   @moduledoc """
-  Against the last commit the list says what is staged and what is not, and a
+  Of what is not committed yet the list says what is staged and what is not, and a
   file goes from one to the other by its row's button, by a key, or because
   somebody did it in a terminal. The first time, the user is asked.
   """
@@ -27,28 +27,26 @@ defmodule Quillex.VcsStagingListSpex do
 
   spex "The list of what is staged" do
     scenario "the first write to a repository" do
-      given_ "the comparison with HEAD, in a scratch repository", context do
+      given_ "what is not committed, in a scratch repository", context do
         enter!()
-        VcsStore.set_base("HEAD")
-        settle()
         assert scratch_root!() == context.scratch.path
         {:ok, context}
       end
 
-      then_ "there are sections, with how many each has", context do
+      then_ "there are two places, with how many each has", context do
         assert row_ids() == [
+                 {:section, :staged},
+                 {:note, :staged},
                  {:section, :unstaged},
                  {:unstaged, "README.md"},
-                 {:unstaged, "same.txt"},
-                 {:section, :untracked},
-                 {:unstaged, "notes.txt"}
+                 {:unstaged, "notes.txt"},
+                 {:unstaged, "same.txt"}
                ]
 
-        assert %{label: "Unstaged", kind: :branch, trailing: [%{text: "2"}]} =
+        assert %{label: "Changes", kind: :branch, trailing: [%{text: "3"}]} =
                  row({:section, :unstaged})
 
-        assert hd(header()) == "Working copy  vs  HEAD"
-        assert Enum.at(header(), 1) =~ "last commit · "
+        assert Enum.join(header(), " ") =~ "since its last commit (HEAD "
         {:ok, context}
       end
 
@@ -73,7 +71,7 @@ defmodule Quillex.VcsStagingListSpex do
           listed(:staged) == ["README.md"]
         end)
 
-        assert listed(:unstaged) == ["same.txt"]
+        assert listed(:unstaged) == ["notes.txt", "same.txt"]
         assert ScratchRepo.staged(context.scratch, "README.md") == "# Changed\n"
         assert Query.text_visible?("Staged README.md")
         {:ok, context}
@@ -82,15 +80,15 @@ defmodule Quillex.VcsStagingListSpex do
 
     scenario "after that" do
       then_ "a button of a section is for all that is in it", context do
-        goes(fn -> click_name("row_pane_action_stage_section_untracked") end, fn ->
-          listed(:staged) == ["README.md", "notes.txt"]
+        goes(fn -> click_name("row_pane_action_stage_section_unstaged") end, fn ->
+          listed(:staged) == ["README.md", "notes.txt", "same.txt"]
         end)
 
         goes(fn -> click_name("row_pane_action_unstage_section_staged") end, fn ->
           listed(:staged) == []
         end)
 
-        assert listed(:untracked) == ["notes.txt"]
+        assert listed(:unstaged) == ["README.md", "notes.txt", "same.txt"]
         {:ok, context}
       end
 
@@ -98,7 +96,7 @@ defmodule Quillex.VcsStagingListSpex do
         # Entering gives the list the keyboard.
         leave!()
         enter!()
-        for key <- ["home", "down"], do: Probes.send_keys(key, [])
+        for key <- ["home", "down", "down", "down"], do: Probes.send_keys(key, [])
         settle()
 
         goes(fn -> Probes.send_keys("s", ["ctrl", "alt"]) end, fn ->
@@ -123,14 +121,14 @@ defmodule Quillex.VcsStagingListSpex do
 
         click_row("README.md", :unstaged)
         await_split!("README.md")
-        assert says(:base_header) =~ "Index (what is staged)"
-        assert says(:working_header) =~ "Working copy · README.md"
+        assert says(:base_header) =~ "and what is staged"
+        assert says(:working_header) =~ "Your file · README.md"
         assert base().lines == ["# Changed", ""]
 
         click_row("README.md", :staged)
-        assert wait_until(fn -> says(:working_header) =~ "Index (what is staged)" end)
+        assert wait_until(fn -> says(:working_header) =~ "What will be committed" end)
         settle()
-        assert says(:base_header) =~ "HEAD"
+        assert says(:base_header) =~ "Last commit ("
         assert base().lines == ["# Scratch", ""]
         assert working().lines == ["# Changed", ""]
         assert working().read_only
@@ -148,7 +146,7 @@ defmodule Quillex.VcsStagingListSpex do
         ScratchRepo.git!(context.scratch, ["commit", "-qm", "By hand"])
         assert wait_until(fn -> listed(:staged) == [] end)
         settle()
-        assert row_ids() == [{:section, :untracked}, {:unstaged, "notes.txt"}]
+        assert listed(:unstaged) == ["notes.txt"]
         # The file is no longer staged: the document itself is in front again.
         assert wait_until(fn -> not working().read_only end)
         assert says(:working_header) =~ "No differences"
@@ -195,7 +193,7 @@ defmodule Quillex.VcsStagingListSpex do
       end
 
       then_ "against anything else there is one list, and nothing to stage", context do
-        VcsStore.set_base("main")
+        VcsStore.show(:branches)
         settle()
         assert Enum.all?(row_ids(), &is_binary/1)
         assert Enum.all?(rows(), &(&1.actions == []))

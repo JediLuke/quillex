@@ -2283,18 +2283,13 @@ defmodule Quillex.RootScene do
   def handle_event({:menu_value_changed, "vcs_compare", _on?}, _from, scene),
     do: toggle_version_control(scene)
 
-  def handle_event({:menu_value_changed, "vcs_mode", mode}, _from, scene) do
-    VcsStore.set_mode(mode)
-    {:noreply, scene}
-  end
-
-  def handle_event({:menu_value_changed, "vcs_changes_view", layout}, _from, scene) do
-    VcsStore.set_view(:layout, layout)
-    {:noreply, scene}
-  end
-
   def handle_event({:menu_value_changed, "vcs_sort", sort}, _from, scene) do
     VcsStore.set_view(:sort, sort)
+    {:noreply, scene}
+  end
+
+  def handle_event({:menu_value_changed, "vcs_review_checklist", on?}, _from, scene) do
+    VcsStore.set_view(:checklist?, on?)
     {:noreply, scene}
   end
 
@@ -2484,16 +2479,6 @@ defmodule Quillex.RootScene do
 
       "vcs_other_side" ->
         {:noreply, other_side(scene)}
-
-      "vcs_base" ->
-        {:noreply, open_picker(scene, :base)}
-
-      "vcs_target" ->
-        {:noreply, open_picker(scene, :target)}
-
-      "vcs_swap_sides" ->
-        VcsStore.swap_sides()
-        {:noreply, scene}
 
       "file_nav" ->
         Quillex.RadixCache.ViewStore.toggle_file_nav()
@@ -2971,6 +2956,23 @@ defmodule Quillex.RootScene do
 
   def handle_event({:row_pane, :header, :target}, _from, scene),
     do: handle_cast({:action, :vcs_pick_target}, scene)
+
+  def handle_event({:row_pane, :header, show}, _from, scene)
+      when show in [:show_uncommitted, :show_branches] do
+    VcsStore.show(if(show == :show_uncommitted, do: :uncommitted, else: :branches))
+    {:noreply, scene}
+  end
+
+  def handle_event({:row_pane, :header, :swap}, _from, scene) do
+    VcsStore.swap_sides()
+    {:noreply, scene}
+  end
+
+  def handle_event({:row_pane, :header, :mode}, _from, scene) do
+    now = VcsStore.get_state().comparison.mode
+    VcsStore.set_mode(if(now == :direct, do: :since_branching, else: :direct))
+    {:noreply, scene}
+  end
 
   def handle_event({:row_pane, :header, :compare_directly}, _from, scene) do
     VcsStore.set_mode(:direct)
@@ -5410,6 +5412,10 @@ defmodule Quillex.RootScene do
       picker.trying != nil and Map.fetch!(vcs.comparison, picker.side) == picker.trying ->
         close_picker(scene)
 
+      # The last commit, by a name of its own: that is the other view.
+      picker.trying != nil and vcs.showing == :uncommitted ->
+        close_picker(scene)
+
       picker.trying != nil and vcs.refused != nil ->
         change_picker(scene, %{picker | trying: nil})
 
@@ -5526,8 +5532,11 @@ defmodule Quillex.RootScene do
     end
   end
 
-  defp lacking_base(%{vcs: %{load: :idle, repo: repo, status: %{head: head}, comparison: now}})
+  defp lacking_base(%{
+         vcs: %{showing: :branches, load: :idle, repo: repo, status: %{head: head}} = vcs
+       })
        when repo != nil and head != nil do
+    now = vcs.comparison
     gone? = match?({:base_gone, _}, now.note)
 
     if now.base == nil or gone?, do: {repo.root, now.base}
@@ -5933,8 +5942,7 @@ defmodule Quillex.RootScene do
     if Quillex.RootScene.Renderizer.commit_box?(state) do
       grant_keyboard(scene, :commit_box)
     else
-      VcsStore.set_target(:working_copy)
-      VcsStore.set_base("HEAD")
+      VcsStore.show(:uncommitted)
       ViewStore.open_changes()
       assign(scene, state: %{state | commit_due?: true})
     end
@@ -6114,6 +6122,9 @@ defmodule Quillex.RootScene do
     scene
   end
 
+  # The keys are nobody's while the checklist is off.
+  defp tick_shown(%{assigns: %{state: %{vcs: %{view: %{checklist?: false}}}}} = scene), do: scene
+
   defp tick_shown(scene) do
     vcs = scene.assigns.state.vcs
     change = ChangesPaneModel.selected_change(vcs)
@@ -6127,6 +6138,9 @@ defmodule Quillex.RootScene do
         scene
     end
   end
+
+  defp go_to_unreviewed(%{assigns: %{state: %{vcs: %{view: %{checklist?: false}}}}} = scene),
+    do: scene
 
   defp go_to_unreviewed(scene) do
     case ChangesPaneModel.next_unreviewed(scene.assigns.state.vcs) do

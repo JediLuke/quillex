@@ -183,10 +183,10 @@ defmodule Quillex.Commands do
     # Only the first is live outside the mode.
     %{
       id: :vcs_compare,
-      label: "Compare Changes",
+      label: "Show File Diffs",
       shortcut: "Mod+Shift+G",
       menu: :vcs,
-      description: "List the files that differ from another version, or go back to editing."
+      description: "List what you changed since the last commit, or between two branches."
     },
     %{
       id: :vcs_next_change,
