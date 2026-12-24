@@ -40,7 +40,7 @@ defmodule Quillex.Utils.FileTree do
     case File.ls(path) do
       {:ok, entries} ->
         entries
-        |> Enum.filter(&should_show?(&1, path))
+        |> Enum.filter(&shown?(&1, kind(path, &1)))
         |> Enum.flat_map(fn entry ->
           full_path = Path.join(path, entry)
           relative = Path.relative_to(full_path, root)
@@ -64,22 +64,37 @@ defmodule Quillex.Utils.FileTree do
   end
 
   defp build_tree(path, ancestors) do
-    entries =
-      path
-      |> list_entries()
-      |> Enum.filter(&should_show?(&1, path))
-      |> Enum.sort_by(fn entry ->
-        full_path = Path.join(path, entry)
-        # Directories first, then alphabetical
-        {!File.dir?(full_path), String.downcase(entry)}
-      end)
-      |> Enum.map(fn entry ->
-        full_path = Path.join(path, entry)
-        build_item(full_path, entry, ancestors)
-      end)
-
-    entries
+    for {entry, _kind} <- entries(path), do: build_item(Path.join(path, entry), entry, ancestors)
   end
+
+  @typedoc "Something in a folder, by its name there."
+  @type entry :: {name :: String.t(), :folder | :file}
+
+  @doc "What the navigator shows directly in a folder, in its order."
+  @spec entries(Path.t()) :: [entry()]
+  def entries(path) do
+    entries =
+      for name <- list_entries(path),
+          kind = kind(path, name),
+          shown?(name, kind),
+          do: {name, kind}
+
+    Enum.sort_by(entries, &place/1)
+  end
+
+  @doc "Where an entry is in its folder: folders first, then by name whatever its case."
+  @spec place(entry()) :: term()
+  def place({name, kind}), do: {kind != :folder, String.downcase(name), name}
+
+  @doc "The paths below `path` of every file the navigator shows. Walks all of it."
+  @spec files(Path.t()) :: [String.t()]
+  def files(path) do
+    for {:file, relative} <- visible_paths(path, path, MapSet.new([dir_identity(path)])),
+        do: relative
+  end
+
+  defp kind(folder, name),
+    do: if(folder |> Path.join(name) |> File.dir?(), do: :folder, else: :file)
 
   # A directory the user may not read (mode 000, a root-owned folder,
   # `lost+found`) is a normal thing to find in a project, not a bug: it is
@@ -140,16 +155,16 @@ defmodule Quillex.Utils.FileTree do
     end
   end
 
-  defp should_show?(entry, parent_path) do
-    full_path = Path.join(parent_path, entry)
-
+  @doc "Does the navigator show something of this name?"
+  @spec shown?(name :: String.t(), :folder | :file) :: boolean()
+  def shown?(entry, kind) do
     cond do
       # Hide dotfiles except specific ones
       String.starts_with?(entry, ".") and entry not in [".gitignore", ".tool-versions"] ->
         false
 
       # Hide specific directories
-      File.dir?(full_path) and entry in @hidden_dirs ->
+      kind == :folder and entry in @hidden_dirs ->
         false
 
       # Everything else is shown. There is deliberately no extension whitelist:

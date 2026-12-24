@@ -7,7 +7,7 @@ defmodule Quillex.TestHelpers.VersionControl do
   Nothing here waits by sleeping: each step waits for the state it causes.
   """
 
-  alias Quillex.RadixCache.{BisectStore, DiffStore, VcsStore, ViewStore}
+  alias Quillex.RadixCache.{BisectStore, DiffStore, TreeStore, VcsStore, ViewStore}
   alias Quillex.RootScene.Renderizer
   alias Quillex.TestHelpers.{AppReset, ScratchRepo}
   alias ScenicMcp.Probes
@@ -314,6 +314,7 @@ defmodule Quillex.TestHelpers.VersionControl do
     for _ <- 1..3 do
       VcsStore.sync()
       DiffStore.await_idle()
+      TreeStore.await_idle()
       ViewStore.sync()
       # Opening or closing the sidebar replaces the editor's component; for a
       # moment the one found is still the old one, at the old width.

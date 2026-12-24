@@ -124,6 +124,7 @@ defmodule Quillex.RootScene do
     Scenic.PubSub.subscribe(Quillex.RadixCache.Sources.vcs())
     Scenic.PubSub.subscribe(Sources.diff_shown())
     Scenic.PubSub.subscribe(Sources.bisect())
+    Scenic.PubSub.subscribe(Sources.tree())
 
     # Request input types for the root scene:
     # - :viewport  — resize/reshape events
@@ -1030,7 +1031,12 @@ defmodule Quillex.RootScene do
 
     new_scene =
       if active_path(new_state) != active_path(scene.assigns.state),
-        do: new_scene |> forget_landing_elsewhere() |> select_active_change() |> uncover(),
+        do:
+          new_scene
+          |> forget_landing_elsewhere()
+          |> select_active_change()
+          |> uncover()
+          |> mark_open_file(),
         else: new_scene
 
     new_scene = recompare(new_scene)
@@ -1224,6 +1230,10 @@ defmodule Quillex.RootScene do
          |> put_trust_prompt()}
     end
   end
+
+  # The files there are (:radix_tree), for the list to have them all.
+  def handle_info({{Scenic.PubSub, :data}, {:radix_tree, tree, _ts}}, scene),
+    do: {:noreply, put_changes(assign(scene, state: %{scene.assigns.state | tree: tree}))}
 
   # The search for a bad commit (:radix_bisect). Its panel comes with the first
   # snapshot that has one, and takes the keyboard when the user has begun it or
@@ -2938,14 +2948,13 @@ defmodule Quillex.RootScene do
   end
 
   def handle_event({:row_pane, :toggle, folder}, _from, scene) do
-    collapsed = VcsStore.get_state().view.collapsed
+    {field, folders} = ChangesPaneModel.toggle(VcsStore.get_state(), folder)
+    VcsStore.set_view(field, folders)
+    {:noreply, scene}
+  end
 
-    collapsed =
-      if MapSet.member?(collapsed, folder),
-        do: MapSet.delete(collapsed, folder),
-        else: MapSet.put(collapsed, folder)
-
-    VcsStore.set_view(:collapsed, collapsed)
+  def handle_event({:row_pane, :header, :show_unmodified}, _from, scene) do
+    VcsStore.set_view(:show_unmodified?, not VcsStore.get_state().view.show_unmodified?)
     {:noreply, scene}
   end
 
@@ -5641,9 +5650,8 @@ defmodule Quillex.RootScene do
     vcs = scene.assigns.state.vcs
 
     case ChangesPaneModel.find(vcs, id) do
-      # Refreshed away between the click and here.
       nil ->
-        scene
+        open_unmodified(scene, ChangesPaneModel.unmodified(vcs, id), keyboard)
 
       change ->
         VcsStore.select(change.path, change.area)
@@ -5659,6 +5667,38 @@ defmodule Quillex.RootScene do
           true ->
             scene
         end
+    end
+  end
+
+  # Refreshed away between the click and here.
+  defp open_unmodified(scene, nil, _keyboard), do: scene
+
+  # The row of a file that is all staged is there twice.
+  defp open_unmodified(scene, {:staged, change}, keyboard),
+    do: open_change(scene, ChangesPaneModel.row_id(change), keyboard)
+
+  # On neither side is there a file: DiffStore opens it as it is in the target, and
+  # with no change in it that is all there is to show (`compare_layout/1`).
+  defp open_unmodified(%{assigns: %{state: %{vcs: vcs} = state}} = scene, {:file, path}, keyboard)
+       when is_binary(vcs.comparison.target) do
+    VcsStore.select(path, nil)
+    DiffStore.show_target(path)
+    scene = assign(scene, state: %{state | landing: nil, unopened: nil})
+    if keyboard == :buffer, do: grant_keyboard(scene, :buffer), else: scene
+  end
+
+  # A file as any other. What was compared last stays where the next one is
+  # counted from.
+  defp open_unmodified(%{assigns: %{state: state}} = scene, {:file, path}, keyboard) do
+    scene = assign(scene, state: %{state | landing: nil, unopened: nil})
+
+    case Quillex.API.FileAPI.open(Path.join(state.vcs.repo.root, path)) do
+      {:ok, _opened} ->
+        if keyboard == :buffer, do: grant_keyboard(scene, :buffer), else: scene
+
+      {:error, reason} ->
+        ViewStore.show_status("#{path}: #{reason}", :error)
+        scene
     end
   end
 
@@ -5732,7 +5772,13 @@ defmodule Quillex.RootScene do
     change = Enum.find(vcs.changes, &(Change.key(&1) == {diff.area, diff.path}))
     active_is_change? = diff.state == :waiting and active_change(state) != nil
 
+    # Of two revisions, a file that is the same in both is shown once.
+    same? =
+      vcs.view.show_unmodified? and is_binary(diff.target) and diff.state == :ready and
+        change == nil
+
     case {diff, state.unopened} do
+      _ when same? -> :off
       {%{state: :waiting, path: path}, %{path: path, reason: reason}} -> {:message, reason}
       _ -> Comparison.layout(state.compare, diff, change, active_is_change?)
     end
@@ -5866,6 +5912,12 @@ defmodule Quillex.RootScene do
       do: scene,
       else: assign(scene, state: %{state | landing: nil})
   end
+
+  # Among all the files the one in the editor has a row, changed or not.
+  defp mark_open_file(%{assigns: %{state: %{vcs: %{view: %{show_unmodified?: true}}}}} = scene),
+    do: put_changes(scene)
+
+  defp mark_open_file(scene), do: scene
 
   # Not a tab the user chose: the comparison opened it, for what comes next.
   defp uncover(%{assigns: %{state: %{active_buf: %{revision_of: path}}}} = scene)
@@ -6242,7 +6294,8 @@ defmodule Quillex.RootScene do
         scene
 
       id ->
-        ViewStore.show_status("#{id}", :info)
+        # Against the last commit an id is a pair, with the section it is in.
+        ViewStore.show_status(if(is_tuple(id), do: elem(id, 1), else: id), :info)
         open_change(scene, id, :buffer, at)
     end
   end

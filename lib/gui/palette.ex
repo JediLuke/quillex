@@ -750,6 +750,7 @@ defmodule Quillex.GUI.Palette do
         removed: p.diff_removed,
         changed: p.diff_changed,
         conflict: p.diff_conflict,
+        staged: p.diff_staged,
         warning: p.error_fg,
         # Of a commit, in a bisect.
         good: p.diff_added,

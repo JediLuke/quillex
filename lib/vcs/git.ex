@@ -582,6 +582,59 @@ defmodule Quillex.VCS.Git do
     cat_file(repo, ["blob"], side, path)
   end
 
+  # Many folders to a command, but no more than a command line has room for.
+  @folders_at_once 200
+
+  @impl true
+  def folders(%Repo{} = repo, revspec, folders) do
+    {root, below} = Enum.split_with(folders, &(&1 == ""))
+    questions = Enum.map(root, fn "" -> [] end) ++ Enum.chunk_every(below, @folders_at_once)
+    none = Map.new(folders, &{&1, MapSet.new()})
+
+    with {:ok, inside} <-
+           Enum.reduce_while(questions, {:ok, none}, fn question, {:ok, inside} ->
+             case ls_tree(repo, [], revspec, question) do
+               {:ok, entries} -> {:cont, {:ok, Enum.reduce(entries, inside, &put_entry/2)}}
+               {:error, _} = error -> {:halt, error}
+             end
+           end),
+         do: {:ok, Map.new(inside, fn {folder, entries} -> {folder, Enum.to_list(entries)} end)}
+  end
+
+  # Asked for a folder and for one in it, git goes into the second and does not say
+  # that it is in the first: so every folder on the way to an entry is put in too.
+  defp put_entry({path, kind}, inside) do
+    folder = if Path.dirname(path) == ".", do: "", else: Path.dirname(path) <> "/"
+
+    inside =
+      if is_map_key(inside, folder),
+        do: Map.update!(inside, folder, &MapSet.put(&1, {Path.basename(path), kind})),
+        else: inside
+
+    if folder == "",
+      do: inside,
+      else: put_entry({String.trim_trailing(folder, "/"), :folder}, inside)
+  end
+
+  @impl true
+  def files(%Repo{} = repo, revspec) do
+    with {:ok, entries} <- ls_tree(repo, ["-r"], revspec, []),
+         do: {:ok, for({path, _kind} <- entries, do: path)}
+  end
+
+  defp ls_tree(repo, how, revspec, paths) do
+    args = ["ls-tree", "-z", "--full-tree"] ++ how ++ ["--end-of-options", revspec] ++ paths
+
+    with {:ok, output} <- Exec.run(repo.root, args, timeout: @changes_timeout_ms) do
+      {:ok,
+       for entry <- nul_separated(output) do
+         [about, path] = :binary.split(entry, "\t")
+         [_mode, type, _id] = String.split(about, " ", trim: true)
+         {path, if(type == "tree", do: :folder, else: :file)}
+       end}
+    end
+  end
+
   @impl true
   def blame(%Repo{} = repo, revspec, path, opts) do
     # Asked for first: git has no exit status for a file that is not there.

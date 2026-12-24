@@ -29,12 +29,23 @@ defmodule Quillex.GUI.ChangesPaneModel do
   `:undo_discard`, `:back` (from a commit that was opened), `:hide_reviewed` and
   `:show_reviewed`.
 
-  With the review checklist on a file has a box to tick it as reviewed, neither ticked nor not (`:mixed`) when
-  it has changed since. With the reviewed ones hidden they are left out, and
-  still counted.
+  With the review checklist on a file has a box to tick it as reviewed, neither
+  ticked nor not (`:mixed`) when it has changed since. With the reviewed ones
+  hidden they are left out, and still counted.
+
+  ## Every file
+
+  With `view.show_unmodified?` the list is always a tree, of all the files that
+  `Quillex.RadixCache.TreeStore` has found, with the changes in their places. A
+  folder with a change in it is open unless it was shut, as it is without the
+  others; any other is shut unless it was opened, which is when it is read. The
+  toggle's id is `:show_unmodified`, and `unmodified/2` is what a row with no
+  change is of.
   """
 
   alias ScenicWidgets.DisplayText
+  alias Quillex.RadixCache.TreeStore
+  alias Quillex.Utils.FileTree
   alias Quillex.VCS.{Change, Reviews}
 
   @letters %{
@@ -66,26 +77,59 @@ defmodule Quillex.GUI.ChangesPaneModel do
     * `:columns` — how many characters of small type fit across the header;
       sentences longer than that take several lines
     * `:now` — what a commit's age is counted from
+    * `:tree` — `Quillex.RadixCache.TreeStore`'s snapshot
+    * `:open` — the file in the editor, by its path in the repository, or nil
   """
   def build(vcs, opts) do
     columns = Keyword.fetch!(opts, :columns)
+    vcs = in_tree(vcs, Keyword.fetch!(opts, :tree))
     rows = rows(vcs)
 
     %{
       rows: rows,
       check_key: if(vcs.view.checklist?, do: :key_v),
       actions: :always,
-      selected_id: selected_id(vcs, rows),
-      busy?: vcs.load == :loading,
+      selected_id: selected_id(vcs, rows, Keyword.fetch!(opts, :open)),
+      busy?: vcs.load == :loading or vcs.tree.looking?,
       header: %{
         controls: controls(vcs),
         lines: lines(vcs, columns, Keyword.fetch!(opts, :now)),
         close?: true,
-        filter: if(vcs.changes != [], do: %{placeholder: "filter files…"}),
-        buttons: if(vcs.changes != [], do: [layout_button(vcs.view.layout)], else: [])
+        toggles: toggles(vcs),
+        filter: if(vcs.changes != [] or every_file?(vcs), do: %{placeholder: "filter files…"}),
+        buttons:
+          if(vcs.changes != [] and not every_file?(vcs),
+            do: [layout_button(vcs.view.layout)],
+            else: []
+          )
       },
       empty: if(rows == [], do: empty(vcs, Keyword.fetch!(opts, :folder)))
     }
+  end
+
+  # Is the list of every file, and is there anything to compare them with?
+  defp every_file?(%{view: %{show_unmodified?: on?}, comparison: %{left: left}}),
+    do: on? and left != nil
+
+  defp in_tree(vcs, tree) do
+    vcs = Map.put(vcs, :tree, tree)
+
+    if every_file?(vcs),
+      do: put_in(vcs.view.layout, :tree),
+      else: put_in(vcs.view.show_unmodified?, false)
+  end
+
+  defp toggles(%{comparison: %{left: nil}}), do: []
+
+  defp toggles(%{view: %{show_unmodified?: on?}}) do
+    [
+      %{
+        id: :show_unmodified,
+        label: "Show unmodified files",
+        on?: on?,
+        tooltip: "The whole project, with what is changed in its place"
+      }
+    ]
   end
 
   @doc "The id of a change's row."
@@ -94,6 +138,60 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   @doc "The change a row's id stands for, or nil for a folder's."
   def find(vcs, id), do: Enum.find(vcs.changes, &(row_id(&1) == id))
+
+  @doc """
+  What to open for a file's row that is there with every file on, and is not one of
+  the changes: `{:file, path}`, or `{:staged, change}` when all that was done to it
+  is staged. nil for any other row.
+  """
+  def unmodified(%{view: %{show_unmodified?: true}} = vcs, id) do
+    path = if is_tuple(id), do: elem(id, 1), else: id
+    staged = Enum.find(vcs.changes, &(&1.area == :staged and printable(&1.path) == path))
+
+    cond do
+      find(vcs, id) != nil or String.ends_with?(path, "/") -> nil
+      staged != nil -> {:staged, staged}
+      true -> {:file, path}
+    end
+  end
+
+  def unmodified(_vcs, _id), do: nil
+
+  @doc "The view field to set, and to what, for a folder or a section to shut or to open."
+  def toggle(%{view: view} = vcs, id) do
+    field = if every_file?(vcs) and not changed_inside?(vcs, id), do: :opened, else: :collapsed
+    set = Map.fetch!(view, field)
+    {field, if(MapSet.member?(set, id), do: MapSet.delete(set, id), else: MapSet.put(set, id))}
+  end
+
+  defp changed_inside?(_vcs, {:section, _section}), do: true
+  defp changed_inside?(vcs, {:staged, _folder}), do: vcs.staging != nil
+
+  defp changed_inside?(vcs, id) do
+    folder = if is_tuple(id), do: elem(id, 1), else: id
+    Enum.any?(vcs.changes, &String.starts_with?(printable(&1.path), folder))
+  end
+
+  @doc "The folders of the tree of every file whose files are in sight, by their paths."
+  def open_folders(vcs) do
+    section = if vcs.staging, do: :unstaged
+    of_changes = vcs.changes |> Enum.flat_map(&folders_of(&1.path)) |> Enum.uniq()
+
+    opened =
+      for id <- vcs.view.opened,
+          {^section, folder} <- [if(is_tuple(id), do: id, else: {nil, id})],
+          do: folder
+
+    opened ++ Enum.reject(of_changes, &MapSet.member?(vcs.view.collapsed, folder_id(section, &1)))
+  end
+
+  # "lib/gui/a.ex" is in "lib/" and in "lib/gui/".
+  defp folders_of(path) do
+    for {at, 1} <- :binary.matches(path, "/"), do: binary_part(path, 0, at + 1)
+  end
+
+  defp folder_id(nil, folder), do: printable(folder)
+  defp folder_id(section, folder), do: {section, printable(folder)}
 
   @doc "The changes a row stands for: a file's one, or all in a section or a folder."
   def changes_of(vcs, {:section, section}),
@@ -124,7 +222,8 @@ defmodule Quillex.GUI.ChangesPaneModel do
   are left out; those in a folder that is shut are not.
   """
   def order(vcs) do
-    for %{kind: :leaf, id: id} <- rows(put_in(vcs.view.collapsed, MapSet.new())), do: id
+    vcs = in_tree(put_in(vcs.view.collapsed, MapSet.new()), TreeStore.initial())
+    for %{kind: :leaf, id: id} <- rows(vcs), do: id
   end
 
   @doc """
@@ -217,10 +316,18 @@ defmodule Quillex.GUI.ChangesPaneModel do
   end
 
   # Until a file is chosen the first one is lit, and only lit.
-  defp selected_id(%{selected: nil}, rows),
-    do: Enum.find_value(rows, &if(&1.kind == :leaf, do: &1.id))
+  # A file with no changes has a row to be at only among all of them.
+  defp selected_id(vcs, rows, open) do
+    area = if vcs.staging, do: :unstaged
+    at = if every_file?(vcs) and open != nil, do: folder_id(area, open)
 
-  defp selected_id(vcs, _rows), do: selected_id(vcs)
+    cond do
+      at != nil and find(vcs, at) == nil and unmodified(vcs, at) == {:file, open} -> at
+      vcs.selected == nil -> Enum.find_value(rows, &if(&1.kind == :leaf, do: &1.id))
+      selected_change(vcs) == nil and every_file?(vcs) -> folder_id(area, vcs.selected)
+      true -> selected_id(vcs)
+    end
+  end
 
   defp selected_id(vcs) do
     case selected_change(vcs) do
@@ -572,18 +679,27 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   defp rows(vcs) do
     by_section = Enum.group_by(shown(vcs), & &1.area)
+    filtered? = vcs.changes != [] or vcs.view.filter != ""
 
     # What a filter leaves nothing of is said once, for the whole list.
-    if by_section == %{} and vcs.changes != [],
-      do: [],
-      else:
-        for(
-          {section, title} <- [staged: "Staged", unstaged: "Changes"],
-          changes = Map.get(by_section, section, []),
-          row = section_row(section, title, changes, vcs),
-          row <- [row | if(row.expanded?, do: section(section, changes, vcs), else: [])],
-          do: row
-        )
+    if by_section == %{} and filtered? and
+         (not every_file?(vcs) or rows(vcs, [], :unstaged) == []),
+       do: [],
+       else:
+         for(
+           {section, title} <- [staged: "Staged", unstaged: "Changes"],
+           changes = Map.get(by_section, section, []),
+           row = section_row(section, title, changes, vcs),
+           row <- [row | if(row.expanded?, do: section(section, changes, vcs), else: [])],
+           do: row
+         )
+  end
+
+  defp section(:unstaged, changes, %{view: %{show_unmodified?: true}} = vcs) do
+    case rows(vcs, changes, :unstaged) do
+      [] -> notes(:unstaged, vcs)
+      rows -> rows
+    end
   end
 
   defp section(section, [], vcs), do: notes(section, vcs)
@@ -620,6 +736,9 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   defp rows(%{view: %{layout: :list}} = vcs, changes, _section),
     do: Enum.map(changes, &list_row(&1, vcs))
+
+  defp rows(%{view: %{show_unmodified?: true}} = vcs, changes, section) when section != :staged,
+    do: every_file(vcs, changes, section)
 
   defp rows(%{view: %{layout: :tree}} = vcs, changes, section) do
     changes
@@ -783,6 +902,121 @@ defmodule Quillex.GUI.ChangesPaneModel do
     ]
   end
 
+  # ── Every file ──
+
+  defp every_file(%{tree: tree, view: view} = vcs, changes, section) do
+    # A filter that has just changed still has what the one before it found.
+    there =
+      if view.filter == "",
+        do: tree.folders,
+        else: if(tree.found, do: nested(tree.found.paths), else: %{})
+
+    changed = for change <- vcs.changes, change.area == section, do: change.path
+    staged = for change <- vcs.changes, change.area == :staged, do: change.path
+    inside = changes |> Enum.flat_map(&folders_of(&1.path)) |> Enum.frequencies()
+
+    about = %{
+      section: section,
+      there: there,
+      changes: Map.new(changes, &{&1.path, &1}),
+      nested: changes |> Enum.map(& &1.path) |> nested(),
+      # Changed, and left out of the list: it is not to be taken for unmodified.
+      left_out: MapSet.new(changed -- Enum.map(changes, & &1.path)),
+      staged: MapSet.new(staged),
+      inside: inside,
+      open: vcs |> open_folders() |> MapSet.new()
+    }
+
+    all_in("", 0, vcs, about) ++ more_found(tree.found)
+  end
+
+  defp more_found(%{more?: true, paths: paths}),
+    do: [note_row({:note, :found}, "More than #{length(paths)}: type more", nil)]
+
+  defp more_found(_all), do: []
+
+  # %{folder => what is directly in it}, as TreeStore has the folders it has read.
+  defp nested(paths) do
+    paths
+    |> Enum.flat_map(fn path ->
+      folders = folders_of(path)
+
+      [{folder_of(path), {Path.basename(path), :file}}] ++
+        for folder <- folders do
+          folder = String.trim_trailing(folder, "/")
+          {folder_of(folder), {Path.basename(folder), :folder}}
+        end
+    end)
+    |> Enum.uniq()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
+
+  defp folder_of(path) do
+    case Path.dirname(path) do
+      "." -> ""
+      folder -> folder <> "/"
+    end
+  end
+
+  defp all_in(folder, depth, vcs, about) do
+    # Not read yet, or gone: what is changed in it is known all the same.
+    entries = Map.get(about.there, folder, []) ++ Map.get(about.nested, folder, [])
+
+    entries
+    |> Enum.uniq()
+    |> Enum.sort_by(&FileTree.place/1)
+    |> Enum.flat_map(fn {name, kind} -> entry(kind, folder <> name, name, depth, vcs, about) end)
+  end
+
+  defp entry(:file, path, name, depth, vcs, about) do
+    cond do
+      is_map_key(about.changes, path) -> [file_row(about.changes[path], vcs, depth, nil)]
+      MapSet.member?(about.left_out, path) -> []
+      true -> [plain_row(path, name, depth, about)]
+    end
+  end
+
+  # A repository in this one is a folder, and one of the changes.
+  defp entry(:folder, path, _name, _depth, _vcs, %{changes: changes})
+       when is_map_key(changes, path),
+       do: []
+
+  defp entry(:folder, path, name, depth, vcs, %{section: section} = about) do
+    path = path <> "/"
+    count = Map.get(about.inside, path, 0)
+    open? = vcs.view.filter != "" or MapSet.member?(about.open, path)
+    row = branch_row(folder_id(section, path), printable(name), depth, open?, count)
+
+    row =
+      if count == 0,
+        do: %{row | trailing: []},
+        else: %{
+          row
+          | trailing: [%{text: Integer.to_string(count), tone: :changed}],
+            actions: all(actions(section), "all in this folder")
+        }
+
+    [row | if(open?, do: all_in(path, depth + 1, vcs, about), else: [])]
+  end
+
+  defp plain_row(path, name, depth, %{section: section, staged: staged}) do
+    %{
+      id: folder_id(section, path),
+      label: printable(name),
+      sublabel: nil,
+      depth: depth,
+      kind: :leaf,
+      expanded?: false,
+      badge: nil,
+      trailing:
+        if(MapSet.member?(staged, path), do: [%{text: "staged", tone: :staged}], else: []),
+      marker: nil,
+      struck?: false,
+      check: nil,
+      actions: []
+    }
+  end
+
   defp branch_row(id, label, depth, open?, count) do
     %{
       id: id,
@@ -818,8 +1052,14 @@ defmodule Quillex.GUI.ChangesPaneModel do
        ),
        do: message("Every file is reviewed.", %{id: :show_reviewed, label: "Show them"})
 
-  defp empty(%{changes: [_ | _], view: %{filter: filter}}, _folder) do
-    message("No changed file matches '#{filter}'.", %{
+  defp empty(%{tree: %{looking?: true}, view: %{filter: filter}}, _folder),
+    do: message("Looking for '#{filter}'…")
+
+  defp empty(%{changes: changes, view: %{filter: filter} = view}, _folder)
+       when changes != [] or (view.show_unmodified? and filter != "") do
+    what = if view.show_unmodified?, do: "file", else: "changed file"
+
+    message("No #{what} matches '#{filter}'.", %{
       id: :clear_filter,
       label: "Clear the filter"
     })

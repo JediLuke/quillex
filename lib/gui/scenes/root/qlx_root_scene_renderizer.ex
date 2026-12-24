@@ -442,7 +442,7 @@ defmodule Quillex.RootScene.Renderizer do
       folding: alone?,
       scroll_link: not alone?,
       # Another revision's text is not to be changed.
-      read_only: state.compare == :both and not working_copy?(state),
+      read_only: (state.compare == :both and not working_copy?(state)) or revision_alone?(state),
       host_keys: if(state.vcs.active?, do: @comparison_keys, else: [])
     })
   end
@@ -1163,9 +1163,34 @@ defmodule Quillex.RootScene.Renderizer do
     Quillex.GUI.ChangesPaneModel.build(state.vcs,
       folder: state.file_nav_path || File.cwd!(),
       columns: sidebar_columns(state),
-      now: DateTime.utc_now()
+      now: DateTime.utc_now(),
+      tree: state.tree,
+      open: open_file(state)
     )
   end
+
+  # A file that is the same in both of two revisions is shown without a comparison.
+  defp revision_alone?(%{compare: :off, vcs: %{active?: true}, active_buf: %{revision_of: path}}),
+    do: is_binary(path)
+
+  defp revision_alone?(_state), do: false
+
+  # The file in the editor, for its row among all the files there are. Of two
+  # revisions neither has a file there, and the one that is chosen is selected.
+  defp open_file(%{
+         vcs:
+           %{view: %{show_unmodified?: true}, comparison: %{target: :working_copy}, repo: %{}} =
+             vcs,
+         active_buf: %{path: path}
+       })
+       when is_binary(path) do
+    case Quillex.Buffer.PathIdentity.below(path, vcs.repo.root) do
+      {:ok, relative} -> relative
+      :outside -> nil
+    end
+  end
+
+  defp open_file(_state), do: nil
 
   # The font is monospaced: every character is 0.6 of its size.
   defp sidebar_columns(state) do

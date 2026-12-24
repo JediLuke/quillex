@@ -2,7 +2,8 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
   use ExUnit.Case, async: true
 
   alias Quillex.GUI.ChangesPaneModel, as: Model
-  alias Quillex.RadixCache.VcsStore
+  alias Quillex.RadixCache.TreeStore
+  alias Quillex.RadixCache.{TreeStore, VcsStore}
   alias Quillex.VCS.{Change, Error, Repo, Revision, Status}
 
   @now ~U[2026-06-10 12:00:00Z]
@@ -39,7 +40,15 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
   end
 
   defp build(vcs, opts \\ []) do
-    Model.build(vcs, Keyword.merge([folder: "/p", columns: 40, now: @now], opts))
+    given = [folder: "/p", columns: 40, now: @now, tree: TreeStore.initial(), open: nil]
+    Model.build(vcs, Keyword.merge(given, opts))
+  end
+
+  # Of every file, with those of `folders` read.
+  defp tree(vcs, folders, opts \\ []) do
+    {found, opts} = Keyword.pop(opts, :found)
+    tree = %{folders: folders, found: found, looking?: false}
+    build(put_in(vcs.view.show_unmodified?, true), [tree: tree] ++ opts)
   end
 
   defp change(path, status \\ :modified, extra \\ %{}),
@@ -412,8 +421,12 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
   end
 
   test "the model is one the pane accepts" do
-    model = ["a", "lib/b"] |> Enum.map(&change/1) |> vcs() |> in_tree() |> build()
+    vcs = ["a", "lib/b"] |> Enum.map(&change/1) |> vcs()
+    accepted(tree(vcs, %{"" => [{"c", :file}]}), 4)
+    accepted(vcs |> in_tree() |> build(), 3)
+  end
 
+  defp accepted(model, count) do
     state =
       ScenicWidgets.RowPane.State.new(%{
         id: :p,
@@ -421,7 +434,7 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
         model: model
       })
 
-    assert ScenicWidgets.RowPane.State.row_count(state) == 3
+    assert ScenicWidgets.RowPane.State.row_count(state) == count
   end
 
   describe "going through the files" do
@@ -620,6 +633,110 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
       # What was typed is the reason, if it matches nothing.
       vcs = put_in(vcs.view.filter, "zzz")
       assert build(vcs).empty.action.id == :clear_filter
+    end
+  end
+
+  describe "every file" do
+    @folders %{
+      "" => [{"docs", :folder}, {"lib", :folder}, {"b.txt", :file}, {"A.txt", :file}],
+      "lib/" => [{"gui", :folder}, {"a.ex", :file}, {"z.ex", :file}]
+    }
+
+    test "has the changes in their places, folders first, and opens to them" do
+      changes = [change("lib/a.ex"), change("old/gone.ex", :deleted), change("b.txt")]
+      model = vcs(changes) |> tree(@folders)
+
+      assert labels(model) == [
+               {0, "docs"},
+               {0, "lib"},
+               {1, "gui"},
+               {1, "a.ex"},
+               {1, "z.ex"},
+               {0, "old"},
+               {1, "gone.ex"},
+               {0, "A.txt"},
+               {0, "b.txt"}
+             ]
+
+      rows = Map.new(model.rows, &{&1.id, &1})
+      assert rows["lib/"].trailing == [%{text: "1", tone: :changed}]
+      assert rows["docs/"].trailing == [] and not rows["docs/"].expanded?
+      assert rows["old/gone.ex"].struck?
+      assert %{badge: %{text: "M"}} = rows["lib/a.ex"]
+      assert %{badge: nil, trailing: [], actions: []} = rows["lib/z.ex"]
+      assert [%{id: :show_unmodified, on?: true}] = model.header.toggles
+      assert model.header.buttons == []
+    end
+
+    test "opens a folder without changes when asked, and shuts one with them" do
+      vcs = put_in(vcs([change("lib/a.ex")]).view.show_unmodified?, true)
+      assert Model.open_folders(vcs) == ["lib/"]
+      assert {:opened, opened} = Model.toggle(vcs, "docs/")
+      assert {:collapsed, collapsed} = Model.toggle(vcs, "lib/")
+      vcs = %{vcs | view: %{vcs.view | opened: opened, collapsed: collapsed}}
+      assert Model.open_folders(vcs) == ["docs/"]
+      assert {:opened, empty} = Model.toggle(vcs, "docs/")
+      assert MapSet.size(empty) == 0
+
+      # Not among the changes alone: there every folder has one.
+      assert {:collapsed, _} =
+               put_in(vcs.view.show_unmodified?, false) |> Model.toggle("docs/")
+    end
+
+    test "says of a file that is staged that it is, and leads to what is" do
+      vcs =
+        staging([
+          change("b.txt", :modified, %{area: :staged}),
+          change("lib/a.ex", :modified, %{area: :unstaged})
+        ])
+
+      model = tree(vcs, @folders)
+      assert [%{id: {:section, :staged}}, %{id: {:staged, "b.txt"}} | below] = model.rows
+      assert [%{id: {:section, :unstaged}} | _] = below
+      row = Enum.find(below, &(&1.id == {:unstaged, "b.txt"}))
+      assert %{badge: nil, trailing: [%{text: "staged"}], actions: []} = row
+
+      vcs = put_in(vcs.view.show_unmodified?, true)
+      assert {:staged, %{path: "b.txt"}} = Model.unmodified(vcs, {:unstaged, "b.txt"})
+      assert Model.unmodified(vcs, {:unstaged, "A.txt"}) == {:file, "A.txt"}
+      assert Model.unmodified(vcs, {:unstaged, "lib/a.ex"}) == nil
+      assert Model.unmodified(vcs, {:unstaged, "docs/"}) == nil
+    end
+
+    test "goes through the changes in the order they are in there" do
+      changes = for path <- ["a.txt", "B.txt", "lib/z.ex", "lib/Y.ex"], do: change(path)
+      vcs = put_in(vcs(changes).view.show_unmodified?, true)
+      assert Model.order(vcs) == ["lib/Y.ex", "lib/z.ex", "a.txt", "B.txt"]
+    end
+
+    test "is narrowed to what was found, and says when that is not all" do
+      vcs = put_in(vcs([change("lib/a.ex"), change("b.txt")]).view.filter, "a")
+      found = %{filter: "a", paths: ["docs/deep/a.md", "A.txt"], more?: true}
+      model = tree(vcs, @folders, found: found)
+
+      assert Enum.map(model.rows, & &1.id) ==
+               [
+                 "docs/",
+                 "docs/deep/",
+                 "docs/deep/a.md",
+                 "lib/",
+                 "lib/a.ex",
+                 "A.txt",
+                 {:note, :found}
+               ]
+
+      none =
+        tree(put_in(vcs.view.filter, "q"), @folders, found: %{found | paths: [], more?: false})
+
+      assert none.empty.text == "No file matches 'q'."
+    end
+
+    test "lights the file in the editor" do
+      vcs = %{vcs([change("lib/a.ex")]) | selected: "lib/a.ex"}
+      assert tree(vcs, @folders).selected_id == "lib/a.ex"
+      assert tree(vcs, @folders, open: "A.txt").selected_id == "A.txt"
+      assert tree(vcs, @folders, open: "lib/a.ex").selected_id == "lib/a.ex"
+      assert build(vcs, open: "A.txt").selected_id == "lib/a.ex"
     end
   end
 end
