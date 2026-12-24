@@ -615,14 +615,15 @@ defmodule Quillex.RootScene.Renderizer do
   end
 
   @doc """
-  What can be done with a change of the file on show, by the buttons between the
-  two sides. None but where it can be staged.
+  The buttons there can be between the two sides, where there is anything to
+  stage or unstage. Which of them a change has comes with it, from `DiffStore`.
   """
-  def margin_actions(%{compare: :both, diff: %{area: :unstaged}}),
-    do: [%{id: :stage, label: "+"}, %{id: :discard, label: "↺"}]
-
-  def margin_actions(%{compare: :both, diff: %{area: :staged}}),
-    do: [%{id: :unstage, label: "−"}]
+  def margin_actions(%{compare: :both, diff: %{area: area}}) when area != nil,
+    do: [
+      %{id: :stage, label: "+"},
+      %{id: :unstage, label: "−"},
+      %{id: :discard, label: "↺"}
+    ]
 
   def margin_actions(_state), do: []
 
@@ -636,6 +637,8 @@ defmodule Quillex.RootScene.Renderizer do
       top: ScenicWidgets.TextField.Renderer.rows_top(),
       font: Quillex.GUI.Theme.editor_font(state.text_size).name,
       actions: margin_actions(state),
+      # No change has more than two.
+      columns: 2,
       colors: Quillex.GUI.Palette.margin_colors(palette(state))
     }
 

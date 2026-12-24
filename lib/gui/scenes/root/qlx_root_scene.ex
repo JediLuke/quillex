@@ -2739,7 +2739,15 @@ defmodule Quillex.RootScene do
     {:noreply, grant_keyboard(scene, :buffer)}
   end
 
-  # A button between the two sides: about the change at that line of the right one.
+  # A button between the two sides: about the change it is beside. Of what a commit
+  # would take that is the one at a line of the right side.
+  def handle_event(
+        {:margin_action, :margin_actions, action, {:section, _} = change},
+        _from,
+        scene
+      ),
+      do: {:noreply, act_on(scene, action, change)}
+
   def handle_event({:margin_action, :margin_actions, action, line}, _from, scene),
     do: {:noreply, act_on(scene, action, {:line, :right, line})}
 
@@ -5990,7 +5998,7 @@ defmodule Quillex.RootScene do
   defp staging(scene, action, _no_text) do
     %{vcs: vcs, diff: diff} = scene.assigns.state
 
-    case listed(vcs, diff) do
+    case listed(vcs, diff, action) do
       nil -> say(scene, Staging.no_part(:no_change, action))
       change -> act(scene, action, {:files, [change]}, nil)
     end
@@ -5999,24 +6007,29 @@ defmodule Quillex.RootScene do
   defp act_on(scene, action, pick) do
     %{vcs: vcs, diff: diff} = scene.assigns.state
 
-    case DiffStore.part(pick) do
+    case DiffStore.part(pick, action) do
       {:ok, part, lines} ->
         act(scene, action, {:part, part}, lines)
 
       # Its text is the same: it is the whole of the file that was changed, by a
       # mode, say.
       :no_change ->
-        case {DiffStore.get_state().change_count, listed(vcs, diff)} do
+        case {DiffStore.get_state().change_count, listed(vcs, diff, action)} do
           {0, %Change{} = change} -> act(scene, action, {:files, [change]}, nil)
           _another_line -> say(scene, Staging.no_part(:no_change, action))
         end
 
-      :comparing ->
-        say(scene, Staging.no_part(:comparing, action))
+      # Being compared, or all of the other kind.
+      nothing ->
+        say(scene, Staging.no_part(nothing, action))
     end
   end
 
-  defp listed(vcs, diff), do: Enum.find(vcs.changes, &(Change.key(&1) == {diff.area, diff.path}))
+  # The file's entry that an action is for: only what is staged is unstaged.
+  defp listed(vcs, diff, action) do
+    area = if action == :unstage, do: :staged, else: :unstaged
+    Enum.find(vcs.changes, &(Change.key(&1) == {area, diff.path}))
+  end
 
   defp act(scene, :stage, what, _lines) do
     VcsStore.stage(what)

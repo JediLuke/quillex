@@ -35,6 +35,7 @@ defmodule Quillex.VcsStagingPartsSpex do
 
   defp text(lines), do: Enum.join(lines, "\n") <> "\n"
   defp staged(context), do: ScratchRepo.staged(context.scratch, "story.txt")
+  defp areas, do: DiffStore.get_state().areas
   defp changes, do: DiffStore.get_state().change_count
 
   defp at(line) do
@@ -42,6 +43,9 @@ defmodule Quillex.VcsStagingPartsSpex do
     assert wait_until(fn -> working().cursor == {line, 1} end)
     settle()
   end
+
+  # Of each change in sight.
+  defp buttons, do: for(mark <- margin().placed, do: Enum.map(mark.actions, & &1.id))
 
   defp press(key), do: Probes.send_keys(key, ["ctrl", "alt"])
 
@@ -84,7 +88,7 @@ defmodule Quillex.VcsStagingPartsSpex do
         assert layout.margin.pin.x == layout.base_pane.pin.x + layout.base_pane.size.width
         assert layout.buffer_pane.pin.x == layout.margin.pin.x + layout.margin.size.width
         assert abs(layout.base_pane.size.width - layout.buffer_pane.size.width) <= 1
-        assert Enum.map(margin().actions, & &1.id) == [:stage, :discard]
+        assert Enum.uniq(buttons()) == [[:stage, :discard]]
         {:ok, context}
       end
 
@@ -112,7 +116,8 @@ defmodule Quillex.VcsStagingPartsSpex do
       then_ "one stages its change and no other", context do
         only = List.insert_at(@story, 30, ["a", "b", "c"]) |> List.flatten()
         staged!(context, only, fn -> click_margin(:stage, 31) end)
-        assert wait_until(fn -> changes() == 3 end)
+        # It keeps its place, as what is staged.
+        assert wait_until(fn -> areas() == [:unstaged, :staged, :unstaged, :unstaged] end)
         assert "story.txt" in listed(:staged) and "story.txt" in listed(:unstaged)
         assert Query.text_visible?("Staged")
         # The file on disk is as it was.
@@ -124,7 +129,7 @@ defmodule Quillex.VcsStagingPartsSpex do
         click_row("story.txt", :staged)
         assert wait_until(fn -> working().read_only end)
         settle()
-        assert Enum.map(margin().actions, & &1.id) == [:unstage]
+        assert buttons() == [[:unstage]]
         staged!(context, @story, fn -> click_margin(:unstage, 31) end)
         {:ok, context}
       end
@@ -139,7 +144,7 @@ defmodule Quillex.VcsStagingPartsSpex do
       then_ "the change the caret is in is staged", context do
         at(10)
         staged!(context, List.replace_at(@story, 9, "line ten"), fn -> press("s") end)
-        assert wait_until(fn -> changes() == 3 end)
+        assert wait_until(fn -> areas() == [:staged, :unstaged, :unstaged, :unstaged] end)
         {:ok, context}
       end
 
@@ -154,7 +159,10 @@ defmodule Quillex.VcsStagingPartsSpex do
 
         staged!(context, lines, fn -> press("s") end)
         # Its neighbours are still to be staged, before it and after it.
-        assert wait_until(fn -> changes() == 4 end)
+        assert wait_until(fn ->
+                 areas() == [:staged, :unstaged, :staged, :unstaged, :unstaged, :unstaged]
+               end)
+
         {:ok, context}
       end
 
@@ -275,15 +283,20 @@ defmodule Quillex.VcsStagingPartsSpex do
       then_ "what is staged is not discarded, nor staged again", context do
         at(10)
         staged!(context, List.replace_at(@story, 9, "line ten"), fn -> press("s") end)
+        press("s")
+        says!("This is staged already")
+        press("k")
+        says!("Unstage it first")
+        at(32)
         press("u")
-        says!("choose it under Staged")
+        says!("This is not staged")
         click_row("story.txt", :staged)
         assert wait_until(fn -> working().read_only end)
         settle()
         press("k")
         says!("Unstage it first")
         press("s")
-        says!("choose it under Unstaged")
+        says!("choose it under Changes")
         {:ok, context}
       end
 
@@ -311,7 +324,7 @@ defmodule Quillex.VcsStagingPartsSpex do
         await_split!("story.txt")
         assert margin() == nil
         press("s")
-        says!("part of the comparison with HEAD")
+        says!("Staging is under Uncommitted")
         refute menu_item(:vcs, "vcs_stage").enabled?
         {:ok, context}
       end

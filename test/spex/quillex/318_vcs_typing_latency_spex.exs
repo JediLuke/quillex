@@ -1,8 +1,8 @@
 defmodule Quillex.VcsTypingLatencySpex do
   @moduledoc """
   Typing in a 5,000-line file with 80 changes, without a comparison, with one on
-  show, and with its unchanged lines collapsed: what a key costs until the pane has drawn it, and how long the
-  marks take to follow. The numbers are printed; the limits asserted are loose,
+  show, with its unchanged lines collapsed, and with half of it staged: what a key
+  costs until the pane has drawn it, and how long the marks take to follow. The numbers are printed; the limits asserted are loose,
   for a machine that is busy.
   """
   use SexySpex
@@ -10,7 +10,7 @@ defmodule Quillex.VcsTypingLatencySpex do
 
   import Quillex.TestHelpers.VersionControl
 
-  alias Quillex.RadixCache.{PaneStore, VcsStore}
+  alias Quillex.RadixCache.{DiffStore, PaneStore, VcsStore}
   alias Quillex.TestHelpers.ScratchRepo
 
   @keys 60
@@ -28,7 +28,21 @@ defmodule Quillex.VcsTypingLatencySpex do
       end)
 
     ScratchRepo.write(scratch, "big.txt", changed)
-    {:ok, scratch: scratch}
+
+    # Every other change of those, for the index.
+    half =
+      changed
+      |> String.split("\n")
+      |> Enum.chunk_every(126)
+      |> Enum.map_join("\n", fn lines ->
+        lines
+        |> Enum.map(&String.replace(&1, "red", "brown"))
+        |> Enum.zip_with(lines, fn plain, line -> {plain, line} end)
+        |> Enum.with_index()
+        |> Enum.map_join("\n", fn {{plain, line}, i} -> if i < 63, do: line, else: plain end)
+      end)
+
+    {:ok, scratch: scratch, half: half}
   end
 
   defp now, do: System.monotonic_time(:microsecond)
@@ -97,7 +111,6 @@ defmodule Quillex.VcsTypingLatencySpex do
           for line <- [2_500, 2_510, 2_520] do
             alone = type(ref, line)
             enter!()
-            VcsStore.set_base("HEAD")
             await_split!("big.txt")
             assert map_size(working().decorations.ranges) > 70
             beside = type(ref, line + 5)
@@ -114,17 +127,35 @@ defmodule Quillex.VcsTypingLatencySpex do
         marks = summary(for _ <- 1..15, do: marks_ms(ref))
         collapse(true)
         collapsed_marks = summary(for _ <- 1..15, do: marks_ms(ref))
+        collapse(false)
+
+        ScratchRepo.write(context.scratch, ".git/half", context.half)
+        id = ScratchRepo.git!(context.scratch, ["hash-object", "-w", ".git/half"])
+        entry = "100644,#{String.trim(id)},big.txt"
+        ScratchRepo.git!(context.scratch, ["update-index", "--cacheinfo", entry])
+
+        assert wait_until(fn ->
+                 Enum.count(DiffStore.get_state().areas, &(&1 == :staged)) > 30
+               end)
+
+        settle()
+        staged = summary(type(ref, 2_535))
+        staged_marks = summary(for _ <- 1..15, do: marks_ms(ref))
 
         IO.puts("LATENCY key alone, ms: #{inspect(alone)}")
         IO.puts("LATENCY key with a comparison, ms: #{inspect(beside)}")
         IO.puts("LATENCY key with unchanged lines collapsed, ms: #{inspect(collapsed)}")
         IO.puts("LATENCY key to marks, ms: #{inspect(marks)}")
         IO.puts("LATENCY key to marks, collapsed, ms: #{inspect(collapsed_marks)}")
+        IO.puts("LATENCY key with half of it staged, ms: #{inspect(staged)}")
+        IO.puts("LATENCY key to marks, half of it staged, ms: #{inspect(staged_marks)}")
 
         assert beside.median < alone.median + 25, inspect({alone, beside})
         assert collapsed.median < alone.median + 25, inspect({alone, collapsed})
         assert marks.median < 500, inspect(marks)
         assert collapsed_marks.median < 500, inspect(collapsed_marks)
+        assert staged.median < alone.median + 25, inspect({alone, staged})
+        assert staged_marks.median < 500, inspect(staged_marks)
         {:ok, context}
       end
     end

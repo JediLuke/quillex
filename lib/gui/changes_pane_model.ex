@@ -229,9 +229,14 @@ defmodule Quillex.GUI.ChangesPaneModel do
     end
   end
 
-  @doc "The change that is selected, or nil when none in the list is."
+  @doc """
+  The change that is selected, or nil when none in the list is. A file whose last
+  section was staged stays on show, and then its other row is the one.
+  """
   def selected_change(%{selected: path} = vcs),
-    do: Enum.find(vcs.changes, &(Change.key(&1) == {vcs.area, path}))
+    do:
+      Enum.find(vcs.changes, &(Change.key(&1) == {vcs.area, path})) ||
+        Enum.find(vcs.changes, &(vcs.area == :unstaged and Change.key(&1) == {:staged, path}))
 
   # ── The header ──
 

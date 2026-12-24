@@ -34,7 +34,8 @@ defmodule Quillex.GUI.ComparisonTest do
         right: right(),
         sizes: nil,
         change_starts: [],
-        change_count: 0
+        change_count: 0,
+        areas: []
       },
       extra
     )
@@ -134,6 +135,16 @@ defmodule Quillex.GUI.ComparisonTest do
       assert working(with_changes, 99) == {"Your file · a.ex", "change 3 of 3"}
       assert working(%{change_starts: [{1, 5}], change_count: 1}, 1) |> elem(1) == "1 change"
       assert working(%{}) == {"Your file · a.ex", "No differences"}
+    end
+
+    test "and whether that change is staged" do
+      starts = [{10, 10}, {20, 25}, {30, 40}]
+      areas = [:staged, :partly, :unstaged]
+      diff = %{change_starts: starts, change_count: 3, areas: areas}
+      assert working(diff, 1) |> elem(1) == "3 changes, 2 staged"
+      assert working(diff, 10) |> elem(1) == "change 1 of 3, staged"
+      assert working(diff, 26) |> elem(1) == "change 2 of 3, partly staged"
+      assert working(diff, 40) |> elem(1) == "change 3 of 3"
     end
 
     test "what differs and is not a line is said" do

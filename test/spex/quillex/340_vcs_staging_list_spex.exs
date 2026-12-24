@@ -121,9 +121,11 @@ defmodule Quillex.VcsStagingListSpex do
 
         click_row("README.md", :unstaged)
         await_split!("README.md")
-        assert says(:base_header) =~ "and what is staged"
+        assert says(:base_header) =~ "Last commit ("
         assert says(:working_header) =~ "Your file · README.md"
-        assert base().lines == ["# Changed", ""]
+        assert base().lines == ["# Scratch", ""]
+        assert working().lines == ["# Changed", "and again", ""]
+        assert working().decorations.line_bg == %{1 => :staged, 2 => :added}
 
         click_row("README.md", :staged)
         assert wait_until(fn -> says(:working_header) =~ "What will be committed" end)

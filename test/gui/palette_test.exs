@@ -71,15 +71,17 @@ defmodule Quillex.GUI.PaletteTest do
     for id <- Palette.ids(), do: assert(is_binary(Palette.label(id)))
   end
 
-  @diff_tokens [:diff_added, :diff_removed, :diff_changed, :diff_conflict]
+  @diff_tokens [:diff_added, :diff_removed, :diff_changed, :diff_staged, :diff_conflict]
 
   @line_tokens [
     :diff_added_bg,
     :diff_removed_bg,
     :diff_changed_bg,
+    :diff_staged_bg,
     :diff_added_strong,
     :diff_removed_strong,
-    :diff_changed_strong
+    :diff_changed_strong,
+    :diff_staged_strong
   ]
 
   test "every theme has its own backgrounds for changed lines, and the text on them can be read" do
@@ -96,10 +98,28 @@ defmodule Quillex.GUI.PaletteTest do
   end
 
   test "the changed words of a line stand out from the rest of it" do
-    for id <- Palette.ids(), kind <- [:added, :removed, :changed] do
+    for id <- Palette.ids(), kind <- [:added, :removed, :changed, :staged] do
       %{bg: bg, strong: strong} = Palette.decoration_styles(Palette.get(id))[kind]
       least = if id == :high_contrast, do: 1.9, else: 1.2
       assert contrast(bg, strong) >= least, "#{id} #{kind}: #{contrast(bg, strong)}"
+    end
+  end
+
+  test "what is staged is like nothing else there is behind a line, nor beside it" do
+    for id <- Palette.ids() do
+      p = Palette.get(id)
+      selection = over(p.selection, rgb(p.editor_bg))
+
+      for other <- [p.diff_added_bg, p.diff_removed_bg, p.diff_changed_bg, p.editor_bg, selection] do
+        apart = apart(p.diff_staged_bg, rgb(other))
+        assert apart >= 18, "#{id} #{inspect(other)}: #{apart}"
+      end
+
+      # A selection of staged lines can still be seen.
+      assert apart(over(p.selection, p.diff_staged_bg), p.diff_staged_bg) >= 15, "#{id} selected"
+
+      for other <- [p.diff_added, p.diff_removed, p.diff_changed, p.diff_conflict],
+          do: assert(apart(p.diff_staged, other) >= 20, "#{id} beside")
     end
   end
 
@@ -115,7 +135,8 @@ defmodule Quillex.GUI.PaletteTest do
     styles = Palette.decoration_styles(Palette.get(:alchemical_dark))
 
     assert Enum.sort(Map.keys(styles)) ==
-             [:added, :changed, :collapsed_bg, :collapsed_text, :filler_bg, :mark, :removed]
+             [:added, :changed, :collapsed_bg, :collapsed_text, :filler_bg, :mark, :removed] ++
+               [:staged]
   end
 
   test "the row that stands for hidden lines can be read, and is not one of them" do
@@ -153,6 +174,29 @@ defmodule Quillex.GUI.PaletteTest do
     end
   end
 
+  # How far apart two colours look: the distance in CIELAB, where 2 can just be seen.
+  defp apart(a, b) do
+    Enum.zip_with(lab(a), lab(b), &((&1 - &2) ** 2)) |> Enum.sum() |> :math.sqrt()
+  end
+
+  defp lab({r, g, b}) do
+    [r, g, b] = Enum.map([r, g, b], &linear/1)
+    x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047)
+    y = f(0.2126 * r + 0.7152 * g + 0.0722 * b)
+    z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883)
+    [116 * y - 16, 500 * (x - y), 200 * (y - z)]
+  end
+
+  defp f(t), do: if(t > 0.008856, do: t ** (1 / 3), else: 7.787 * t + 16 / 116)
+
+  defp over({r, g, b, alpha}, {r2, g2, b2}) do
+    [r, g, b] =
+      for {top, under} <- [{r, r2}, {g, g2}, {b, b2}],
+          do: round((top * alpha + under * (255 - alpha)) / 255)
+
+    {r, g, b}
+  end
+
   # WCAG 2's contrast ratio.
   defp contrast(a, b) do
     [dark, light] = Enum.sort([luminance(a), luminance(b)])
@@ -163,12 +207,12 @@ defmodule Quillex.GUI.PaletteTest do
   defp rgb({_r, _g, _b} = colour), do: colour
 
   defp luminance({r, g, b}) do
-    [r, g, b] =
-      for channel <- [r, g, b] do
-        c = channel / 255
-        if c <= 0.03928, do: c / 12.92, else: :math.pow((c + 0.055) / 1.055, 2.4)
-      end
-
+    [r, g, b] = Enum.map([r, g, b], &linear/1)
     0.2126 * r + 0.7152 * g + 0.0722 * b
+  end
+
+  defp linear(channel) do
+    c = channel / 255
+    if c <= 0.03928, do: c / 12.92, else: :math.pow((c + 0.055) / 1.055, 2.4)
   end
 end

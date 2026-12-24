@@ -103,7 +103,6 @@ defmodule Quillex.GUI.Comparison do
   end
 
   # In the words of the list's own header.
-  defp old_side(%{left: %{label: :index}}), do: "Last commit, and what is staged"
   defp old_side(%{left: %{mode: nil} = left}), do: "Last commit (#{commit_of(left)})"
 
   defp old_side(%{left: %{mode: :since_branching} = left} = diff),
@@ -161,13 +160,26 @@ defmodule Quillex.GUI.Comparison do
   defp changes(%{change_count: 0}, _line, ""), do: "No differences"
   defp changes(%{change_count: 0}, _line, _endings), do: "No differences in the text"
 
-  defp changes(%{change_count: count, change_starts: starts}, line, _endings) do
+  # Of what is staged and what is not, that of the change the caret is at. The
+  # colour says it as well, and not to everybody.
+  defp changes(%{change_count: count, change_starts: starts, areas: areas}, line, _endings) do
     case Enum.count(starts, fn {_left, right} -> right <= line end) do
-      0 when count == 1 -> "1 change"
-      0 -> "#{count} changes"
-      reached -> "change #{reached} of #{count}"
+      0 when count == 1 -> "1 change" <> staged(areas)
+      0 -> "#{count} changes" <> staged(areas)
+      reached -> "change #{reached} of #{count}" <> area(Enum.at(areas, reached - 1))
     end
   end
+
+  defp staged(areas) do
+    case Enum.count(areas, &(&1 != :unstaged)) do
+      0 -> ""
+      n -> ", #{n} staged"
+    end
+  end
+
+  defp area(:staged), do: ", staged"
+  defp area(:partly), do: ", partly staged"
+  defp area(_unstaged_or_not_told), do: ""
 
   defp line_endings(%{left: %{absent?: true}}), do: ""
   defp line_endings(%{left: %{line_ending: same}, right: %{line_ending: same}}), do: ""
@@ -189,7 +201,7 @@ defmodule Quillex.GUI.Comparison do
   def refusal(%{target: target}, :target), do: refused(target)
 
   defp refused(:index),
-    do: "This side is what will be committed and cannot be edited. Unstage it under Staged"
+    do: "This is what will be committed, and cannot be edited. Your file is under Changes"
 
   defp refused(label) do
     case String.split(label, " · ", parts: 2) do

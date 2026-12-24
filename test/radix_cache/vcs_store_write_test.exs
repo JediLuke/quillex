@@ -259,7 +259,9 @@ defmodule Quillex.RadixCache.VcsStoreWriteTest do
       end
     end
 
-    test "unstaged is the index and the file, staged is HEAD and the index", %{scratch: scratch} do
+    test "one is all that was done, staged or not, the other what will be committed", %{
+      scratch: scratch
+    } do
       ScratchRepo.git!(scratch, ["add", "a.txt"])
       ScratchRepo.write(scratch, "a.txt", "ONE\n2\n3\nFOUR\nfive\n")
       VcsStore.refresh()
@@ -268,13 +270,26 @@ defmodule Quillex.RadixCache.VcsStoreWriteTest do
       on_exit(fn -> Quillex.Buffer.BufferManager.close_tab(ref) end)
 
       VcsStore.select("a.txt", :unstaged)
-      view = shown(:working_copy, 1)
+      view = shown(:working_copy, 3)
       assert view.area == :unstaged
-      assert view.left.label == :index
+      assert view.areas == [:staged, :staged, :unstaged]
+      assert view.left.label =~ "HEAD"
       assert view.right.editable?
 
-      assert {:ok, part, 1} = DiffStore.part({:line, :right, 5})
-      assert part.change.path == "a.txt"
+      # Each step is between the two texts it is made of.
+      assert {:ok, part, 1} = DiffStore.part({:line, :right, 5}, :stage)
+      assert %{change: %{path: "a.txt", area: :unstaged}, left: index} = part
+      assert index == ["ONE", "2", "3", "FOUR", ""]
+      assert {:ok, part, 2} = DiffStore.part({:line, :right, 1}, :unstage)
+      assert %{change: %{area: :staged}, left: ["1" | _], right: ^index} = part
+      assert DiffStore.part({:line, :right, 1}, :stage) == {:only, :staged}
+      assert DiffStore.part({:line, :right, 5}, :unstage) == {:only, :unstaged}
+      assert DiffStore.part({:line, :right, 2}, :stage) == :no_change
+
+      %{marks: marks} = DiffStore.overview()
+      assert Enum.map(marks, & &1.kind) == [:staged, :staged, :added]
+      assert Enum.map(marks, & &1.actions) == [[:unstage], [:unstage], [:stage, :discard]]
+      assert {:ok, _, 2} = DiffStore.part(hd(marks).key, :unstage)
 
       VcsStore.select("a.txt", :staged)
       view = shown(:index, 2)
@@ -283,9 +298,9 @@ defmodule Quillex.RadixCache.VcsStoreWriteTest do
       refute view.right.editable?
 
       # Two changes, and lines picked across both of them.
-      assert {:ok, %{hunks: [_]} = part, 2} = DiffStore.part({:line, :right, 1})
-      assert {:ok, %{hunks: [_, _]}, 4} = DiffStore.part({:lines, :right, 1, 4})
-      assert DiffStore.part({:line, :right, 2}) == :no_change
+      assert {:ok, %{hunks: [_]} = part, 2} = DiffStore.part({:line, :right, 1}, :unstage)
+      assert {:ok, %{hunks: [_, _]}, 4} = DiffStore.part({:lines, :right, 1, 4}, :unstage)
+      assert DiffStore.part({:line, :right, 2}, :unstage) == :no_change
 
       VcsStore.unstage({:part, part})
       shown(:index, 1)

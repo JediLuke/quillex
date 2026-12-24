@@ -146,8 +146,14 @@ defmodule Quillex.TestHelpers.VersionControl do
   def click_margin(action, line) do
     {:ok, viewport} = Scenic.ViewPort.info(:main_viewport)
 
+    %{key: key} =
+      Enum.find(
+        margin().placed,
+        &(&1.value == line and action in Enum.map(&1.actions, fn a -> a.id end))
+      )
+
     {:ok, _point} =
-      Scenic.ViewPort.Semantic.click_element(viewport, {:margin_action, action, line})
+      Scenic.ViewPort.Semantic.click_element(viewport, {:margin_action, action, key})
 
     :ok
   end
