@@ -37,9 +37,11 @@ defmodule Quillex.VcsUnmodifiedFilesSpex do
     if VcsStore.get_state().staging, do: listed(:unstaged), else: row_ids()
   end
 
-  defp toggle do
-    click_name("row_pane_header_show_unmodified")
-    settle()
+  defp toggle, do: setting("show_unmodified")
+
+  defp on? do
+    settings = child_state(:changes_pane).header.settings
+    Enum.find(settings, &(&1.id == :show_unmodified)).checked?
   end
 
   defp open(folder) do
@@ -53,17 +55,15 @@ defmodule Quillex.VcsUnmodifiedFilesSpex do
 
   spex "Show unmodified files" do
     scenario "over what is not committed" do
-      then_ "it is off, and says so where the list is", context do
-        assert [%{id: :show_unmodified, label: "Show unmodified files", on?: false}] =
-                 child_state(:changes_pane).header.toggles
-
-        assert tree() == ["fresh.txt", "lib/calc.ex", "lib/vcs/added.ex"]
+      then_ "it is off, and there are the changes in their folders", context do
+        refute on?()
+        assert tree() == ~w(lib/ lib/vcs/ lib/vcs/added.ex lib/calc.ex fresh.txt)
         {:ok, context}
       end
 
       then_ "on, the whole project is there, as the file navigator has it", context do
         toggle()
-        assert [%{on?: true}] = child_state(:changes_pane).header.toggles
+        assert on?()
 
         # Folders with something changed in them are open.
         assert tree() ==
@@ -77,7 +77,6 @@ defmodule Quillex.VcsUnmodifiedFilesSpex do
         assert item("lib/calc.ex").badge.text == "M"
         assert [%{tone: :added}, %{tone: :removed}] = item("lib/calc.ex").trailing
         assert %{badge: %{text: "D"}, struck?: true} = item("lib/vcs/added.ex")
-        assert item("lib/").trailing == [%{text: "2", tone: :changed}]
         assert item("docs/").trailing == []
         assert %{badge: nil, trailing: [], actions: []} = item("same.txt")
         assert Enum.map(item("lib/calc.ex").actions, & &1.id) == [:discard, :stage]
@@ -119,6 +118,8 @@ defmodule Quillex.VcsUnmodifiedFilesSpex do
         refute "docs/page_10.md" in tree()
         open("lib/")
         refute "lib/calc.ex" in tree()
+        # How many changes are out of sight in it.
+        assert item("lib/").trailing == [%{text: "2", tone: :changed}]
         open("lib/")
         assert "lib/calc.ex" in tree()
         {:ok, context}
@@ -202,7 +203,8 @@ defmodule Quillex.VcsUnmodifiedFilesSpex do
 
       then_ "and off again there are the changes", context do
         toggle()
-        assert Enum.all?(rows(), &(&1.badge != nil))
+        assert Enum.all?(files(), &(&1.badge != nil or &1.kind == :branch))
+        refute "same.txt" in tree()
         TreeStore.await_idle()
         assert TreeStore.get_state() == TreeStore.initial()
         leave!()

@@ -77,7 +77,7 @@ A fifth icon (a branch glyph: two dots joined to a third) sits after View and
 before Help. The icon strip widens from 140 px to 175 px (five 35 px cells).
 
 What is compared, and which files are listed, is chosen **in the list itself**, where
-it is seen (section 5). The menu has the mode's switch, the options that are used less,
+it is seen (section 5), and behind the gear over it (section 6). The menu has the mode's switch, the options that are used less,
 and the commands with a shortcut. A row for something that is not built is not there.
 
 ```
@@ -92,9 +92,6 @@ and the commands with a shortcut. A row for something that is not built is not t
 │ ───────────────────────────────────────────────────── │
 │   SHOW                                                 │
 │   ☐ Collapse unchanged lines                          │
-│   Sorted by       Path                              ◂ │
-│   ☑ Include untracked files                           │
-│   ☐ Review checklist                                  │   off by default, section 14
 │ ───────────────────────────────────────────────────── │
 │   Next Change                                  Alt+↓  │
 │   Previous Change                              Alt+↑  │
@@ -102,9 +99,8 @@ and the commands with a shortcut. A row for something that is not built is not t
 │   Previous Changed File                   Alt+PageUp  │
 │   Other Side                                     F6   │
 │ ───────────────────────────────────────────────────── │
-│   ☐ Reviewed                               Ctrl+Alt+V │   these three only with the
+│   ☐ Reviewed                               Ctrl+Alt+V │   these two only with the
 │   Next Unreviewed File                     Ctrl+Alt+N │   review checklist on
-│   ☐ Hide reviewed files                               │
 │ ───────────────────────────────────────────────────── │
 │   ☐ Blame                                  Ctrl+Alt+B │   with more rows while it is on
 │ ───────────────────────────────────────────────────── │
@@ -148,67 +144,73 @@ each buffer's line ending separately and shows it, so a CRLF conversion is
 reported once, in the file's header line ("line endings: LF → CRLF"), not as a
 change on every line.
 
-**What persists.** "Save Settings as Default" writes the options above, list or tree, the
-order, "Show unmodified files", the review checklist, which of Uncommitted and Branches
+**What persists.** "Save Settings as Default" writes the options above, all that
+is behind the gear, which of Uncommitted and Branches
 was on show, and the two sides of Branches **with the repository they are of**: in another
 one they are names of nothing and are not used. That is the way every setting of Quillex
 is kept; a choice that is not saved lasts until the editor is closed.
 
 ## 5. The comparison, and never misleading about it
 
-The rule: **what is compared is always spelled out, in words, at the top of the list, and
-is changed there.** The first version said "Working copy vs main · since branching" and
+The rule: **what is compared is always spelled out, in words, and is changed at the top of
+the list.** The switch there has two words for it, the headers over the two sides name the
+two sides, and the switch says the whole of it when the pointer rests on it. The first version said "Working copy vs main · since branching" and
 kept the choices in the menu. Its first user could not tell whether branches or the
 "current git situation" was compared, and never saw that anything can be staged, for
 that needed HEAD as the base.
 
 ```
 ┌──────────────────────────────────────┐   ┌──────────────────────────────────────┐
-│ [ UNCOMMITTED |  Branches  ]       ✕ │   │ [ Uncommitted |  BRANCHES  ]       ✕ │
-│ work · since its last commit         │   │ [ From main                       ▾ ] │
-│ (HEAD 6d256cc)                       │   │ [ To   Your files now       ▾ ] [⇅]  │
-│ 5 files  +7  −206                    │   │ What work added since it left main,  │
-│ ☐ Show unmodified files              │   │ uncommitted work included            │
-│ [ filter files…               ] [≡] │   │ left at a4465ae · 3 days             │
-├──────────────────────────────────────┤   │ Show everything that differs         │
-│ ▾ Staged                             │   │ 36 files  +2,140  −318               │
-│   Nothing staged yet                 │   │ ☐ Show unmodified files              │
+│ VERSION CONTROL                 ⚙  ✕ │   │ VERSION CONTROL                 ⚙  ✕ │
+│ [ UNCOMMITTED ▏     Branches       ] │   │ [  Uncommitted    ▏   BRANCHES     ] │
+├──────────────────────────────────────┤   │ [ From main                       ▾ ] │
+│ Staged 0                          ▾  │   │ [ To   Your files now       ▾ ] [⇅]  │
+├──────────────────────────────────────┤   ├──────────────────────────────────────┤
+│ Changes 4                      +  ▾  │   │ Changes 36                        ▾  │
+│ ▾ lib                         ↺  +   │   │ ▾ lib                                │
+```
+
+Resting on the half that is lit:
+
+```
+work, since its last commit                What work added since it left main,
+(HEAD 6d256cc)                             uncommitted work included
+5 files  +7  −206                          left at a4465ae · 3 days
+                                           36 files  +2,140  −318
 ```
 
 - **Uncommitted** is the git status: the index and the working copy against the last
   commit. **Show File Diffs always lands here** until the user has chosen Branches with
-  the switch: a base that was remembered or found by itself never decides it. The line
+  the switch: a base that was remembered or found by itself never decides it. The sentence
   names the branch for whoever thinks of files and the commit for whoever thinks of git.
   With no branch it is "No branch · since commit 6d256cc (HEAD)", and before the first
   commit "main · no commits yet".
 - **Branches** is any two revisions, or one and the working copy. Both sides are bordered
-  buttons with an arrow and open the picker; ⇅ swaps two revisions. Under them stands the
-  question in a sentence, the commit really on the left and its age, and the other
-  question as a link: "Show everything that differs", "Show only what was added since
-  leaving main".
+  buttons with an arrow and open the picker; ⇅ swaps two revisions. The other question,
+  all that differs and not only what was added since the two parted, is "Everything that
+  differs" behind the gear.
 - Each of the two is as it was left when it is shown again.
 - **HEAD against the working copy is Uncommitted**, however it is asked for: picked in
   Branches, it switches there and says so. The *name of the current branch* as the base
   does not switch, for it may be the first half of another question (this branch against
-  a tag); a line over the comparison says "work is the branch you are on: Uncommitted
-  shows the same", and leads there.
+  a tag); the switch says "work is the branch you are on: Uncommitted shows the same".
 - **A commit from blame and a step of a bisect** are neither: then no half of the switch
-  is lit, the header says what is on show ("‹ Back to Uncommitted", "Bisect: what commit …
+  is lit, a line under it says what is on show ("‹ Back to Uncommitted", "Bisect: what commit …
   changed"), and either half is a way out.
-- **When the two questions disagree wildly** the header says so. If the branching
+- **When the two questions disagree wildly** the switch says so. If the branching
   point is more than 200 commits behind the base, or the direct comparison has
-  less than a tenth as many changed files, a line appears: *"main has moved 412
-  commits since this branch started. Compare directly? (2 files)"* with a click
-  target. (Cost: one extra `git diff --shortstat`, 3 ms.)
+  less than a tenth as many changed files: *"main has moved 412 commits since. Everything
+  that differs: 2 files"*. (Cost: one extra `git diff --shortstat`, 3 ms.)
 - **Default base of Branches.** The remote's default branch (`origin/HEAD`), else `main`,
   else `master`, else the branch's upstream. If none exists it says *"No base chosen.
-  Pick what to compare against."*
+  Pick what to compare against."*, where the list would be, with a button that opens the
+  choice.
 - **Stacked branches.** The picker lists refs by most recent commit and
   marks those that are ancestors of HEAD with how far back they are ("3 commits
   behind"). A parent branch of a stack is therefore near the top and visibly
   nearer than `main`. The chosen base is remembered per branch for the session.
-- **No common ancestor.** The header says *"main and this branch share no history;
-  comparing directly"*, and the link to the other question is not there.
+- **No common ancestor.** A line under the switch says *"main and this branch share no history;
+  comparing directly"*, and "Everything that differs" is on and cannot be turned off.
 - **The headers over the two sides** use the same words: "Last commit (6d256cc)" and "Your
   file · a.ex"; "main, where your work branched off (a4465ae)"; "What will be committed".
 
@@ -256,21 +258,52 @@ the right pane says so, and typing does nothing but flash the status line
 
 ## 6. The sidebar: changed files
 
-A list, two lines to a file with its folder under the name, or a tree; `≡` in the header
-goes between them. In Uncommitted there are always two sections (section 8).
+**The file navigator, with a slim section over it.** The first version was a panel of its
+own, with sentences, counts, a checkbox and a filter over the list. Its first user wanted
+the normal navigator, a small section at the top that looks like Search, and the rest out
+of sight until it is asked for.
 
-**Show unmodified files**, a switch in the header, off by default, shows the whole project:
+- **The top** is Search's: the title, the gear, the cross, the colours and the distances
+  are drawn by the same code (`ScenicWidgets.PaneLook`). Under it the switch of section 5,
+  drawn as "Show results as" is in Search's settings.
+- **Each part of the list has a bar**, like Search's "1 of 10": a name, a count, on the
+  right `+` or `−` for all of it, and at the edge a caret. A press anywhere on the bar shuts
+  the part and opens it. It stays shut while the mode is on. In Uncommitted there are
+  Staged and Changes (section 8), of branches Changes alone.
+- **The rows are the navigator's**: its height, type, indentation, carets, order and
+  colours; a tree, unless "Show files as" says list. Then a file is one line, with its
+  folder after the name. What is more is the letter, where the navigator has a folder's
+  caret, so that the names stand where they stood; the colour of the name; the buttons; and
+  the counts where there is room. A folder has a number when it is shut.
+- **Turning it on reads as the same tree.** The folders that are open in the navigator are
+  open in the list, and with every file shown it is scrolled to where the navigator was.
+  Turning it off gives the navigator back as it was.
+
+**Behind the gear**, in a panel like Search's, over whatever is beside it:
+
+| Setting | Default | |
+|---|---|---|
+| Show unmodified files | off | Below |
+| Filter files | off | On, there is a field under the switch, and it has the keys. Off, it goes, and what was typed in it |
+| Show commit section | off | Section 8 |
+| Show files as | tree | or list. Not there while every file is shown: that is a tree |
+| Sorted by | Path | or name, kind of change, most changed. Not there either, then |
+| Include untracked files | on | |
+| Review checklist | off | Section 14. On, "Hide reviewed files" is under it |
+| Everything that differs | off | Of branches only: section 5 |
+
+**Show unmodified files** shows the whole project:
 
 ```
-│ ▾ Changes                    3  [+] │
+│ Changes 3                      +  ▾ │
 │ ▸ docs                              │   nothing changed in it: shut, and not read
-│ ▾ lib                     2 [↺] [+] │   something changed in it: open, counted, coloured
-│   ▾ gui                   1 [↺] [+] │
+│ ▾ lib                         ↺  +  │   something changed in it: open
+│   ▾ gui                       ↺  +  │
 │       pane.ex                       │
-│     M pane_store.ex   +2 −1 [↺] [+] │
-│   M calc.ex         +1 −201 [↺] [+] │
-│ ▾ test                    1 [↺] [+] │
-│   D calc_test.exs      −2 [↺] [+] │   deleted, struck through, where it was
+│     M pane_store.ex   +2 −1   ↺  +  │
+│   M calc.ex         +1 −201   ↺  +  │
+│ ▾ test                        ↺  +  │
+│   D calc_test.exs        −2   ↺  +  │   deleted, struck through, where it was
 │   fresh.txt                  staged │   all of it is staged: it is in the section above
 │   same.txt                          │
 ```
@@ -299,12 +332,9 @@ goes between them. In Uncommitted there are always two sections (section 8).
   *"Deleted in the working copy"*. Dot-directories and `deps/`-style folders
   that the ordinary tree hides are listed too: the list comes from the
   repository, not from the tree walker.
-- **Tree view** (of the changes alone) compacts chains of single-child folders into one row
-  (`lib/gui/scenes/root`), as Git Tree Compare does. Folders show a file count.
-- **Narrowing** (trap 3: hundreds of files is normal). The filter field
-  narrows by path substring as you type; `[≡]` switches list and tree; a `[▾]`
-  is not built: the order (path, name, status, most changed) is in the menu. Typing while the list has focus
-  goes to the filter.
+- **Narrowing** (trap 3: hundreds of files is normal). The filter field narrows by path
+  substring as you type, and opens what was shut. With the field there, typing while the
+  list has the keys goes to it.
 - **Keys with the list focused:** `↑ ↓` move, `Enter` opens the diff and moves
   focus to the editor, `Space` opens the diff and keeps focus in the list (for
   flicking through files), `← →` collapse and expand in tree view, `Escape`
@@ -323,7 +353,7 @@ Empty states, each a sentence in the list area:
 
 | State | Text |
 |---|---|
-| No differences | "No differences between your files and main." |
+| No differences | "No differences between your files and main." In Uncommitted the two bars say 0, and nothing is under them |
 | Still loading (first time) | "Comparing…" |
 | Filter matches nothing | "No changed file matches 'xyz'." with a click target to clear |
 | git failed | The first line of git's own message, and "Details" opening the full output in a read-only buffer |
@@ -470,21 +500,19 @@ commands act on**, and the same command works on a line selection, a change
 In Uncommitted, and nowhere else, the list has two places, **always both**:
 
 ```
-│ ▾ Staged                        0   │
-│   Nothing staged yet                │
-│   + beside a file stages it         │
-│ ▾ Changes                   4  [+]  │   ← stage all
-│   M git.ex        +40 −2  [↺] [+]   │
-│   ? notes.txt             [↺] [+]   │   ← not in git yet: among the changes, by its letter
+│ Staged 0                          ▾ │
+│ Changes 4                      +  ▾ │   ← stage all
+│   M git.ex        +40 −2   ↺   +    │
+│   ? notes.txt              ↺   +    │   ← not in git yet: among the changes, by its letter
 ├─────────────────────────────────────┤
-│ ┌─────────────────────────────────┐ │
+│ ┌─────────────────────────────────┐ │   ← only if it is asked for
 │ │ Commit message                  │ │
 │ └─────────────────────────────────┘ │
 │ [ Commit 2 files ]        ☐ Amend   │
 ```
 
 - **The buttons are always in sight**, not only under the pointer: `+` stage and `↺`
-  discard on a change, `−` unstage on what is staged; the headings stage or unstage all,
+  discard on a change, `−` unstage on what is staged; the bars stage or unstage all,
   and a folder's row all that is in it. Each has a tooltip. In the narrowest sidebar
   names come first: the counts go, and then `↺`, until the pointer is on the row.
 - **No dragging** of files between the two: neither list widget has it in a form that
@@ -534,9 +562,10 @@ In Uncommitted, and nowhere else, the list has two places, **always both**:
   may, says that the repository's configuration can name filters and hooks which
   git then runs, and that filters run already when files are compared. A yes is
   remembered for that folder.
-- **Commit.** The message box is a small editor at the foot of the sidebar;
-  `Mod+Alt+C` goes to it, `Mod+Enter` in it commits, `Escape` goes back to the
-  list. The button counts the staged files. The result, or the first and last
+- **Commit.** The message box is a small editor at the foot of the sidebar, **there only
+  with "Show commit section" on**, or for this once after `Mod+Alt+C` or "Commit…". That
+  goes to it, `Mod+Enter` in it commits, `Escape` goes back to the list. When it was
+  there for once, `Escape` and a commit that is done put it away; what was typed is kept. The button counts the staged files. The result, or the first and last
   lines of what a hook said, stand under it; "Show all" opens the rest in a
   read-only buffer titled "Commit output". A missing identity produces "git does not know
   your name and email" with the two commands to run; Quillex does not guess or
@@ -668,7 +697,7 @@ Only the first is live outside the mode.
 | `Mod+Alt+R` | Revert this change (with `Mod`: Option and a letter types a character on a Mac) | 1c |
 | `Escape` (changes list focused) | Leave the mode | 1 |
 | `Mod+Alt+S` / `Mod+Alt+U` / `Mod+Alt+K` | Stage / unstage / discard (with `Mod` for the same reason) | 2 |
-| `Mod+Alt+C` | Go to the commit message | 2 |
+| `Mod+Alt+C` | Go to the commit message, and show its box if it is not there | 2 |
 | `Mod+Alt+G` / `Mod+Alt+X` / `Mod+Alt+J` / `Mod+Alt+Z` | In a bisect: good / bad / skip / undo the last answer. In its panel also `g`, `b`, `s`, `u` | 4 |
 | `Mod+Enter` (in the commit box) | Commit | 2 |
 
@@ -683,7 +712,7 @@ it, and never substitute something else silently.
 | Situation | Behaviour |
 |---|---|
 | `git` is not installed or older than 2.31 | Entering the mode shows "Quillex needs git 2.31 or newer for Version Control (found: none)". Nothing else |
-| The base no longer exists (branch deleted, history rewritten) | The header shows "The base 'feature-x' no longer exists" and opens the picker. The old list is cleared, not kept |
+| The base no longer exists (branch deleted, history rewritten) | Where the list would be: "The base 'feature-x' no longer exists", with a button that opens the choice. The old list is cleared, not kept |
 | The project folder is inside a larger repository | Works; paths are shown relative to the project folder and files outside it are counted in one row, "12 more changes outside this folder" |
 | The project folder contains several repositories | The mode uses the repository of the active file, names it in the header, and offers "Change repository…" |
 | An agent holds `index.lock` during a write (phase 2) | The write is retried briefly, then fails with "Another git command is running in this repository. Try again." Reads never wait: they do not take the lock |
@@ -696,15 +725,15 @@ it, and never substitute something else silently.
 The whole mode serves requirement 8, and four things in it are there
 specifically for agents:
 
-1. **Since I last looked** (phase 3; **off** until "Review checklist" is chosen in the
-   menu: off, there are no boxes, no count, no menu rows, and the keys do nothing. The
+1. **Since I last looked** (phase 3; **off** until "Review checklist" is chosen
+   behind the gear: off, there are no boxes, no count, no menu rows, and the keys do nothing. The
    ticks are kept for when it is on again). A review tick per file, cleared
    automatically when the file changes again (Git Tree Compare's best idea): a box
    in the list, or `Mod+Alt+V`. A tick is for the file's content against the base's.
    When either is another one the box shows a dash, the row says "changed since
    reviewed" and so does the status line; put back as it was, the file is ticked
-   again. The header counts them ("3 of 6 reviewed · 1 changed since") and hides or
-   shows them; `Mod+Alt+N` goes to the next that is left. Ticks are per file, not per
+   again. The bar counts them ("6 · 3 reviewed · 1 changed since"), and "Hide reviewed
+   files" leaves them out; `Mod+Alt+N` goes to the next that is left. Ticks are per file, not per
    change, and a file with unsaved edits cannot be ticked.
 
    *(Not built:)* a "Changes since last review" base: when a tick is set, Quillex records

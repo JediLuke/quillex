@@ -25,13 +25,14 @@ command runs.
 | The base is a read-only buffer process with no tab | Cursor, selection, copy and search for free; cannot be saved |
 | A dedicated, windowed changes pane, not the file tree widget | The tree widget rebuilds every row: 50 ms per key press at 531 files. A windowed pane: 6–8 ms |
 | Word wrap and manual folds are off while comparing | A line that wraps differently on each side breaks alignment. "Collapse unchanged" replaces folding |
-| The comparison is always spelled out in the sidebar header, and no base is ever guessed silently | The brief's traps 1 and 2 |
+| The comparison is always named over the two sides, and spelled out when the pointer rests on the switch over the list, and no base is ever guessed silently | The brief's traps 1 and 2 |
 | An interface built from what git, Jujutsu and Mercurial share, with capabilities for the rest; Quillex, not the backend, supplies the working copy | Removes git's unsaved-buffer problem and jj's "reads write" problem with one rule |
 | Blame is of a commit, and what is typed is laid over it by the diff | `git blame --contents` would read the history again after each pause: 2 s for 10,000 lines and 2,000 commits, against 0.2 s, most of it the wait |
 | Review ticks are kept in the settings folder, by content | Looking at a repository writes nothing to it, and a tick clears itself |
 | A bisect runs in a separate copy, and a command that could not be run judges no commit | The user's files never move, 0.15 s to the first commit and 0.13 s for each after it; and `git bisect run` blames a commit when the command's name is mistyped |
 | It opens on Uncommitted, and the choice is over the list and not in the menu | Its first user could not tell what was compared, and never found staging, which needed HEAD as the base |
 | A file is shown with all that was done since the last commit; what is staged keeps its place in another colour | A staged change used to vanish, for the left side was the index. What is staged is worked out from the three texts, so a terminal's `git add -p` shows too |
+| The sidebar is the file navigator with a slim section over it, drawn as Search is; all that is chosen once is behind a gear | Its user wanted the navigator they know, and little else |
 | Only open folders are read for the whole tree | 20,000 files: 36 ms to the list, 0.4 s for the first filter on an idle machine, in a task |
 | Phase 1 reads only | Nothing can be lost by the first release |
 

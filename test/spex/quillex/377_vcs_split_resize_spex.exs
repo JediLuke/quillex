@@ -210,10 +210,31 @@ defmodule Quillex.VcsSplitResizeSpex do
       end
     end
 
-    scenario "the sidebar's own pill, over the box to commit from" do
-      when_ "it is dragged where it is drawn", context do
+    scenario "the sidebar's own pill, with no box under the list" do
+      then_ "it is dragged where it is drawn", context do
         Quillex.RadixCache.VcsStore.show(:uncommitted)
         settle()
+        assert child_state(:commit_box) == nil
+        width = root_state().file_nav_width
+
+        for by <- [60, -60] do
+          {x, y} = pill(:file_nav_resize_handle)
+          press({x, y})
+          assert wait_until(fn -> root_state().file_nav_resizing end), "the press missed the pill"
+          Probes.send_mouse_move(x + by, y)
+          Probes.mouse_up(x + by, y)
+          assert wait_until(fn -> not root_state().file_nav_resizing end)
+          settle()
+        end
+
+        assert ViewStore.get_state().file_nav_width == width
+        {:ok, context}
+      end
+    end
+
+    scenario "that pill, over the box to commit from" do
+      when_ "it is dragged where it is drawn", context do
+        commit_section(true)
         assert child_state(:commit_box) != nil
         {x, y} = pill(:file_nav_resize_handle)
         width = root_state().file_nav_width

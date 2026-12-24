@@ -13,24 +13,20 @@ defmodule Quillex.VcsSidebarOrderSpex do
   alias ScenicMcp.Probes
 
   setup_all do
-    scratch = start!()
+    scratch = start!(:list)
     ScratchRepo.write(scratch, "aaa_big.txt", "")
     on_exit(fn -> VcsStore.set_view(:sort, :path) end)
     {:ok, scratch: scratch}
   end
 
-  # The Select row opened, and its nth choice, which is drawn beneath the row.
-  defp choose_sort(nth, sort) do
-    Probes.click_element("icon_menu_vcs_vcs_sort")
-    assert wait_until(fn -> menu_item(:vcs, "vcs_sort").expanded? end)
+  defp choose_sort(sort) do
+    open_settings()
+    click_name("row_pane_setting_sort")
+    assert wait_until(fn -> child_state(:changes_pane).settings_select == :sort end)
     settle()
-    menu = child_state(:icon_menu)
-    bounds = menu.dropdown_bounds.vcs.items["vcs_sort"]
-    [primitive] = Scenic.Graph.get(root_scene().assigns.graph, :icon_menu)
-    {left, top} = primitive.transforms.translate
-    y = top + bounds.y + menu.theme.dropdown_item_height * (nth + 0.5)
-    Probes.click(round(left + bounds.x + bounds.width - 40), round(y))
+    click_name("row_pane_setting_sort_#{sort}")
     assert wait_until(fn -> VcsStore.get_state().view.sort == sort end)
+    close_settings()
   end
 
   spex "The order of the list" do
@@ -41,11 +37,8 @@ defmodule Quillex.VcsSidebarOrderSpex do
         {:ok, context}
       end
 
-      then_ "by name, whatever the folder: the menu has it", context do
-        open_menu()
-        choose_sort(2, :name)
-        Probes.send_keys("escape", [])
-        settle()
+      then_ "by name, whatever the folder: it is behind the gear", context do
+        choose_sort(:name)
 
         assert row_ids() ==
                  ~w(aaa_big.txt lib/vcs/added.ex lib/calc.ex logo.bin lib/gui/new_name.ex notes.txt lib/gui/unused.ex)
@@ -80,7 +73,7 @@ defmodule Quillex.VcsSidebarOrderSpex do
     end
 
     scenario "a base that has moved" do
-      then_ "it says so, and offers the direct comparison", context do
+      then_ "the switch says so, and the gear has the direct comparison", context do
         # `main` takes over all that `work` did, in a commit of its own.
         repo = context.scratch
         ScratchRepo.git!(repo, ["stash", "--include-untracked"])
@@ -94,14 +87,12 @@ defmodule Quillex.VcsSidebarOrderSpex do
 
         enter_branches!()
         assert length(row_ids()) > 30
-        said = Enum.join(header(), " ")
-        assert said =~ "main has moved 1 commit since this branch started."
-        assert said =~ "Compare directly? (1 file)"
-        Probes.click_element("row_pane_header_compare_directly")
+        assert compared() =~ "main has moved 1 commit since. Everything that differs: 1 file"
+        setting("everything")
         assert wait_until(fn -> VcsStore.get_state().comparison.mode == :direct end)
         settle()
         assert row_ids() == ["many/1.txt"]
-        refute Enum.join(header(), " ") =~ "has moved"
+        refute compared() =~ "has moved"
         VcsStore.set_mode(:since_branching)
         settle()
         leave!()

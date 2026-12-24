@@ -79,8 +79,6 @@ defmodule Quillex.VcsMenuSpex do
               "SHOW",
               "Ignore blank lines",
               "Changes within lines",
-              "Include untracked files",
-              "Review checklist",
               "Patience",
               "Show all changes",
               "Refresh"
@@ -128,16 +126,18 @@ defmodule Quillex.VcsMenuSpex do
         assert menu_item(:vcs, "vcs_refresh").enabled?
 
         assert row_ids() ==
-                 [{:section, :staged}, {:note, :staged}, {:section, :unstaged}] ++
+                 [{:section, :staged}, {:section, :unstaged}] ++
                    [{:unstaged, "notes.txt"}]
 
         {:ok, context}
       end
 
-      then_ "untracked files go and come back while the menu stays open", context do
+      then_ "untracked files go and come back from behind the list's gear", context do
+        setting("include_untracked")
+        assert wait_until(fn -> listed(:unstaged) == [] end)
+        setting("include_untracked")
+        assert wait_until(fn -> listed(:unstaged) == ["notes.txt"] end)
         open_menu()
-        click("vcs_include_untracked", fn -> listed(:unstaged) == [] end)
-        click("vcs_include_untracked", fn -> listed(:unstaged) == ["notes.txt"] end)
         {:ok, context}
       end
 

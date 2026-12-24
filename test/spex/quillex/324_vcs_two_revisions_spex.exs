@@ -90,7 +90,7 @@ defmodule Quillex.VcsTwoRevisionsSpex do
                inspect(row_ids())
 
         assert {side(:base).label, side(:target).label} == {"one", "two"}
-        assert hd(header()) =~ "Everything that differs"
+        assert compared() =~ "Everything that differs"
         {:ok, context}
       end
     end

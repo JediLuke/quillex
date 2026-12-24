@@ -40,7 +40,7 @@ defmodule Quillex.VcsBasePickerSpex do
     settle()
   end
 
-  defp said, do: Enum.join(header(), " ")
+  defp said, do: compared()
 
   defp gone?, do: picker() == nil
   defp short(scratch, rev), do: String.slice(ScratchRepo.git!(scratch, ["rev-parse", rev]), 0, 7)

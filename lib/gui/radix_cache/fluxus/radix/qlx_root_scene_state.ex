@@ -70,6 +70,12 @@ defmodule Quillex.RootScene.State do
             tree: Quillex.RadixCache.TreeStore.initial(),
             # The search for a bad commit: BisectStore's snapshot.
             bisect: Quillex.RadixCache.BisectStore.initial(),
+            # The navigator's tree, as `file_nav_memory`, until the list of changes
+            # has taken over what was open and how far it was scrolled. Then
+            # `carried_top`, %{path:, below:}, is the row that was at the top,
+            # until that is listed.
+            carried_tree: nil,
+            carried_top: nil,
             # Entering the mode gives the keyboard to the list, which is there
             # only once ViewStore has answered.
             changes_take_keyboard?: false,
@@ -109,6 +115,8 @@ defmodule Quillex.RootScene.State do
             vcs_prompt: nil,
             # Asked to go to the commit box, which the comparison on its way has.
             commit_due?: false,
+            # The box is there for this once: it is not one of the settings.
+            commit_once?: false,
             # Project search: layout flag mirrors ViewStore; the snapshot
             # (query, scope, results) mirrors ProjectSearchStore.
             show_project_search: false,
@@ -120,7 +128,8 @@ defmodule Quillex.RootScene.State do
             # Which of the pane's fields the keyboard lands in when it opens:
             # Ctrl+Shift+F means the query, Ctrl+Shift+H the replacement.
             project_search_focus_field: :query,
-            project_search_settings_open?: false,
+            # Is the panel under the gear of the sidebar's pane open?
+            side_settings_open?: false,
             # The reusable preview tab. Walking thirty results must leave one
             # tab open, not thirty, so a result opens into this slot and the
             # next result replaces it. Double-clicking the tab, or editing the

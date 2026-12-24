@@ -32,6 +32,8 @@ defmodule Quillex.RadixCache.VcsStore do
         options: %{algorithm:, whitespace:, ignore_blank_lines:, intraline:,
                    collapse_unchanged:, renames:, include_untracked:},
         view: %{layout: :list | :tree, filter:, collapsed: MapSet,
+                filter?: boolean,          # is there a field to filter with
+                commit?: boolean,          # is the box to commit from always there
                 sort: :path | :name | :status | :most_changed,
                 show_unmodified?: boolean, # every file, see TreeStore
                 opened: MapSet,            # folders of it with no change in them
@@ -140,8 +142,10 @@ defmodule Quillex.RadixCache.VcsStore do
       include_untracked: true
     },
     view: %{
-      layout: :list,
+      layout: :tree,
+      filter?: false,
       filter: "",
+      commit?: false,
       sort: :path,
       collapsed: MapSet.new(),
       show_unmodified?: false,
@@ -187,7 +191,9 @@ defmodule Quillex.RadixCache.VcsStore do
     vcs_intraline: [:options, :intraline],
     vcs_collapse_unchanged: [:options, :collapse_unchanged],
     vcs_include_untracked: [:options, :include_untracked],
-    vcs_changes_view: [:view, :layout],
+    vcs_show_files_as: [:view, :layout],
+    vcs_filter_files: [:view, :filter?],
+    vcs_show_commit: [:view, :commit?],
     vcs_sort: [:view, :sort],
     vcs_show_unmodified: [:view, :show_unmodified?],
     vcs_review_checklist: [:view, :checklist?],
@@ -291,7 +297,9 @@ defmodule Quillex.RadixCache.VcsStore do
 
   @view_fields [
     :layout,
+    :filter?,
     :filter,
+    :commit?,
     :sort,
     :collapsed,
     :show_unmodified?,
@@ -300,9 +308,23 @@ defmodule Quillex.RadixCache.VcsStore do
     :hide_reviewed?
   ]
 
-  @doc "Set one of the snapshot's `view` fields: how the list is drawn."
+  @doc """
+  Set one of the snapshot's `view` fields: how the list is drawn. What was typed in
+  the filter field goes with the field.
+  """
   def set_view(field, value) when field in @view_fields,
     do: GenServer.cast(__MODULE__, {:set_view, field, value})
+
+  @doc """
+  Have these folders of the list open, by their paths in the repository with a `/`
+  after them, as another tree of the same files has them. One with a change in it is
+  open too, and so is each part of the list.
+  """
+  def open_as(folders) when is_list(folders) do
+    # The same folder has another id where the list is in two parts.
+    ids = Enum.flat_map(folders, &[&1, {:unstaged, &1}])
+    GenServer.cast(__MODULE__, {:open_as, MapSet.new(ids)})
+  end
 
   @doc """
   Tick a file as reviewed as it is now, or take the tick away. Not a write to the
@@ -612,6 +634,16 @@ defmodule Quillex.RadixCache.VcsStore do
   def handle_cast({:set_view, :checklist?, on?}, state) do
     view = %{state.view.view | checklist?: on?}
     {:noreply, state |> put_view(%{view: view, reviews: %{}}) |> run_or_publish()}
+  end
+
+  def handle_cast({:set_view, :filter?, false}, state) do
+    view = %{state.view.view | filter?: false, filter: ""}
+    {:noreply, state |> put_view(%{view: view}) |> publish()}
+  end
+
+  def handle_cast({:open_as, folders}, state) do
+    view = %{state.view.view | opened: folders, collapsed: MapSet.new()}
+    {:noreply, state |> put_view(%{view: view}) |> publish()}
   end
 
   def handle_cast({:set_view, field, value}, state),

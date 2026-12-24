@@ -327,10 +327,27 @@ defmodule Quillex.RadixCache.VcsStoreTest do
     VcsStore.set_option(:intraline, false)
     refute settled().options.intraline
     VcsStore.set_option(:intraline, true)
-    VcsStore.set_view(:layout, :tree)
     assert settled().view.layout == :tree
     VcsStore.set_view(:layout, :list)
+    assert settled().view.layout == :list
+    VcsStore.set_view(:layout, :tree)
     assert Exec.call_count() == calls
+  end
+
+  test "what was typed in the filter goes with the field, and folders open as elsewhere" do
+    VcsStore.set_view(:filter?, true)
+    VcsStore.set_view(:filter, "abc")
+    assert %{filter?: true, filter: "abc"} = settled().view
+    VcsStore.set_view(:filter?, false)
+    assert %{filter?: false, filter: ""} = settled().view
+
+    VcsStore.set_view(:collapsed, MapSet.new(["lib/", {:section, :staged}]))
+    VcsStore.open_as(["docs/"])
+    view = settled().view
+    assert view.collapsed == MapSet.new()
+    assert view.opened == MapSet.new(["docs/", {:unstaged, "docs/"}])
+    VcsStore.open_as([])
+    assert settled().view.opened == MapSet.new()
   end
 
   test "an option that does not exist is refused where it is set" do
@@ -570,7 +587,7 @@ defmodule Quillex.RadixCache.VcsStoreTest do
     {:ok, _} =
       Quillex.SettingsFile.save(%{
         vcs_algorithm: :minimal,
-        vcs_changes_view: :tree,
+        vcs_show_files_as: :list,
         vcs_showing: :branches,
         vcs_branches: %{root: scratch.path, base: "work~1", target: "work", mode: :direct}
       })
@@ -579,7 +596,7 @@ defmodule Quillex.RadixCache.VcsStoreTest do
     view = restart.()
     assert view.options.algorithm == :minimal
     assert view.options.whitespace == :all
-    assert view.view.layout == :tree
+    assert view.view.layout == :list
     assert view.showing == :branches
     refute view.active?
     assert Exec.call_count() == calls

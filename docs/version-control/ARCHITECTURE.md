@@ -367,7 +367,9 @@ the wrong lines (section 7.1).
     note: nil | {:no_common_ancestor | :shallow | :base_gone | :base_moved, map}
   },
   options: %{algorithm:, whitespace:, ignore_blank_lines:, intraline:, renames:, include_untracked:},
-  view: %{layout: :list | :tree, filter: "", sort: :path, collapsed: MapSet.t(),
+  view: %{layout: :tree | :list, sort: :path, collapsed: MapSet.t(),
+          filter?: false, filter: "",                    # the field, and what is in it
+          commit?: false,                                # the box under the list
           show_unmodified?: false, opened: MapSet.t(),   # 5.9
           checklist?: false, hide_reviewed?: false},
   changes: [%VCS.Change{}],               # the full list; filtering is the pane model's job
@@ -594,6 +596,8 @@ The files that are not changed, for "Show unmodified files". Off, it does nothin
 - `ChangesPaneModel` puts the changes among them; a change is never missing because a
   folder has not been read. The scene builds rows for open folders only, and `RowPane`
   draws those in sight.
+- **From the navigator.** `VcsStore.open_as/1` takes the folders that are open in it, each
+  under the id it has in the one list and in the two parts.
 
 ## 6. RootScene's part
 
@@ -607,6 +611,13 @@ RootScene stays a thin shell. It gains:
   split in two and a second TextField (`:base_pane`) is created to the left of
   `:buffer_pane`. Z-order rules from `AGENTS.md` apply: adding `:base_pane` is
   a layout change and goes through the full-rebuild path;
+- `carried_tree` and `carried_top`: the navigator's open folders are given to `VcsStore`
+  on entering, and once the rows of every file are there `RowPane` is told which row to
+  have at its top (`{:show_at, id, px}`), once;
+- `commit_once?`: the commit box is there though `view.commit?` is off. Escape in it, a
+  commit that is done and another comparison end that;
+- `side_settings_open?`: the panel under a gear is open, Search's or this one. The pill
+  that resizes the sidebar is not drawn then, for it would be over it;
 - scroll linking: each TextField reports its scroll as an event; RootScene
   forwards it to the other pane with `put_child`. This is one message per
   scroll tick and no re-render. (Typing still does not touch RootScene; a
@@ -710,14 +721,22 @@ host supplies is generic:
   actions: [%{id: :stage, glyph: "+", tooltip: "Stage"}]}   # on hover, or `actions: :always`
 ```
 
-The header may have `controls` (a `:segmented` choice, `:picker`s with a button beside
-them), `lines`, `toggles`, a filter and buttons, and a row may be a `:note`, which only
-says something. All of it wraps or gives way in a narrow pane: first the counts, then
+The header may have a `title` with `settings` behind a gear beside it, `controls` (a
+`:segmented` choice, `:picker`s with a button beside them), `lines`, `toggles`, a filter
+and buttons. A row may be a `:note`, which only says something, or a `:section`, a bar
+over the rows after it. All of it wraps or gives way in a narrow pane: first the counts, then
 all of a row's buttons but the last, until the pointer is on it.
 
 `Quillex.GUI.ChangesPaneModel.build/1` turns the `VcsStore` snapshot into rows
-(filter, sort, tree building, compacting single-child folders), as
-`SearchPaneModel` does for search. It is pure and unit-tested.
+(filter, sort, tree building), as `SearchPaneModel` does for search. It is pure and
+unit-tested.
+
+**One look for two panes.** `ScenicWidgets.PaneLook` has what `SearchPane` and a `RowPane`
+with a title share: where the title, the gear and the cross are, how they are drawn, the
+caret, and the theme of the panel under the gear. The rows of that panel are
+`Menu.Dropdown`'s in both; `RowPane.Settings` is this pane's use of them, and answers with
+`{tag, :setting, id, value}`. The switch is `Dropdown.segmented_track/5`, which draws "tree
+| list" there.
 
 ### 7.4 IconMenu
 

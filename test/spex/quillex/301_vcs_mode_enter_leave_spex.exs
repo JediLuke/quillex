@@ -12,7 +12,7 @@ defmodule Quillex.VcsModeEnterLeaveSpex do
   alias ScenicMcp.Probes
 
   setup_all do
-    {:ok, scratch: start!()}
+    {:ok, scratch: start!(:list)}
   end
 
   # Everything about the editor that must not notice.

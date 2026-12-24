@@ -739,6 +739,10 @@ defmodule Quillex.GUI.Palette do
       row_selected: p.pane_active_bg,
       row_cursor: p.accent,
       marker: p.accent,
+      # As in search_pane_theme/1: the panel under the gear, and the switch.
+      menu_row_hover: p.accent,
+      menu_row_hover_text: p.accent_fg,
+      menu_border: p.dropdown_border,
       button_background: p.pane_selection_bg,
       button_active: p.pane_active_bg,
       button_text: p.pane_fg,

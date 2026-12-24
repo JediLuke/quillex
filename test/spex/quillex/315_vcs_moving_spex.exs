@@ -12,7 +12,7 @@ defmodule Quillex.VcsMovingSpex do
   alias ScenicMcp.{Probes, Query}
 
   setup_all do
-    scratch = start!()
+    scratch = start!(:list)
     path = ScratchRepo.path(scratch, "lib/calc.ex")
     File.write!(path, String.replace(File.read!(path), "line 20\n", "line twenty\n"))
     {:ok, scratch: scratch}

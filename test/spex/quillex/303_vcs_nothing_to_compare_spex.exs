@@ -50,7 +50,9 @@ defmodule Quillex.VcsNothingToCompareSpex do
         use_project(context.fresh.path)
         enter_branches!()
         assert VcsStore.get_state().comparison.base == nil
-        assert Enum.join(header(), " ") =~ "No base chosen. Pick what to compare against."
+        assert sentence() =~ "No base chosen. Pick what to compare against."
+        # And the choice of one is open already.
+        await_picker!(:base)
         leave!()
         {:ok, context}
       end
@@ -61,9 +63,9 @@ defmodule Quillex.VcsNothingToCompareSpex do
         VcsStore.set_base("no-such-branch")
         settle()
         assert wait_until(fn -> rows() == [] end)
-        assert Enum.join(header(), " ") =~ "no-such-branch"
+        assert sentence() =~ "no-such-branch"
         VcsStore.set_base("main")
-        assert wait_until(fn -> row_ids() == fixture_paths() end)
+        assert wait_until(fn -> "lib/calc.ex" in row_ids() end)
         VcsStore.show(:uncommitted)
         settle()
         leave!()

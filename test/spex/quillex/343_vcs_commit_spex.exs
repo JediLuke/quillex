@@ -82,6 +82,9 @@ defmodule Quillex.VcsCommitSpex do
         assert child_state(:changes_pane).frame == layout.side_pane
         assert layout.commit_box.pin.y == layout.side_pane.pin.y + layout.side_pane.size.height
         assert root_state().keyboard_owner == :commit_box
+        # Here for this once; from now on it is one of the settings.
+        commit_section(true)
+        assert box() != nil and root_state().keyboard_owner == :commit_box
         {:ok, context}
       end
     end
@@ -141,7 +144,7 @@ defmodule Quillex.VcsCommitSpex do
         assert outcome.detail =~ "finding 30"
         assert ScratchRepo.head(context.scratch) == head
         assert box().text == "Say what changed\n\nAnd why."
-        assert listed(:staged) == ["README.md", "notes.txt"]
+        assert listed(:staged) == ["notes.txt", "README.md"]
         assert Query.text_visible?("Not committed")
         Process.sleep(500)
         Probes.take_screenshot("343_hook")
@@ -176,7 +179,7 @@ defmodule Quillex.VcsCommitSpex do
         assert listed(:unstaged) == ["same.txt"]
         assert box().text == ""
         assert box().label == "Commit"
-        assert Enum.join(header(), " ") =~ "HEAD " <> log(context, "%h")
+        assert compared() =~ "HEAD " <> log(context, "%h")
         assert Query.text_visible?("Committed")
         Process.sleep(500)
         Probes.take_screenshot("343_committed")
@@ -218,9 +221,9 @@ defmodule Quillex.VcsCommitSpex do
         {:ok, context}
       end
 
-      then_ "with everything committed the list says so, and a message can still be written",
+      then_ "with everything committed both parts are empty, and a message can still be written",
             context do
-        assert Query.text_visible?("Your files are as the last commit")
+        assert files() == [] and count(:staged) == "0" and count(:unstaged) == "0"
         assert box() != nil
         {:ok, context}
       end

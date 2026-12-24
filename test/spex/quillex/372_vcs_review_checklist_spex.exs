@@ -1,6 +1,6 @@
 defmodule Quillex.VcsReviewChecklistSpex do
   @moduledoc """
-  The review checklist is there for whoever turns it on, in the menu. Until then
+  The review checklist is there for whoever turns it on, behind the gear. Until then
   there is nothing of it: no box, no count, no row, and its keys do nothing. What
   was ticked is kept.
   """
@@ -12,27 +12,17 @@ defmodule Quillex.VcsReviewChecklistSpex do
   alias ScenicMcp.Probes
 
   setup_all do
-    {:ok, scratch: start!()}
+    {:ok, scratch: start!(:list)}
   end
 
-  @rows ~w(vcs_reviewed vcs_next_unreviewed vcs_hide_reviewed)
+  @rows ~w(vcs_reviewed vcs_next_unreviewed)
 
-  defp boxes, do: Enum.map(rows(), & &1.check) |> Enum.uniq()
-  defp said, do: Enum.join(header(), " ")
+  defp boxes, do: Enum.map(files(), & &1.check) |> Enum.uniq()
+  defp said, do: said_on_bar(:changes)
 
   defp switch(on?) do
-    if child_state(:icon_menu).active_menu == nil, do: open_menu()
-    click_name("icon_menu_vcs_vcs_review_checklist")
-    assert wait_until(fn -> VcsStore.get_state().view.checklist? == on? end)
-    settle()
-    # It is a switch, and the menu stays for the next.
-    assert child_state(:icon_menu).active_menu == :vcs
-  end
-
-  defp close_the_menu do
-    Probes.send_keys("escape", [])
-    assert wait_until(fn -> child_state(:icon_menu).active_menu == nil end)
-    settle()
+    setting("checklist")
+    assert VcsStore.get_state().view.checklist? == on?
   end
 
   spex "The review checklist" do
@@ -41,7 +31,7 @@ defmodule Quillex.VcsReviewChecklistSpex do
         enter_branches!()
         assert row_ids() == fixture_paths()
         assert boxes() == [nil]
-        refute said() =~ "reviewed"
+        assert said() == ["6"]
         for id <- @rows, do: assert(menu_item(:vcs, id) == nil)
         {:ok, context}
       end
@@ -64,11 +54,10 @@ defmodule Quillex.VcsReviewChecklistSpex do
       then_ "there are boxes, the count, and the rows", context do
         switch(true)
         assert boxes() == [false]
-        assert said() =~ "0 of 6 reviewed"
+        assert Enum.any?(child_state(:changes_pane).header.settings, &(&1.id == :hide_reviewed))
         for id <- @rows, do: assert(menu_item(:vcs, id) != nil)
-        close_the_menu()
         click_name("row_pane_check_notes.txt")
-        assert wait_until(fn -> row("notes.txt").check == true end)
+        assert wait_until(fn -> said() == ["6", "· 1 reviewed"] end)
         settle()
         {:ok, context}
       end
@@ -84,7 +73,6 @@ defmodule Quillex.VcsReviewChecklistSpex do
         VcsStore.set_view(:hide_reviewed?, false)
         settle()
         assert row("notes.txt").check == true
-        close_the_menu()
         leave!()
         {:ok, context}
       end

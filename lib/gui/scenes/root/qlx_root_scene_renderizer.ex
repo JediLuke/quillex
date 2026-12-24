@@ -343,9 +343,14 @@ defmodule Quillex.RootScene.Renderizer do
     )
   end
 
-  @doc "Is there a box to commit from, at the foot of the list of changes?"
+  @doc """
+  Is there a box to commit from, at the foot of the list of changes? Only when it is
+  one of the user's settings, or was asked for once.
+  """
   def commit_box?(state),
-    do: state.side_mode == :changes and state.vcs.active? and state.vcs.staging != nil
+    do:
+      state.side_mode == :changes and state.vcs.active? and state.vcs.staging != nil and
+        (state.vcs.view.commit? or state.commit_once?)
 
   @doc "Is the panel of a bisect there, over the list of changes?"
   def bisect_pane?(state),
@@ -894,7 +899,7 @@ defmodule Quillex.RootScene.Renderizer do
       theme =
         case state.side_mode do
           :search -> search_pane_theme(state)
-          :changes -> changes_pane_theme(state)
+          :changes -> changes_list_theme(state)
           :files -> file_nav_theme(state)
         end
 
@@ -1132,7 +1137,7 @@ defmodule Quillex.RootScene.Renderizer do
         id: :changes_pane,
         frame: frame,
         model: changes_pane_model(state),
-        theme: changes_pane_theme(state),
+        theme: changes_list_theme(state),
         focused: state.keyboard_owner == :side_pane,
         filter_text: state.vcs.view.filter
       },
@@ -1197,6 +1202,7 @@ defmodule Quillex.RootScene.Renderizer do
       columns: sidebar_columns(state),
       now: DateTime.utc_now(),
       tree: state.tree,
+      option_width: scaled(130, state),
       open: open_file(state)
     )
   end
@@ -1226,7 +1232,7 @@ defmodule Quillex.RootScene.Renderizer do
 
   # The font is monospaced: every character is 0.6 of its size.
   defp sidebar_columns(state) do
-    theme = changes_pane_theme(state)
+    theme = changes_list_theme(state)
     trunc((state.file_nav_width - 2 * theme.padding) / (theme.small_font_size * 0.6))
   end
 
@@ -1295,7 +1301,8 @@ defmodule Quillex.RootScene.Renderizer do
     })
   end
 
-  defp file_nav_theme(state),
+  @doc "What the file navigator is drawn with."
+  def file_nav_theme(state),
     do: SideNavThemes.for_editor(scaled(24, state), palette(state))
 
   defp search_pane_theme(state) do
@@ -1332,6 +1339,26 @@ defmodule Quillex.RootScene.Renderizer do
       Map.take(search, [:font, :font_size, :small_font_size, :row_height, :field_height])
     )
     |> Map.merge(%{indent: 16, padding: 8})
+  end
+
+  # What is over the rows is the search pane's, and the rows are the navigator's.
+  defp changes_list_theme(state) do
+    nav = file_nav_theme(state)
+
+    state
+    |> changes_pane_theme()
+    |> Map.merge(%{
+      row_height: nav.item_height,
+      indent: nav.indent,
+      row_padding: nav.padding_left,
+      chevron: nav.chevron_size + nav.chevron_margin,
+      badges: :column,
+      branch_text: nav.text,
+      row_hover: nav.hover_bg,
+      row_selected: nav.active_bg,
+      selected_bar: nav.active_bar,
+      row_cursor: nav.focus_ring
+    })
   end
 
   @side_panes [:file_nav, :project_search_pane, :changes_pane]
@@ -1391,7 +1418,7 @@ defmodule Quillex.RootScene.Renderizer do
   end
 
   defp file_nav_pill_at(_state, nil), do: nil
-  defp file_nav_pill_at(%{project_search_settings_open?: true}, _frame), do: nil
+  defp file_nav_pill_at(%{side_settings_open?: true}, _frame), do: nil
 
   defp file_nav_pill_at(_state, frame),
     do: {frame.pin.x + frame.size.width, pill_height(frame)}
@@ -1879,8 +1906,6 @@ defmodule Quillex.RootScene.Renderizer do
     ignore: "Whitespace is ignored completely, even where it was added or removed inside a line."
   }
 
-  @sorts [path: "Path", name: "Name", status: "Kind of change", most_changed: "Most changed"]
-
   @vcs_moves [:vcs_next_change, :vcs_previous_change, :vcs_next_file, :vcs_previous_file]
 
   @doc """
@@ -1946,27 +1971,6 @@ defmodule Quillex.RootScene.Renderizer do
               checked?: vcs.options.collapse_unchanged,
               tooltip: "Hide long runs of lines that are the same. A click shows them again."
             },
-            %Select{
-              id: "vcs_sort",
-              label: "Sorted by",
-              value: vcs.view.sort,
-              options: @sorts,
-              option_width: scaled(130, state),
-              closed_caret: :left,
-              tooltip: "The order of the files, which going to the next one follows."
-            },
-            %Toggle{
-              id: "vcs_include_untracked",
-              label: "Include untracked files",
-              checked?: vcs.options.include_untracked,
-              tooltip: "List files that are not under version control yet."
-            },
-            %Toggle{
-              id: "vcs_review_checklist",
-              label: "Review checklist",
-              checked?: vcs.view.checklist?,
-              tooltip: "A box beside each file, to tick what you have been through."
-            },
             %Divider{id: "vcs_move_divider"}
           ] ++
           for id <- @vcs_moves do
@@ -2013,12 +2017,6 @@ defmodule Quillex.RootScene.Renderizer do
       %Item{
         command_item(:vcs_next_unreviewed)
         | enabled?: vcs.active? and vcs.changes != []
-      },
-      %Toggle{
-        id: "vcs_hide_reviewed",
-        label: "Hide reviewed files",
-        checked?: vcs.view.hide_reviewed?,
-        tooltip: "List only the files you have not ticked, or that have changed since."
       }
     ]
   end
