@@ -17,7 +17,7 @@ defmodule Quillex.VCS do
   See `docs/version-control/ARCHITECTURE.md`, section 3.
   """
 
-  alias Quillex.VCS.{Change, Discard, Error, Part, Ref, Repo, Revision, Status}
+  alias Quillex.VCS.{Blame, Change, Discard, Error, Part, Ref, Repo, Revision, Status}
 
   @type repo :: Repo.t()
   @type revspec :: String.t()
@@ -87,6 +87,19 @@ defmodule Quillex.VCS do
   @callback file_size(repo(), {:rev, revspec()} | :index, path :: binary()) ::
               {:ok, non_neg_integer()} | {:error, :absent} | error()
 
+  @doc """
+  Who last changed each line of a file as it is in a revision, for a repository
+  with the `:blame` capability. `ignore_whitespace: true` looks past changes of
+  spaces, `follow_moves: true` past lines that were moved or copied.
+  """
+  @callback blame(repo(), revspec(), path :: binary(),
+              ignore_whitespace: boolean(),
+              follow_moves: boolean()
+            ) :: {:ok, Blame.t()} | {:error, :absent} | error()
+
+  @doc "A cheap term that differs when `c:blame/4` may answer otherwise than it did."
+  @callback blame_fingerprint(repo()) :: term()
+
   @doc "A cheap term that differs once the repository has moved. Starts no process."
   @callback fingerprint(repo()) :: term()
 
@@ -117,7 +130,9 @@ defmodule Quillex.VCS do
   @doc "The message of the last commit."
   @callback last_message(repo()) :: {:ok, String.t()} | error()
 
-  @optional_callbacks stage: 2,
+  @optional_callbacks blame: 4,
+                      blame_fingerprint: 1,
+                      stage: 2,
                       unstage: 2,
                       discard: 2,
                       undo_discard: 2,

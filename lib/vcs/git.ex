@@ -12,7 +12,7 @@ defmodule Quillex.VCS.Git do
 
   alias Quillex.Diff.Options
   alias Quillex.VCS.{Change, Error, Ref, Repo, Revision, Status}
-  alias Quillex.VCS.Git.{DiffArgs, Exec, Write}
+  alias Quillex.VCS.Git.{Blame, DiffArgs, Exec, Write}
 
   # Reading a large working copy is allowed longer than a lookup.
   @changes_timeout_ms 30_000
@@ -45,7 +45,7 @@ defmodule Quillex.VCS.Git do
   end
 
   @impl true
-  def capabilities(%Repo{}), do: MapSet.new([:staging])
+  def capabilities(%Repo{}), do: MapSet.new([:staging, :blame])
 
   @impl true
   defdelegate stage(repo, what), to: Write
@@ -557,6 +557,18 @@ defmodule Quillex.VCS.Git do
   def read_file(%Repo{} = repo, side, path) do
     cat_file(repo, ["blob"], side, path)
   end
+
+  @impl true
+  def blame(%Repo{} = repo, revspec, path, opts) do
+    # Asked for first: git has no exit status for a file that is not there.
+    with {:ok, _size} <- file_size(repo, {:rev, revspec}, path),
+         {:ok, id} <-
+           rev_parse(repo.root, ["--verify", "--end-of-options", revspec <> "^{commit}"]),
+         do: Blame.run(repo, id, path, opts)
+  end
+
+  @impl true
+  defdelegate blame_fingerprint(repo), to: Blame, as: :fingerprint
 
   @impl true
   def file_size(%Repo{} = repo, side, path) do
