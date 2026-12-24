@@ -263,6 +263,43 @@ defmodule Quillex.Commands do
       description: "Compare what was compared before the commit was shown."
     },
     %{
+      id: :vcs_bisect,
+      label: "Bisect…",
+      shortcut: nil,
+      menu: :vcs,
+      description:
+        "Find the commit that broke something, in a copy of the repository beside it: " <>
+          "your files stay as they are."
+    },
+    %{
+      id: :vcs_bisect_good,
+      label: "Good: It Works Here",
+      shortcut: "Mod+Alt+G",
+      menu: :vcs,
+      description: "Of the commit a bisect is at: it is not broken yet."
+    },
+    %{
+      id: :vcs_bisect_bad,
+      label: "Bad: It Is Broken Here",
+      shortcut: "Mod+Alt+X",
+      menu: :vcs,
+      description: "Of the commit a bisect is at: it is broken already."
+    },
+    %{
+      id: :vcs_bisect_skip,
+      label: "Skip This Commit",
+      shortcut: "Mod+Alt+J",
+      menu: :vcs,
+      description: "Of the commit a bisect is at: it cannot be judged."
+    },
+    %{
+      id: :vcs_bisect_undo,
+      label: "Undo Last Answer",
+      shortcut: "Mod+Alt+Z",
+      menu: :vcs,
+      description: "Take back the last answer in a bisect."
+    },
+    %{
       id: :vcs_revert_change,
       label: "Revert This Change",
       shortcut: "Mod+Alt+R",

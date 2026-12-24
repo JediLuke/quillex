@@ -47,6 +47,8 @@ defmodule Quillex.RadixCache.Supervisor do
       {Quillex.RadixCache.VcsStore, []},
       # Follows VcsStore and the main pane, and drives the base pane.
       {Quillex.RadixCache.DiffStore, []},
+      # Follows VcsStore, and says what is compared while a bisect is going on.
+      {Quillex.RadixCache.BisectStore, []},
       # Follows both, and a pane while blame is shown in it.
       {Quillex.RadixCache.BlameStore, []}
     ]

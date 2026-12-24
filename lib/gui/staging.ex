@@ -102,6 +102,15 @@ defmodule Quillex.GUI.Staging do
        "You are asked once for each repository."}
   end
 
+  @doc "The same question, for somebody who begins a bisect."
+  def bisect_trust_question(root) do
+    {title, message} = trust_question(root)
+
+    {title,
+     "A bisect is made in a copy of the repository beside it. It asks for no more than this:\n\n" <>
+       message}
+  end
+
   defp name(path), do: path |> Path.basename() |> shown()
 
   defp shown(text),

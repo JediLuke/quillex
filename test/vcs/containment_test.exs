@@ -23,6 +23,15 @@ defmodule Quillex.VCS.ContainmentTest do
     assert offenders == [@exec]
   end
 
+  test "a command line of the user's is run by one module, for one caller" do
+    naming = fn text ->
+      for file <- Path.wildcard("lib/**/*.ex"), File.read!(file) =~ text, do: file
+    end
+
+    assert naming.(~r/UserCommand\.run\(/) == ["lib/gui/radix_cache/bisect_store.ex"]
+    assert naming.(~r/find_executable\("sh"\)/) == ["lib/utils/user_command.ex", @exec]
+  end
+
   test "git's vocabulary stays under Quillex.VCS.Git and the engine that uses it" do
     allowed = Path.wildcard("lib/vcs/git/*.ex") ++ ["lib/vcs/git.ex", "lib/vcs/vcs.ex"]
     # The engine, and the boundary declaration that exports the call counter.

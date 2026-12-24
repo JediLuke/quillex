@@ -59,6 +59,9 @@ defmodule Quillex.TestHelpers.ScratchRepo do
     :ok
   end
 
+  @doc "Delete the folder this run keeps its copies for bisecting in, and the logs."
+  def cleanup_bisects, do: cleanup(Application.fetch_env!(:quillex, :bisect_folder))
+
   @doc "The absolute path of a file in the repository."
   def path(%__MODULE__{path: root}, relative), do: Path.join(root, relative)
 

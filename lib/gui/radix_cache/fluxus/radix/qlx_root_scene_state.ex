@@ -58,6 +58,8 @@ defmodule Quillex.RootScene.State do
             # Version control: VcsStore's snapshot. The mode is on when
             # `vcs.active?`, whatever the sidebar shows.
             vcs: Quillex.RadixCache.VcsStore.initial(),
+            # The search for a bad commit: BisectStore's snapshot.
+            bisect: Quillex.RadixCache.BisectStore.initial(),
             # Entering the mode gives the keyboard to the list, which is there
             # only once ViewStore has answered.
             changes_take_keyboard?: false,
@@ -87,11 +89,13 @@ defmodule Quillex.RootScene.State do
             # The "Compare against" dialog while it is open: what
             # Quillex.GUI.BasePickerModel.new/0 gives, and who had the keyboard
             # (`back_to`). `base_asked` is the lack of a base it has opened
-            # for by itself: once is enough.
+            # for by itself: once is enough. The questions before a bisect, and
+            # before a command of the user's answers in it, are asked in it too.
             vcs_picker: nil,
             base_asked: nil,
             # The question that is up about writing to the repository, and who had
-            # the keyboard: %{about: :trust | {:discard, what}, back_to:} or nil.
+            # the keyboard: %{about: :trust | :bisect_trust | {:discard, what} |
+            # {:bisect_run, command, prepare}, back_to:} or nil.
             vcs_prompt: nil,
             # Asked to go to the commit box, which the comparison on its way has.
             commit_due?: false,

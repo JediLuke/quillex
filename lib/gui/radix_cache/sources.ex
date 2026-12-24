@@ -36,6 +36,9 @@ defmodule Quillex.RadixCache.Sources do
   @doc "Who last changed a pane's lines (`Quillex.RadixCache.BlameStore`); nil when not asked."
   def annotations(pane_id) when is_atom(pane_id), do: :"radix_annotations_#{pane_id}"
 
+  @doc "The search for the commit that broke something (`Quillex.RadixCache.BisectStore`)."
+  def bisect, do: :radix_bisect
+
   @doc "Where in the whole file on show its changes are; nil when no diff is on show."
   def overview, do: :radix_diff_overview
 

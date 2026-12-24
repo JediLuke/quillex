@@ -147,4 +147,32 @@ defmodule Quillex.GUI.BasePickerModelTest do
     error = %Quillex.VCS.Error{kind: :failed, message: "git said no", detail: ""}
     assert build(vcs({:error, error})).empty.text == "git said no"
   end
+
+  describe "the two ends of a bisect" do
+    test "the broken one is the last commit unless something else is said" do
+      model = Model.build(loaded(), Model.new(:bad), now: @now)
+      assert [:suggested, {:suggested, "HEAD"}, :branch | _] = ids(model)
+      assert model.selected_id == {:suggested, "HEAD"}
+      assert hd(model.header.lines).text =~ "broken"
+    end
+
+    test "the good one is the newest tag, then where the branch started; and what was said is there" do
+      picker = Map.put(Model.new(:good), :bad, "HEAD")
+      model = Model.build(loaded(), picker, now: @now)
+
+      assert [:suggested, {:suggested, "v1.0"}, {:suggested, "main"}, {:suggested, "half"} | _] =
+               ids(model)
+
+      assert model.selected_id == {:suggested, "v1.0"}
+      assert Model.revision(loaded(), {:suggested, "v1.0"}) == "v1.0"
+      line = Enum.find(model.header.lines, &(&1.id == :bad))
+      assert line.text =~ "HEAD"
+    end
+
+    test "why it cannot be is said until something else is asked" do
+      picker = Map.put(Model.new(:good), :bad, "HEAD")
+      model = Model.build(loaded(), picker, now: @now, refused: "They are the same commit")
+      assert %{tone: :warning} = Enum.find(model.header.lines, &(&1.text =~ "the same commit"))
+    end
+  end
 end

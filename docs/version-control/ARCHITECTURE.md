@@ -160,7 +160,14 @@ defmodule Quillex.VCS do
   @callback saved(repo, Discard.t()) :: {:ok, binary} | error
   @callback commit(repo, message, amend: boolean) :: {:ok, Revision.t()} | error
   @callback last_message(repo) :: {:ok, String.t()} | error
-  @callback bisect_*(...)                                     # :bisect
+  @callback bisect(repo) :: {:ok, Bisect.t() | nil} | error   # :bisect, as all below
+  @callback bisect_range(repo, bad, good) :: {:ok, Bisect.range()} | error   # writes nothing
+  @callback bisect_start(repo, range) :: {:ok, Bisect.t()} | error
+  @callback bisect_resume(repo) :: {:ok, Bisect.t()} | error
+  @callback bisect_mark(repo, id, :good | :bad | :skip) :: {:ok, Bisect.t()} | error
+  @callback bisect_undo(repo) :: {:ok, Bisect.t()} | error
+  @callback bisect_stop(repo) :: {:ok, Path.t()} | error      # where the log is kept
+  @callback bisect_log(Bisect.t()) :: String.t()
 end
 ```
 
@@ -484,10 +491,11 @@ Quillex.RadixCache.Supervisor
  ├ PaneStore(:base), HighlightStore(:base)
  ├ VcsStore
  ├ DiffStore            # after VcsStore and both PaneStores: it subscribes to their sources
- └ BlameStore           # after DiffStore, for the same reason
+ ├ BlameStore           # after DiffStore, for the same reason
+ └ BisectStore          # after VcsStore: it subscribes to its source
 ```
 
-All three new stores start idle and do nothing until `VcsStore.enter/0`.
+All four new stores start idle and do nothing until `VcsStore.enter/0`.
 
 ### 5.6 `BlameStore` — `:radix_annotations_main`, `:radix_annotations_base`
 
@@ -523,6 +531,27 @@ comparison in which the file is the same change, and clears without being told. 
 git's blob id, computed here from what is on disk; so with `core.autocrlf`, a `clean`
 filter or a SHA-256 repository a tick is lost when the file is staged. 5,000 are kept,
 the oldest go first. `VcsStore` writes them; a list on its way is made again.
+
+### 5.8 `BisectStore` — `:radix_bisect`
+
+- **Git has the state.** `Quillex.VCS.Git.Bisect` reads it from the copy's own
+  `git bisect log`, each time. The store can crash and the editor be closed; neither
+  loses an answer.
+- **The copy** is a worktree at `<cache>/bisect/<name>-<hash of the common git dir>`, one
+  for each repository. It is made with `--no-checkout` and bisected with
+  `--no-checkout`, and the store then checks out the commit in question, detached. So
+  an answer is written before a file moves, and one interrupted in between goes on.
+  Undo is `git bisect replay` of the log without its last answer; both ends have to be
+  in the log's `git bisect start` line, or `--no-checkout` is forgotten.
+- **One thing at a time.** What is asked for while something is done is dropped, for an
+  answer is about the commit on show; `mark/3` names it, and refuses another.
+- **What is compared** goes through `VcsStore.follow_step/1`, which keeps what was
+  compared before the first step for when the bisect is over.
+- **A command of the user's** runs in `Quillex.UserCommand`, the only module for it, and
+  only `BisectStore` may call that (a test holds it to this). It is a process group:
+  when whoever asked goes, all it started is killed. The store waits for that before
+  the copy is deleted. The last 200 kB of output are in the tab, renewed at most every
+  200 ms; no command, no timer.
 
 ## 6. RootScene's part
 
@@ -881,11 +910,12 @@ a number to be quietly changed.
 | Discard a change or file | uncommitted work | a copy is stored before every discard (mechanism in `GIT_MECHANICS.md`); Version Control ▸ Recover Discarded… |
 | Commit | nothing | Amend, or the reflog |
 | Amend | the previous commit object (still in the reflog) | shown in the confirmation: "the previous commit stays recoverable as a4465ae" |
-| Bisect in a separate copy | nothing; the user's files do not move | remove the copy |
-| Bisect in this folder | nothing if clean; refused when not clean | `bisect reset` |
+| Bisect, in a separate copy | nothing of the user's; edits made to tracked files *in the copy*, at the next step | the log is kept |
+| A command run at each step | whatever that command does outside the copy | shown in full, and agreed to each time |
 | Branch delete, reset, rebase, force-push (phase 5+) | commits | each gets its own design before it is built; none is in phases 1–4 |
 
-Quillex never passes `--force`, never deletes a lock file, never runs `gc` or
+Quillex never passes `--force` but for the copy it bisects in, which is its own
+(`worktree add`, `checkout` and `worktree remove` there), never deletes a lock file, never runs `gc` or
 `prune`, and never writes git config.
 
 **Part of a file.** `Quillex.Diff.Partial.take/4` works out, in bytes, what the

@@ -559,59 +559,63 @@ mode is on):
 
 ## 11. Bisect (phase 4)
 
-The journey, as a panel that takes over the sidebar while a bisect is running:
+The journey, as a panel over the list of changes, in the upper half of the sidebar,
+for as long as a bisect goes on:
 
 ```
 ┌──────────────────────────────────────┐
-│ BISECT                    step 3 of ~7│
-│ Finding the commit that broke it     │
-│                                      │
-│ good  v1.0.0   ●───○───○───◉───○───● │  bad  HEAD
-│                      testing: 75b702d │
-│ "Re-pin spex to its rewritten commit" │
-│ 41 commits left · about 5 more steps  │
-│                                      │
-│ In a separate copy: your files are   │
-│ not being changed.   [Open copy]     │
-│                                      │
-│ [ Good ]   [ Bad ]   [ Skip ]        │
-│ [ Undo last answer ]                 │
-│                                      │
-│ ▸ Run a command at each step…        │
-│ ▸ History (2 answers)                │
-│                                      │
-│ [ Stop bisecting ]                   │
+│ Bisect, step 3                     × │
+│ cad5d34 Settle before it is drawn    │
+│ 6 commits it can be, about 3 steps   │
+│ …quillex/bisect/project-6bc10ecfa713 │   a click copies the whole path
+│ [Good] [Bad] [Skip] [Undo] [Run…]    │
+│ [Stop]                               │
+├──────────────────────────────────────┤
+│ Tests for two panes             bad  │
+│ 9bb300b · Chris · 3 days ago         │
+│●Settle before it is drawn   testing  │
+│ cad5d34 · Ann Archer · 5 days ago    │
+│ Typing goes to one process  skipped  │
+│ …                                    │
+├──────────────────────────────────────┤
+│ cad5d34  vs  cad5d34^              × │
+│ M pane.ex                       +11  │
 └──────────────────────────────────────┘
 ```
 
-1. **Start.** Version Control ▸ Bisect… opens a dialog: pick a *bad* revision
-   (default HEAD) and a *good* one (the picker of section 5), and where to do
-   it.
-2. **Where.** Two choices, the first the default: **"In a separate copy
-   (recommended): your files do not move"** uses a temporary `git worktree`;
-   **"In this folder: faster, but your files change at every step"** uses the
-   real checkout. The one-sentence explanations are those quoted. The second
-   requires every buffer saved and no uncommitted changes, and says which files
-   are in the way. Measured cost of preparing a separate copy of Quillex itself
-   is in `prototypes/GIT_MECHANICS.md`.
-3. **Each step** shows the commit under test, how many remain and roughly how
-   many steps. The user tests however they like and answers Good, Bad or Skip.
-   **Undo last answer** rewinds one step (by replaying the bisect log without
-   its last line).
-4. **Automatic.** "Run a command at each step" takes a command line, shows it
-   in full, and asks once for consent ("This runs `mix test test/foo_test.exs`
-   in the copy at each step"). Output streams to a read-only buffer; Stop
-   cancels. Exit codes follow git's contract: 0 good, 125 skip, 1–127 bad,
-   anything else stops.
-5. **The culprit.** When found, the panel shows the commit, and the mode's
-   comparison becomes `culprit^` → `culprit`: the sidebar lists the files it
-   changed and the diff is open. That is the payoff, one click from the answer
-   to the cause.
-6. **Leaving.** Stop bisecting resets the bisect and, for a separate copy,
-   removes it. Closing Quillex mid-bisect leaves git's own state in place; on
-   the next start the menu row reads "Resume Bisect (step 3)". A bisect begun
-   in a terminal is detected the same way and can be continued or stopped from
-   the panel.
+1. **Start.** Version Control ▸ Bisect… asks for a *bad* revision (HEAD is
+   suggested) and then a *good* one (the newest tag is), with the picker of
+   section 5. If the good one is not an ancestor of the bad one, or they are the
+   same, or the wrong way round, that is said in the dialog, which stays open.
+2. **Where.** In a separate copy, a `git worktree` in the cache folder: the user's
+   files do not move, and may have edits. The second choice this section once had,
+   "in this folder", is not built.
+3. **Each step** compares the commit in question with the one before it, at the first
+   change of its first file. The user tests in the copy however they like and answers
+   Good, Bad or Skip: by the buttons, by `g`, `b`, `s` in the panel, or from anywhere
+   with `Mod+Alt+G`, `X`, `J`. **Undo** (`u`, `Mod+Alt+Z`) takes back the last answer,
+   as often as there are any. What a test changed in tracked files of the copy is
+   thrown away at the next step; untracked files, such as a build, stay. Any other
+   commit in the list can be looked at meanwhile.
+4. **Automatic.** "Run…" asks for a command, then for one to prepare each commit
+   with, which may be empty, and shows both in full with the folder they will run in.
+   That is agreed to each time, and Cancel is the default. The output goes to a
+   read-only tab as it comes; Cancel Run stops the command and all it started. Exit
+   status 0 is good, 125 is a skip, any other up to 125 is bad. 126 and 127 (it could
+   not be run) and 128 and up (it was killed) say nothing about the commit: the run ends
+   there and the bisect waits. `git bisect run` takes 126 and 127 for bad, and so
+   blames a commit for a typing mistake. A commit that cannot be prepared is skipped.
+   There is no time limit. `QUILLEX_PROJECT` is the user's own folder, for a command
+   that wants something from it.
+5. **The culprit.** When it is found the panel names it, its comparison with the commit
+   before it is open, and Copy Id copies its id. If only skipped commits are left,
+   they are named as what it can be.
+6. **Leaving.** Stop ends the bisect, deletes the copy, and compares again what was
+   compared before. The log is kept, for `git bisect replay`, and the status line says
+   where. Leaving the mode, or closing Quillex, stops a command but not the bisect: on
+   entering again the panel offers Resume and Stop, and the menu says "Resume Bisect
+   (step 3)…". A bisect begun in a terminal, in the user's own folder, is shown as it
+   goes on and cannot be answered or stopped here: it is the terminal's.
 
 ## 12. Shortcuts
 
@@ -628,6 +632,7 @@ Only the first is live outside the mode.
 | `Escape` (changes list focused) | Leave the mode | 1 |
 | `Mod+Alt+S` / `Mod+Alt+U` / `Mod+Alt+K` | Stage / unstage / discard (with `Mod` for the same reason) | 2 |
 | `Mod+Alt+C` | Go to the commit message | 2 |
+| `Mod+Alt+G` / `Mod+Alt+X` / `Mod+Alt+J` / `Mod+Alt+Z` | In a bisect: good / bad / skip / undo the last answer. In its panel also `g`, `b`, `s`, `u` | 4 |
 | `Mod+Enter` (in the commit box) | Commit | 2 |
 
 All are registered in `Quillex.Commands`, so they appear in the menu and in

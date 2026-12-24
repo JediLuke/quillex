@@ -1,8 +1,8 @@
 defmodule Quillex.GUI.BasePickerModel do
   @moduledoc """
   What the dialog that asks for one side of the comparison shows, the base
-  ("Compare against") or the target ("Show the changes in"): the model `ScenicWidgets.RowPane`
-  draws, made of a `Quillex.RadixCache.VcsStore` snapshot (whose `refs` are the
+  ("Compare against") or the target ("Show the changes in"), or for one end of a
+  bisect, `:bad` or `:good`: the model `ScenicWidgets.RowPane` draws, made of a `Quillex.RadixCache.VcsStore` snapshot (whose `refs` are the
   names git knows) and the picker's own state. Pure.
 
   A section's row has its kind as its id: `:suggested`, `:branch`, `:remote` or
@@ -18,10 +18,10 @@ defmodule Quillex.GUI.BasePickerModel do
   @working_copy "Working copy"
 
   @doc """
-  The picker as it opens, for `:base` or `:target`. `trying` is the revision
-  that was typed and is being looked up.
+  The picker as it opens. `trying` is the revision that was typed and is being
+  looked up. For `:good` the scene puts the one that was chosen first at `:bad`.
   """
-  def new(side) when side in [:base, :target],
+  def new(side) when side in [:base, :target, :bad, :good],
     do: %{side: side, filter: "", collapsed: MapSet.new(), trying: nil}
 
   @doc "Shut a section, or open it."
@@ -38,9 +38,12 @@ defmodule Quillex.GUI.BasePickerModel do
   def revision(%{refs: {:ok, %{refs: refs}}}, {_section, shown}),
     do: Enum.find(refs, &(printable(&1.name) == shown)).name
 
-  @doc "`:now` is what the ages are counted from."
+  @doc """
+  `:now` is what the ages are counted from, `:refused` why a bisect could not
+  begin with what was chosen last.
+  """
   def build(vcs, picker, opts) do
-    in_use = shown_name(Map.fetch!(vcs.comparison, picker.side))
+    in_use = in_use(vcs, picker.side)
     rows = rows(vcs, picker, in_use, Keyword.fetch!(opts, :now))
 
     %{
@@ -48,10 +51,9 @@ defmodule Quillex.GUI.BasePickerModel do
       selected_id: selected(rows, picker, in_use),
       busy?: false,
       header: %{
-        lines: [
-          %{text: title(picker.side), tone: :heading, id: nil},
-          advice(vcs.refused, picker)
-        ],
+        lines:
+          [%{text: title(picker.side), tone: :heading, id: nil}] ++
+            said_before(picker) ++ advice(vcs.refused, opts[:refused], picker),
         close?: true,
         filter: %{placeholder: "filter, or a revision…"},
         buttons: []
@@ -62,6 +64,24 @@ defmodule Quillex.GUI.BasePickerModel do
 
   defp title(:base), do: "Compare against"
   defp title(:target), do: "Show the changes in"
+  defp title(:bad), do: "Bisect: a commit that is broken"
+  defp title(:good), do: "Bisect: an older commit that was good"
+
+  defp in_use(vcs, side) when side in [:base, :target],
+    do: shown_name(Map.fetch!(vcs.comparison, side))
+
+  defp in_use(_vcs, _end_of_a_bisect), do: nil
+
+  # A click on it asks for it again.
+  defp said_before(%{side: :good, bad: bad}),
+    do: [%{text: "Broken in #{printable(bad)}. Change…", tone: :text, id: :bad}]
+
+  defp said_before(_picker), do: []
+
+  defp advice(_refused, message, _picker) when is_binary(message),
+    do: [%{text: message, tone: :warning, id: nil}]
+
+  defp advice(refused, nil, picker), do: [advice(refused, picker)]
 
   # Until something else is typed, that this was not a revision.
   defp advice(%{side: side, revspec: typed, message: message}, %{side: side, filter: filter}) do
@@ -126,6 +146,26 @@ defmodule Quillex.GUI.BasePickerModel do
   end
 
   defp named_rows(_no_names, _picker, _in_use, _wanted, _now), do: []
+
+  defp section_rows(:suggested, :bad, _names, in_use, _now),
+    do: [row({:suggested, "HEAD"}, "HEAD", ["the last commit"], in_use == "HEAD")]
+
+  # The newest tag has been in somebody's hands. It can be on another branch;
+  # then that is said when it is chosen.
+  defp section_rows(:suggested, :good, %{refs: refs} = names, in_use, now) do
+    tags =
+      refs
+      |> Enum.filter(&(&1.kind == :tag))
+      |> Enum.sort_by(& &1.committed_at, {:desc, DateTime})
+      |> Enum.take(1)
+      |> Enum.map(fn ref ->
+        notes = ["the newest tag", ChangesPaneModel.age(ref.committed_at, now)]
+        name_row(:suggested, ref, notes, in_use)
+      end)
+
+    contained = section_rows(:suggested, :base, names, in_use, now)
+    tags ++ Enum.reject(contained, &(&1.id == {:suggested, "HEAD"}))
+  end
 
   defp section_rows(:suggested, :target, _names, in_use, _now) do
     for {name, note} <- [

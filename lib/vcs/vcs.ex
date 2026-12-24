@@ -11,13 +11,14 @@ defmodule Quillex.VCS do
   buffer or on disk. `:index` is what the next commit will hold, in a system
   that has such a thing (the `:staging` capability).
 
-  What writes is called from one place, `Quillex.RadixCache.VcsStore`, which
-  lets one write finish before the next begins.
+  What writes to the repository is called from one place, `Quillex.RadixCache.VcsStore`,
+  which lets one write finish before the next begins. A bisect writes to a copy of
+  its own, and is called from `Quillex.RadixCache.BisectStore`, which does the same.
 
   See `docs/version-control/ARCHITECTURE.md`, section 3.
   """
 
-  alias Quillex.VCS.{Blame, Change, Discard, Error, Part, Ref, Repo, Revision, Status}
+  alias Quillex.VCS.{Bisect, Blame, Change, Discard, Error, Part, Ref, Repo, Revision, Status}
 
   @type repo :: Repo.t()
   @type revspec :: String.t()
@@ -130,7 +131,42 @@ defmodule Quillex.VCS do
   @doc "The message of the last commit."
   @callback last_message(repo()) :: {:ok, String.t()} | error()
 
-  @optional_callbacks blame: 4,
+  # ── Finding the commit that broke something, with the `:bisect` capability ──
+
+  @doc "The search that is going on in this repository, if there is one."
+  @callback bisect(repo()) :: {:ok, Bisect.t() | nil} | error()
+
+  @doc "Can it be searched between these two? The reason why not is a sentence."
+  @callback bisect_range(repo(), bad :: revspec(), good :: revspec()) ::
+              {:ok, Bisect.range()} | error()
+
+  @doc "Begin, in a copy of the repository: the user's files stay as they are."
+  @callback bisect_start(repo(), Bisect.range()) :: {:ok, Bisect.t()} | error()
+
+  @doc "Go on with one that was interrupted, whatever it was in the middle of."
+  @callback bisect_resume(repo()) :: {:ok, Bisect.t()} | error()
+
+  @doc "Answer for the commit in question, which is named: an answer meant for another is refused."
+  @callback bisect_mark(repo(), id :: String.t(), Bisect.answer()) :: {:ok, Bisect.t()} | error()
+
+  @doc "Take back the last answer."
+  @callback bisect_undo(repo()) :: {:ok, Bisect.t()} | error()
+
+  @doc "End it, and delete the copy. Returns the file its answers are kept in."
+  @callback bisect_stop(repo()) :: {:ok, Path.t()} | error()
+
+  @doc "Its answers, as the system itself can play them again."
+  @callback bisect_log(Bisect.t()) :: String.t()
+
+  @optional_callbacks bisect: 1,
+                      bisect_range: 3,
+                      bisect_start: 2,
+                      bisect_resume: 1,
+                      bisect_mark: 3,
+                      bisect_undo: 1,
+                      bisect_stop: 1,
+                      bisect_log: 1,
+                      blame: 4,
                       blame_fingerprint: 1,
                       stage: 2,
                       unstage: 2,

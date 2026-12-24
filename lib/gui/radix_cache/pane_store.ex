@@ -111,7 +111,7 @@ defmodule Quillex.RadixCache.PaneStore do
 
   def handle_cast({:view_state, view}, %{buffer_uuid: uuid} = state)
       when not is_nil(uuid) and is_map(view) do
-    views = Map.put(state.views, uuid, Map.take(view, [:offset_x, :offset_y, :folds]))
+    views = Map.put(state.views, uuid, Map.take(view, [:offset_x, :offset_y, :top, :folds]))
     {:noreply, %{state | views: views}}
   end
 

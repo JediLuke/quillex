@@ -72,7 +72,8 @@ defmodule Quillex.VcsBlameCommitSpex do
         settle()
         show!("sub/story.txt")
         [_, _, _, last] = context.ids
-        go_to(:buffer_pane, 60)
+        # On no change of either comparison, for Back to be told from both.
+        go_to(:buffer_pane, 50)
         Probes.send_keys("b", ["ctrl", "alt"])
         await_blame!(:buffer_pane, 60, last)
         {:ok, Map.put(context, :tab, root_state().active_buf.uuid)}
@@ -108,7 +109,7 @@ defmodule Quillex.VcsBlameCommitSpex do
 
         await_split!("sub/story.txt")
         await_blame!(:buffer_pane, 60, List.last(context.ids))
-        assert working().cursor == {60, 1}
+        assert working().cursor == {50, 1}
         refute hd(header()) =~ "Back to"
         {:ok, context}
       end

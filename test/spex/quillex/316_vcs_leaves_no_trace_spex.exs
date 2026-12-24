@@ -7,7 +7,7 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
 
   import Quillex.TestHelpers.VersionControl
 
-  alias Quillex.RadixCache.{BlameStore, DiffStore, VcsStore, ViewStore}
+  alias Quillex.RadixCache.{BisectStore, BlameStore, DiffStore, VcsStore, ViewStore}
   alias Quillex.RootScene.Renderizer
   alias Quillex.TestHelpers.ScratchRepo
   alias ScenicMcp.Probes
@@ -117,7 +117,11 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
         assert row.tooltip == "Not available while comparing side by side."
         base_uuid = DiffStore.get_state().left.buffer_uuid
         assert Registry.lookup(Quillex.BufferRegistry, {base_uuid, Quillex.Buffer.Process}) != []
-        {:ok, Map.put(context, :base_uuid, base_uuid)}
+
+        # And a bisect, which is left where it is.
+        folder = start_bisect!().session.folder
+        assert Renderizer.editor_layout(root_state()).bisect_pane != nil
+        {:ok, Map.merge(context, %{base_uuid: base_uuid, bisect: folder})}
       end
 
       then_ "leaving puts everything back", context do
@@ -126,7 +130,14 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
         settle()
         assert child_state(:base_pane) == nil
 
-        for id <- [:base_header, :working_header, :overview, :margin_actions, :commit_box],
+        for id <- [
+              :base_header,
+              :working_header,
+              :overview,
+              :margin_actions,
+              :commit_box,
+              :bisect_pane
+            ],
             do: assert(Scenic.Scene.child(root_scene(), id) == {:ok, []}, "#{id}")
 
         assert wait_until(fn ->
@@ -140,7 +151,7 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
                ) == []
 
         for row <- ~w(vcs_stage vcs_unstage vcs_discard vcs_undo_discard vcs_commit
-                      vcs_reviewed vcs_next_unreviewed vcs_blame),
+                      vcs_reviewed vcs_next_unreviewed vcs_blame vcs_bisect),
             do: refute(menu_item(:vcs, row).enabled?, row)
 
         now = editor()
@@ -165,6 +176,8 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
         assert working().decorations == nil
         assert working().annotations == nil
         assert :sys.get_state(BlameStore).following == nil
+        assert %{repo: nil, job: nil, runner: nil} = :sys.get_state(BisectStore)
+        assert BisectStore.get_state().phase == :none
         {:ok, context}
       end
 
@@ -178,6 +191,17 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
         end
 
         assert wait_until(fn -> Registry.count(Quillex.BufferRegistry) == processes end)
+
+        # The bisect was there all the time, and only that.
+        assert File.dir?(context.bisect)
+        enter!()
+        assert await_bisect!(:offered).session.folder == context.bisect
+        assert list_in_place?()
+        click_name("bisect_pane_header_stop")
+        await_bisect!(:none)
+        leave!()
+        refute File.exists?(context.bisect)
+        assert ScratchRepo.git!(context.scratch, ["for-each-ref", "refs/bisect"]) == ""
         {:ok, context}
       end
     end
