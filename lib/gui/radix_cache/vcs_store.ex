@@ -36,7 +36,7 @@ defmodule Quillex.RadixCache.VcsStore do
         area: :staged | :unstaged | nil, # which of its two entries is selected
         touched: MapSet of VCS.Change keys, # changed since they were last selected
         reviews: %{VCS.Change key => :reviewed | :changed},  # ticked; and changed since
-        review_news: nil                 # what there is to say about a tick
+        review_news: nil                 # what there is to say about a tick, or a commit
             | %{id: integer, ok?: boolean, message: String.t()},
         staging: nil                     # one list of changes
             | %{index: term},            # two, see below; differs once it has moved
@@ -46,6 +46,9 @@ defmodule Quillex.RadixCache.VcsStore do
             | %{id: integer, action:, ok?: boolean, kind: nil | VCS.Error kind,
                 message: String.t(), detail: String.t()},
         undo: nil | %{label: String.t()},   # there is a discard to undo
+        blame: %{pane: nil | :main | :base,   # whose lines it is shown beside
+                 ignore_whitespace?: boolean, follow_moves?: boolean},
+        back: nil | %{commit: VCS.Blame.Commit.t()},  # it is on show; see open_commit/3
         amend: nil | :loading | %{short: String.t(), message: String.t()},
         refs: nil                        # for a picker; see load_refs/0
             | :loading
@@ -126,6 +129,8 @@ defmodule Quillex.RadixCache.VcsStore do
     outcome: nil,
     undo: nil,
     amend: nil,
+    blame: %{pane: nil, ignore_whitespace?: false, follow_moves?: false},
+    back: nil,
     refs: nil,
     refused: nil
   }
@@ -248,6 +253,26 @@ defmodule Quillex.RadixCache.VcsStore do
   def review(%Change{} = change, reviewed?) when is_boolean(reviewed?),
     do: GenServer.cast(__MODULE__, {:review, change, reviewed?})
 
+  @doc "Set one of the snapshot's `blame` fields. `Quillex.RadixCache.BlameStore` does the rest."
+  def set_blame(:pane, pane) when pane in [nil, :main, :base],
+    do: GenServer.cast(__MODULE__, {:set_blame, :pane, pane})
+
+  def set_blame(option, on?)
+      when option in [:ignore_whitespace?, :follow_moves?] and is_boolean(on?),
+      do: GenServer.cast(__MODULE__, {:set_blame, option, on?})
+
+  @doc """
+  Compare a commit with the one before it, and show `path` of it. `blame` is the
+  pane to show blame beside then. What was compared before is what `back/0` goes
+  back to, a commit at a time.
+  """
+  def open_commit(%VCS.Blame.Commit{} = commit, path, blame)
+      when is_binary(path) and blame in [nil, :main, :base],
+      do: GenServer.cast(__MODULE__, {:open_commit, commit, path, blame})
+
+  @doc "Compare again what was compared before the commit on show was opened."
+  def back, do: GenServer.cast(__MODULE__, :back)
+
   @doc """
   Show a file's comparison, by its path in the repository. nil shows none.
   Where what is staged is listed apart, `area` says which of the two.
@@ -354,6 +379,12 @@ defmodule Quillex.RadixCache.VcsStore do
        discards: [],
        amend_task: nil,
        draft: "",
+       # The commit being looked up: {commit, path, blame, task}; and what was
+       # compared before each one that was opened, the latest first.
+       opening: nil,
+       before: [],
+       # {path, area} to select once the list it is in is here.
+       select_then: nil,
        # What the running task was asked, and what the list on show answers.
        request: nil,
        answered: nil,
@@ -371,7 +402,14 @@ defmodule Quillex.RadixCache.VcsStore do
   def handle_call(
         :await_idle,
         _from,
-        %{task: nil, refs_task: nil, choice: nil, writing: nil, amend_task: nil} = state
+        %{
+          task: nil,
+          refs_task: nil,
+          choice: nil,
+          writing: nil,
+          amend_task: nil,
+          opening: nil
+        } = state
       ),
       do: {:reply, :ok, state}
 
@@ -393,8 +431,10 @@ defmodule Quillex.RadixCache.VcsStore do
       |> cancel_refs()
       |> cancel_choice()
       |> cancel_amend()
+      |> cancel_opening()
       |> cancel_poll()
       |> Map.put(:asked_for, nil)
+      |> to_the_first()
 
     {:noreply,
      state
@@ -406,12 +446,17 @@ defmodule Quillex.RadixCache.VcsStore do
        touched: MapSet.new(),
        asking: nil,
        amend: nil,
+       blame: %{state.view.blame | pane: nil},
        refs: nil,
        refused: nil
      })
      |> publish()
      |> notify_waiters()}
   end
+
+  # Whoever chooses what to compare is not on the way back from a commit any more.
+  def handle_cast({:compare, chosen}, %{before: [_ | _]} = state),
+    do: handle_cast({:compare, chosen}, forget_before(state))
 
   def handle_cast({:compare, %{mode: mode}}, state) do
     comparison = %{state.view.comparison | mode: mode}
@@ -499,7 +544,35 @@ defmodule Quillex.RadixCache.VcsStore do
     end
   end
 
+  def handle_cast({:set_blame, _field, _value}, %{view: %{active?: false}} = state),
+    do: {:noreply, state}
+
+  def handle_cast({:set_blame, field, value}, state),
+    do: {:noreply, state |> put_view(%{blame: %{state.view.blame | field => value}}) |> publish()}
+
+  def handle_cast({:open_commit, commit, path, blame}, %{view: %{active?: true}} = state) do
+    state = cancel_opening(state)
+    repo = state.view.repo
+
+    task =
+      Task.Supervisor.async_nolink(Quillex.VCS.TaskSupervisor, fn ->
+        repo.impl.resolve(repo, commit.id <> "^")
+      end)
+
+    {:noreply, %{state | opening: {commit, path, blame, task}}}
+  end
+
+  def handle_cast({:open_commit, _commit, _path, _blame}, state), do: {:noreply, state}
+
+  def handle_cast(:back, %{before: []} = state), do: {:noreply, state}
+
+  def handle_cast(:back, %{before: [last | before]} = state) do
+    state = cancel_opening(state)
+    {:noreply, %{state | before: before} |> compare_as(last) |> run()}
+  end
+
   def handle_cast({:select, path, area}, state) do
+    state = %{state | select_then: nil}
     area = if state.view.staging != nil and path != nil, do: area || :unstaged
     touched = MapSet.delete(state.view.touched, {area, path})
     view = %{selected: path, area: area, touched: touched}
@@ -631,6 +704,22 @@ defmodule Quillex.RadixCache.VcsStore do
     {:noreply, state |> publish() |> notify_waiters()}
   end
 
+  def handle_info({ref, result}, %{opening: {commit, path, blame, %Task{ref: ref}}} = state) do
+    Process.demonitor(ref, [:flush])
+    state = %{state | opening: nil}
+
+    case result do
+      {:ok, _parent} ->
+        {:noreply, state |> remember() |> compare_as(of_commit(commit, path, blame)) |> run()}
+
+      {:error, %Error{kind: :bad_revision}} ->
+        {:noreply, tell(state, nothing_before(state.view.status, commit))}
+
+      {:error, %Error{message: message}} ->
+        {:noreply, tell(state, message)}
+    end
+  end
+
   def handle_info({ref, _late_result}, state) when is_reference(ref) do
     Process.demonitor(ref, [:flush])
     {:noreply, state}
@@ -663,7 +752,77 @@ defmodule Quillex.RadixCache.VcsStore do
     {:noreply, state |> put_outcome(:commit, crash(reason)) |> publish() |> notify_waiters()}
   end
 
+  def handle_info(
+        {:DOWN, ref, :process, _pid, reason},
+        %{opening: {_commit, _path, _blame, %Task{ref: ref}}} = state
+      ),
+      do: {:noreply, tell(%{state | opening: nil}, crash(reason).message)}
+
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
+
+  # ── A commit, and the way back from it ──
+
+  defp of_commit(commit, path, blame) do
+    %{
+      base: commit.short <> "^",
+      target: commit.short,
+      mode: :direct,
+      select: {path, nil},
+      blame: blame,
+      back: %{commit: commit}
+    }
+  end
+
+  # What is compared now, for compare_as/2 to compare again.
+  defp remember(%{view: view} = state) do
+    now = %{
+      base: view.comparison.base,
+      target: view.comparison.target,
+      mode: state.mode,
+      select: {view.selected, view.area},
+      blame: view.blame.pane,
+      back: view.back
+    }
+
+    %{state | before: [now | state.before]}
+  end
+
+  # The file is chosen once the list is there: of the comparison that is still on
+  # show it would be another thing, and maybe nothing. Rows of a working copy are
+  # opened as files, so none are left of the commit's.
+  defp compare_as(state, as) do
+    comparison = %{state.view.comparison | base: as.base, target: as.target, mode: as.mode}
+    changes = if as.target == :working_copy, do: %{changes: [], totals: @no_totals}, else: %{}
+
+    %{state | mode: as.mode, select_then: as.select}
+    |> put_view(changes)
+    |> put_view(%{
+      comparison: comparison,
+      blame: %{state.view.blame | pane: as.blame},
+      back: as.back
+    })
+  end
+
+  # Left while a commit is on show, it is what the user had chosen that is
+  # compared the next time.
+  defp to_the_first(%{before: []} = state), do: state
+
+  defp to_the_first(%{before: before} = state) do
+    first = List.last(before)
+    %{state | before: []} |> compare_as(first) |> Map.put(:select_then, nil)
+  end
+
+  defp forget_before(state),
+    do: put_view(%{state | before: [], select_then: nil}, %{back: nil})
+
+  defp nothing_before(%{shallow?: true}, commit),
+    do: "What was before #{commit.short} is not in this shallow clone"
+
+  defp nothing_before(_status, commit),
+    do: "#{commit.short} is the first commit: there is nothing before it"
+
+  defp tell(state, message),
+    do: state |> put_review_news(false, message) |> publish() |> notify_waiters()
 
   # ── Writing ──
 
@@ -1057,6 +1216,12 @@ defmodule Quillex.RadixCache.VcsStore do
 
   # ── Taking the answer ──
 
+  defp put_answer(%{select_then: {path, area}} = state, {:ok, _found, _fingerprint} = answer) do
+    %{state | select_then: nil}
+    |> put_view(%{selected: path, area: area})
+    |> put_answer(answer)
+  end
+
   defp put_answer(state, {:ok, found, fingerprint}) do
     # How a line's words are marked is no part of the question.
     options = Map.delete(state.request.options, :intraline)
@@ -1164,7 +1329,13 @@ defmodule Quillex.RadixCache.VcsStore do
 
   # Options and the list's layout are the user's, not the repository's.
   defp start_over(state, folder) do
-    state = state |> cancel_task() |> cancel_refs() |> cancel_choice() |> cancel_amend()
+    state =
+      state
+      |> cancel_task()
+      |> cancel_refs()
+      |> cancel_choice()
+      |> cancel_amend()
+      |> cancel_opening()
 
     %{
       state
@@ -1174,7 +1345,9 @@ defmodule Quillex.RadixCache.VcsStore do
         fingerprint: nil,
         asked_for: nil,
         discards: [],
-        draft: ""
+        draft: "",
+        before: [],
+        select_then: nil
     }
     |> put_view(%{@initial | options: state.view.options, view: state.view.view})
   end
@@ -1229,8 +1402,22 @@ defmodule Quillex.RadixCache.VcsStore do
     %{state | amend_task: nil}
   end
 
+  defp cancel_opening(%{opening: nil} = state), do: state
+
+  defp cancel_opening(%{opening: {_commit, _path, _blame, task}} = state) do
+    Task.shutdown(task, :brutal_kill)
+    %{state | opening: nil}
+  end
+
   defp notify_waiters(
-         %{task: nil, refs_task: nil, choice: nil, writing: nil, amend_task: nil} = state
+         %{
+           task: nil,
+           refs_task: nil,
+           choice: nil,
+           writing: nil,
+           amend_task: nil,
+           opening: nil
+         } = state
        ) do
     waiters = state.waiters
     Enum.each(waiters, &GenServer.reply(&1, :ok))

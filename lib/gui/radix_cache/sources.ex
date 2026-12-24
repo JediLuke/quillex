@@ -33,6 +33,9 @@ defmodule Quillex.RadixCache.Sources do
   @doc "How a pane's lines are decorated while a diff is on show; nil when none is."
   def decorations(pane_id) when is_atom(pane_id), do: :"radix_decor_#{pane_id}"
 
+  @doc "Who last changed a pane's lines (`Quillex.RadixCache.BlameStore`); nil when not asked."
+  def annotations(pane_id) when is_atom(pane_id), do: :"radix_annotations_#{pane_id}"
+
   @doc "Where in the whole file on show its changes are; nil when no diff is on show."
   def overview, do: :radix_diff_overview
 

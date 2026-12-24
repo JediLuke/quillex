@@ -46,7 +46,9 @@ defmodule Quillex.RadixCache.Supervisor do
       {HighlightStore, pane: :base, name: HighlightStore.Base},
       {Quillex.RadixCache.VcsStore, []},
       # Follows VcsStore and the main pane, and drives the base pane.
-      {Quillex.RadixCache.DiffStore, []}
+      {Quillex.RadixCache.DiffStore, []},
+      # Follows both, and a pane while blame is shown in it.
+      {Quillex.RadixCache.BlameStore, []}
     ]
 
     Supervisor.init(children, strategy: :one_for_one)
