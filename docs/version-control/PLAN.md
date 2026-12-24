@@ -987,6 +987,6 @@ picker's exact names.
 (their colours are held to distances and contrasts by `palette_test.exs`); a slow or
 network disk under "Show unmodified files"; the whole spex suite.
 
-**Regressions.** All 50 vcs spex files three times in a row, and once more with 01, 04, 10,
+**Regressions.** All 46 vcs spex files three times in a row, and once more with 01, 04, 10,
 13, 31, 32, 33, 37, 41, 45, 47, 53, 67, 69, 82, 88, 89, 145 and 246, all green. `mix test`
 has its three known failures, the widget library its six.
