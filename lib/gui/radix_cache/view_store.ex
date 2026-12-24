@@ -32,6 +32,7 @@ defmodule Quillex.RadixCache.ViewStore do
 
   @status_clear_ms 8_000
   @file_nav_width_range 160..800
+  @diff_split_range 100..900
 
   @initial %{
     # Editor settings (View menu toggles)
@@ -68,6 +69,9 @@ defmodule Quillex.RadixCache.ViewStore do
     show_file_nav: false,
     file_nav_path: nil,
     file_nav_width: 250,
+    # Of a comparison's two sides, how much is the left one's, in thousandths:
+    # a share, so the sides keep it when the window or the sidebar changes.
+    diff_split: 500,
     file_nav_revision: 0,
     # What the sidebar slot holds: the file navigator (if `show_file_nav` says
     # it is on), the project search, or version control's changed files. The
@@ -181,6 +185,13 @@ defmodule Quillex.RadixCache.ViewStore do
   def set_file_nav_width(width) when is_integer(width) and width in @file_nav_width_range do
     GenServer.cast(__MODULE__, {:set_file_nav_width, width})
   end
+
+  @doc "The left side's share of a comparison, in thousandths."
+  def set_diff_split(share) when is_integer(share) and share in @diff_split_range do
+    GenServer.cast(__MODULE__, {:set_diff_split, share})
+  end
+
+  def diff_split_range, do: @diff_split_range
 
   @doc "Notify subscribers that the filesystem tree beneath the navigator root changed."
   def refresh_file_nav, do: GenServer.cast(__MODULE__, :refresh_file_nav)
@@ -440,6 +451,10 @@ defmodule Quillex.RadixCache.ViewStore do
 
   def handle_cast({:set_file_nav_width, width}, state) do
     {:noreply, publish(state, %{state.view | file_nav_width: width})}
+  end
+
+  def handle_cast({:set_diff_split, share}, state) do
+    {:noreply, publish(state, %{state.view | diff_split: share})}
   end
 
   def handle_cast(:refresh_file_nav, state) do

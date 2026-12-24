@@ -61,7 +61,7 @@ defmodule Quillex.SettingsFileTest do
     File.write!(
       SettingsFile.path(),
       ~s({"word_wrap": "yes", "tab_width": "four", "text_size": 0, "fold_level": 9,
-          "chrome_zoom": 100.5, "file_nav_width": null, "auto_indent": false, "tab_width_x": 1,
+          "chrome_zoom": 100.5, "file_nav_width": null, "diff_split": 1000, "auto_indent": false, "tab_width_x": 1,
           "show_line_numbers": true, "text_size_y": 3})
     )
 
@@ -74,7 +74,7 @@ defmodule Quillex.SettingsFileTest do
     File.write!(
       SettingsFile.path(),
       ~s({"tab_width": 12, "text_size": 72, "fold_level": 1, "chrome_zoom": 50,
-          "file_nav_width": 800, "word_wrap": true})
+          "file_nav_width": 800, "diff_split": 900, "word_wrap": true})
     )
 
     assert SettingsFile.load() == %{
@@ -83,6 +83,7 @@ defmodule Quillex.SettingsFileTest do
              fold_level: 1,
              chrome_zoom: 50,
              file_nav_width: 800,
+             diff_split: 900,
              word_wrap: true
            }
   end
