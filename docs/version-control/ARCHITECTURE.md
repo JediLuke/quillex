@@ -612,8 +612,10 @@ RootScene stays a thin shell. It gains:
   scroll tick and no re-render. (Typing still does not touch RootScene; a
   keystroke that scrolls sends one forwarded message.)
 - the questions before a first write and before a discard, whose words are
-  `Quillex.GUI.Staging`'s; the strip of buttons between the panes
-  (`ScenicWidgets.MarginActions`, 44 px); the commit box
+  `Quillex.GUI.Staging`'s; the buttons over each change
+  (`ScenicWidgets.TextField.RowButtons`), which the right pane draws itself from
+  `:radix_diff_overview`, so they scroll with the text and a press on one does not move
+  the caret; the commit box
   (`Quillex.GUI.CommitBox`), which owns its text and leaves a draft with
   `VcsStore`;
 - commands registered in `Quillex.Commands` with `menu: :vcs`; the

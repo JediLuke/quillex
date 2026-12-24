@@ -93,7 +93,7 @@ defmodule Quillex.VcsUncommittedPicturesSpex do
         picture("some_staged")
 
         {_left, line} = Enum.at(DiffStore.get_state().change_starts, 1)
-        click_margin(:stage, line)
+        click_section(:stage, line)
         assert wait_until(fn -> :staged in DiffStore.get_state().areas end)
         settle()
         assert "✓" in Map.values(working().decorations.marks)

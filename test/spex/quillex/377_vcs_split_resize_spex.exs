@@ -63,7 +63,7 @@ defmodule Quillex.VcsSplitResizeSpex do
   end
 
   spex "The partition between the two sides" do
-    scenario "in Uncommitted, with the buttons of staging between the sides" do
+    scenario "in Uncommitted, with a box to commit from" do
       given_ "a changed file, side by side", context do
         enter!()
         start_staging!()
@@ -73,8 +73,7 @@ defmodule Quillex.VcsSplitResizeSpex do
 
       then_ "there is a pill in the middle, as high as the sidebar's", context do
         {x, y} = pill()
-        margin = layout().margin
-        assert_in_delta x, margin.pin.x + margin.size.width / 2, 1
+        assert_in_delta x, layout().buffer_pane.pin.x, 1
         {_, sidebar_y} = pill(:file_nav_resize_handle)
         assert_in_delta y, sidebar_y, 1
         {:ok, context}
@@ -133,15 +132,15 @@ defmodule Quillex.VcsSplitResizeSpex do
         {:ok, context}
       end
 
-      then_ "a click between the sides is still a click on a button there", context do
-        click_margin(:stage, 3)
+      then_ "the buttons over a change moved with it", context do
+        click_section(:stage, 3)
         assert wait_until(fn -> "same.txt" in listed(:staged) end)
         {:ok, context}
       end
     end
 
     scenario "another file, and the other comparison" do
-      when_ "the branches are compared, which has nothing between the sides", context do
+      when_ "the branches are compared, which has no such box", context do
         share = ViewStore.get_state().diff_split
         Quillex.RadixCache.VcsStore.show(:branches)
         settle()
@@ -218,6 +217,8 @@ defmodule Quillex.VcsSplitResizeSpex do
         assert child_state(:commit_box) != nil
         {x, y} = pill(:file_nav_resize_handle)
         width = root_state().file_nav_width
+        settle()
+        context = Map.put(context, :caret, working().cursor)
         press({x, y})
         assert wait_until(fn -> root_state().file_nav_resizing end), "the press missed the pill"
         Probes.send_mouse_move(x + 60, y)
@@ -225,8 +226,10 @@ defmodule Quillex.VcsSplitResizeSpex do
         {:ok, Map.put(context, :width, width)}
       end
 
-      then_ "the sidebar is wider", context do
+      then_ "the sidebar is wider, and no caret went to where it was pressed", context do
         assert wait_until(fn -> ViewStore.get_state().file_nav_width == context.width + 60 end)
+        settle()
+        assert working().cursor == context.caret
         leave!()
         {:ok, context}
       end

@@ -101,7 +101,7 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
         assert level?()
         # With all that staging brings.
         layout = Renderizer.editor_layout(root_state())
-        assert layout.margin != nil and layout.commit_box != nil
+        assert section_buttons() != [] and layout.commit_box != nil
         Probes.send_keys("c", ["ctrl", "alt"])
         assert wait_until(fn -> root_state().keyboard_owner == :commit_box end)
         Probes.send_text("a message")
@@ -134,7 +134,6 @@ defmodule Quillex.VcsLeavesNoTraceSpex do
               :base_header,
               :working_header,
               :overview,
-              :margin_actions,
               :commit_box,
               :bisect_pane
             ],

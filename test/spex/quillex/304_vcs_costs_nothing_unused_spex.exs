@@ -90,7 +90,6 @@ defmodule Quillex.VcsCostsNothingUnusedSpex do
               :base_pane,
               :base_header,
               :working_header,
-              :margin_actions,
               :commit_box,
               :bisect_pane
             ],
