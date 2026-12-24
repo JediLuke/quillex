@@ -27,6 +27,7 @@ command runs.
 | An interface built from what git, Jujutsu and Mercurial share, with capabilities for the rest; Quillex, not the backend, supplies the working copy | Removes git's unsaved-buffer problem and jj's "reads write" problem with one rule |
 | Blame is of a commit, and what is typed is laid over it by the diff | `git blame --contents` would read the history again after each pause: 2 s for 10,000 lines and 2,000 commits, against 0.2 s, most of it the wait |
 | Review ticks are kept in the settings folder, by content | Looking at a repository writes nothing to it, and a tick clears itself |
+| A bisect runs in a separate copy, and a command that could not be run judges no commit | The user's files never move, 0.15 s to the first commit and 0.13 s for each after it; and `git bisect run` blames a commit when the command's name is mistyped |
 | Phase 1 reads only | Nothing can be lost by the first release |
 
 ## The order
@@ -36,9 +37,10 @@ and previous change. 1b: changes within lines, tree and filter, branch against
 branch. 1c: overview strip, collapse unchanged. 2: stage, unstage, discard,
 commit. 3: review ticks and blame. 4: bisect. 5: the wider client.
 
-Built so far: 1a to 3, less what each entry of "Status and known limits" in
+Built so far: 1a to 4, less what each entry of "Status and known limits" in
 `PLAN.md` lists as missing. Of phase 3 that is "Since my last review" as a base,
-change marks in the ordinary editor, and groups for tests and generated files.
+change marks in the ordinary editor, and groups for tests and generated files; of
+phase 4 it is bisecting in the user's own folder.
 
 ## Open questions for Luke
 
@@ -47,7 +49,9 @@ change marks in the ordinary editor, and groups for tests and generated files.
 2. **Bisect in a separate copy by default** costs more per step than hoped for
    Quillex itself: most steps need `mix deps.get` because `mix.lock` changed
    (about 8 s, with network). Still recommended, because your files never
-   move. Agree?
+   move, and it is the only way that is built. The copy also has no `../scenic`
+   beside it, so path dependencies are not found there: a command has to deal
+   with that (`QUILLEX_PROJECT` is your folder). Agree?
 3. **Trust.** From phase 2, git will run a repository's filters and hooks.
    Proposed: ask once per repository before the first write. Phase 1 already
    runs one kind of repository-chosen program: a `clean` filter from the

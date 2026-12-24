@@ -784,3 +784,102 @@ suite.
 green. After that a constant in the widget was replaced by the function that had it
 already, and the vcs spex were run once more, green. `mix test` has its three known
 failures, the widget library its six.
+
+### 2026-12-23: Phase 4
+
+**What works, and the spex that shows it**
+
+| Spex | What |
+|---|---|
+| 360 | From the menu: the bad commit and the good one, asked for with HEAD and the newest tag suggested; the wrong way round is said in the dialog. The panel: the commit in question, how many it can be, about how many steps, where the copy is, and each commit with what is known of it. Answers by button, by letter and by shortcut; the last one taken back; another commit looked at meanwhile. Each step compared with the commit before it. The first bad commit, its comparison, its id copied. Stopped, the user's folder, its unfinished edit, HEAD and refs are as before, and the copy is gone |
+| 361 | A command that answers: not run until it is agreed to; one that cannot be run judges no commit; the output of one that runs is in a tab while it runs, and nobody can answer meanwhile; cancelled, the bisect is where it was; one that knows finds the commit by itself |
+| 362 | The first write to a repository is asked about. One nobody finished is offered after the store was killed and the mode left: put away, taken up from the menu, or stopped as it is. One begun in a terminal in the user's own folder is shown, followed as it goes on there, and not touched |
+| 363 | The pictures, and that a step opens at what the commit changed |
+| 304, 316 | Who never enters the mode sees none of it, and git is not called; who leaves it keeps none of it on screen or running, and finds the bisect on coming back |
+
+![A step](images/bisect_alchemical_dark.png)
+![A step, High Contrast](images/bisect_high_contrast.png)
+![The first bad commit](images/bisect_found_alchemical_dark.png)
+![The same, High Contrast](images/bisect_found_high_contrast.png)
+![What is agreed to](images/bisect_consent_alchemical_dark.png)
+![The same, High Contrast](images/bisect_consent_high_contrast.png)
+![A command running](images/bisect_running_alchemical_dark.png)
+![The same, High Contrast](images/bisect_running_high_contrast.png)
+
+Looking at them led to four repairs: a step opened at line 1, with what the commit
+changed out of sight; a long author's name pushed the commit's id out of the row;
+"skipped" was as red as "bad"; in High Contrast a button that could do nothing had an
+outline and one that could had none.
+
+**What a step costs.** One run, a scratch repository with this one's history (536
+commits), 150 of them between good and bad. To the comparison being ready, polled every
+20 ms; the test itself comes on top.
+
+| | |
+|---|---|
+| The first step, with the copy made | 147 ms |
+| Each of the six after it | 105 to 127 ms |
+| Stop, with the copy deleted | 42 ms |
+
+**Decisions**
+
+| Decision | Why |
+|---|---|
+| The copy is deleted by Stop, and is the same one until then, over a restart too | This plan had one that is kept, the design one that is removed. Kept, it would be a worktree in `git worktree list` that nobody asked for. The build in it goes with it |
+| A command that cannot be run (126, 127) or was killed ends the run and judges nothing | `git bisect run` takes the first for bad: a command typed wrongly would find a culprit |
+| A bisect of a terminal's is only shown | Its folder is the user's own. The design would have answered it and stopped it from here |
+| The command is agreed to each time, not once | It is another command each time |
+| While a command runs the comparison does not follow it | The output is what is read then; the culprit is compared when it is found |
+| The newest tag is suggested as good, wherever it is | If it is on another branch it is refused, and that is said |
+
+**Mended on the way**
+
+- A list of changes under a panel that was there on entering kept its full height, and
+  took the clicks on the panel's buttons. Found by 316, which failed at a dead Stop.
+- A dialog closed with the sidebar in use left the document deaf to clicks.
+- Older than this phase: Back from a line's commit took the caret of an open file to a
+  change, of either comparison, whichever was there first. Spex 352 passed because its
+  caret was on such a line; it is on another now. The end of a bisect goes the same way.
+- Older too: a wrapped document, scrolled while it was compared and so not
+  wrapped, came back at another line if another document had been on show in between
+  (`TextField`); after a filter Enter shut a section instead of opening the first match
+  (`RowPane`); going back to the working copy from a comparison without a base could
+  crash the list.
+
+**Missing**
+
+- Bisecting in the user's own folder, and a choice between the two.
+- Opening a terminal, or a file, in the copy. Its path is copied by a click on it.
+- The command and what prepares for it are not remembered for the next bisect.
+- `git bisect start -- <paths>`, other words than good and bad, `--first-parent`.
+- The logs that are kept are not listed anywhere, and nothing deletes them.
+- All of phase 3's "Missing".
+
+**Known limits**
+
+- What is beside the user's folder is not beside the copy. Path dependencies such as
+  this project's `../scenic` are not found there; a command can use `QUILLEX_PROJECT`.
+- Submodules are not filled in the copy, and nothing in `.gitignore` is copied to it.
+- If the first commit of a repository is in question there is nothing to compare it with.
+- One bisect for a repository, whichever of its worktrees is open.
+- A key or button pressed while an answer is being written is dropped, not kept.
+
+**How it was tested first.** Seen to fail before their code: the tests of git's bisect,
+of the command runner, of `BisectStore` and of the two models; spex 360, on its first
+missing thing; the assertion in 363 that a step opens at its change; each repair above
+that has a unit test. Written after the code: spex 361, whose first runs failed on the
+spex's own mistakes and then on the deaf document; 362, which passed the first time;
+363's pictures; the additions to 304, 316 and to the tests of the menu. One commit,
+`ef4566b`, was made with two tests of `containment_test.exs` failing; the next mends them.
+
+**Not tested:** macOS; a real mouse and a person's typing; themes other than those two by
+eye; a real project's build and tests in the copy; a repository with submodules, LFS or
+a sparse checkout; a very large one, or a slow disk; the whole spex suite. All spex ran
+on a virtual display (Xvfb), where the editor's own screenshots are black, so the
+pictures are of that display.
+
+**Regressions.** All 39 vcs spex files three times in a row; they and 01, 04, 10, 13, 31,
+32, 33, 37, 41, 45, 47, 53, 67, 69, 82, 88, 89, 145 and 246 in one go, 96 scenarios, all
+green. The first round before those had one failure, spex 352, which was the moved caret
+above; the rounds were begun again after its repair. `mix test` has its three known
+failures, the widget library its six.
