@@ -523,6 +523,10 @@ opposite filler rows.
    changed, or there are more than **3** separate changed spans, mark the whole
    line and no spans.
 
+   **Changed on 2026-12-24, after use:** every difference is marked however much of
+   the line it is, and only lines without a word in common get no spans. A line
+   that was plain for being "too changed" read as the highlight not working.
+
 **Measured** on real hunks (`SHOW=4 elixir intra.exs < oracle.diff`):
 
 ```

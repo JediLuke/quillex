@@ -477,7 +477,7 @@ defmodule Quillex.RootScene.Renderizer do
       gutter_menu_theme: icon_menu_theme(state),
       highlight_styles: highlight_styles(state),
       font: Quillex.GUI.Theme.editor_font(state.text_size),
-      decoration_styles: Quillex.GUI.Palette.decoration_styles(palette(state)),
+      decoration_styles: Quillex.GUI.Palette.decoration_styles(palette(state), :new),
       annotation_styles: Quillex.GUI.Palette.annotation_styles(palette(state)),
       button_styles: Quillex.GUI.Palette.button_styles(palette(state)),
       covers: pills_over(state, frame)
@@ -525,6 +525,7 @@ defmodule Quillex.RootScene.Renderizer do
       wrap_mode: :none,
       folding: false,
       scroll_link: true,
+      decoration_styles: Quillex.GUI.Palette.decoration_styles(palette(state), :old),
       host_keys: @base_pane_keys
     })
   end

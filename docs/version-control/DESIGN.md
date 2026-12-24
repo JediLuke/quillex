@@ -385,10 +385,11 @@ Empty states, each a sentence in the list area:
   line that exists on both sides but differs is "changed" on both. **Gutter
   marks** `−`, `+` and `~` sit beside the line numbers so the diff reads in the
   High Contrast and Typewriter themes and for colour-blind users.
-- **Within a changed line**, the words or characters that differ get a stronger
-  background (section 7.3 of `DIFFING.md` for the pairing and the anti-confetti
-  rule: if more than about half the line differs, only the line background is
-  shown).
+- **Within a changed line**, the words that differ get a background of their own:
+  darker than the line on the left, where they went, and lighter than it on the
+  right, where they came. In a staged line both sides have the same one (section 7.3 of `DIFFING.md`).
+  Every difference is marked, however much of the line it is; two lines without
+  a word in common are drawn as changed lines and no more.
 - **Scrolling** either pane vertically scrolls the other. Horizontal scroll is
   linked too, so long lines stay comparable.
 - **Overview strip:** a narrow column at the far right showing where in the

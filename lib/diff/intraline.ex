@@ -2,8 +2,9 @@ defmodule Quillex.Diff.Intraline do
   @moduledoc """
   What changed inside a line that was edited, as `docs/version-control/
   DIFFING.md` 7.3 specifies: compare words rather than characters, join up
-  changes that have only scraps between them, and give up when the result
-  would be confetti.
+  changes that have only scraps between them, and mark every one that is left
+  however much of the line it is. Lines without a word in common are not one line
+  that was edited, and get no spans.
   """
 
   @type span :: {from :: non_neg_integer(), to_exclusive :: pos_integer()}
@@ -13,30 +14,28 @@ defmodule Quillex.Diff.Intraline do
   @scrap ~r/\A(\s+|[^\p{L}\p{N}_\s]{1,2})\z/u
 
   @max_length 500
-  @max_changed 0.6
-  @max_spans 3
+  @word ~r/[\p{L}\p{N}]/u
 
   @doc """
   The spans that differ on each side, in graphemes from 0, or `:whole_line`
-  when the lines are too long or too different for spans to help.
+  when the lines are too long, or have no word in common.
   """
   @spec ranges(String.t(), String.t()) :: {[span()], [span()]} | :whole_line
   def ranges(line, line), do: {[], []}
 
   def ranges(old, new) do
-    {old_length, new_length} = {String.length(old), String.length(new)}
-
-    if max(old_length, new_length) > @max_length do
+    if max(String.length(old), String.length(new)) > @max_length do
       :whole_line
     else
       pieces = tokens(old) |> List.myers_difference(tokens(new)) |> pieces() |> absorb_scraps()
-      {changes, _positions} = Enum.reduce(pieces, {[], {0, 0}}, &place/2)
-      changes = Enum.reverse(changes)
 
-      if length(changes) > @max_spans or
-           changed(changes) > @max_changed * (old_length + new_length),
-         do: :whole_line,
-         else: {spans(changes, 0), spans(changes, 1)}
+      if Enum.any?(pieces, &shared_word?/1) do
+        {changes, _positions} = Enum.reduce(pieces, {[], {0, 0}}, &place/2)
+        changes = Enum.reverse(changes)
+        {spans(changes, 0), spans(changes, 1)}
+      else
+        :whole_line
+      end
     end
   end
 
@@ -81,8 +80,8 @@ defmodule Quillex.Diff.Intraline do
     {[{{old, old_end}, {new, new_end}} | changes], {old_end, new_end}}
   end
 
-  defp changed(changes),
-    do: Enum.sum_by(changes, fn {{a, b}, {c, d}} -> b - a + d - c end)
+  defp shared_word?({:same, text}), do: text =~ @word
+  defp shared_word?({:changed, _old, _new}), do: false
 
   defp spans(changes, side),
     do: for(change <- changes, {from, to} = elem(change, side), to > from, do: {from, to})
