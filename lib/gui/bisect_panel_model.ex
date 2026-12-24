@@ -17,8 +17,12 @@ defmodule Quillex.GUI.BisectPanelModel do
   are counted from.
   """
   def build(%{session: %Bisect{} = session} = view, opts) do
+    now = Keyword.fetch!(opts, :now)
+    # The rows have a scroll bar beside them.
+    columns = Keyword.fetch!(opts, :columns) - 1
+
     %{
-      rows: Enum.map(session.commits, &row(&1, session, Keyword.fetch!(opts, :now))),
+      rows: Enum.map(session.commits, &row(&1, session, now, columns)),
       selected_id: shown(session, Keyword.fetch!(opts, :shown)),
       busy?: view.doing != nil,
       header: %{
@@ -152,11 +156,11 @@ defmodule Quillex.GUI.BisectPanelModel do
     end)
   end
 
-  defp row(%{revision: revision, state: state}, session, now) do
+  defp row(%{revision: revision, state: state}, session, now, columns) do
     %{
       id: revision.id,
       label: shown_text(revision.subject),
-      sublabel: "#{revision.short} · #{shown_text(revision.author)} · #{ago(revision, now)}",
+      sublabel: by(revision, ago(revision, now), columns),
       depth: 0,
       kind: :leaf,
       badge: nil,
@@ -173,7 +177,7 @@ defmodule Quillex.GUI.BisectPanelModel do
 
   defp mark(:good, _id, _result), do: said("good", :good)
   defp mark(:bad, _id, _result), do: said("bad", :bad)
-  defp mark(:skipped, _id, _result), do: said("skipped", :warning)
+  defp mark(:skipped, _id, _result), do: said("skipped", :changed)
   defp mark(:current, _id, _result), do: said("testing", :text)
   defp mark(:culprit, _id, _result), do: said("first bad", :bad)
   defp mark(:before, _id, _result), do: said("before a good one", :dim)
@@ -187,6 +191,19 @@ defmodule Quillex.GUI.BisectPanelModel do
       "just now" -> "just now"
       age -> age <> " ago"
     end
+  end
+
+  # If something has to go, it is the end of the author's name.
+  defp by(revision, ago, columns) do
+    author = shown_text(revision.author)
+    room = max(columns - String.length("#{revision.short} ·  · #{ago}"), 1)
+
+    author =
+      if String.length(author) > room,
+        do: String.slice(author, 0, room - 1) <> "…",
+        else: author
+
+    "#{revision.short} · #{author} · #{ago}"
   end
 
   defp shown_text(text),

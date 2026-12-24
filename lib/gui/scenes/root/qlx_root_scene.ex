@@ -1216,6 +1216,7 @@ defmodule Quillex.RootScene do
          |> select_if_new(old_state)
          |> put_changes()
          |> put_bisect()
+         |> land_on_step(old_state)
          |> put_picker()
          |> settle_commit_box()
          |> tell_outcome(old_state)
@@ -5746,6 +5747,19 @@ defmodule Quillex.RootScene do
   # A file asked for has arrived: to the change that was asked for in it.
   defp land(%{assigns: %{state: %{landing: nil}}} = scene), do: scene
 
+  # To the first change of a commit in a bisect, whose file may be on show already
+  # from the commit before it. The keyboard stays where it is.
+  defp land(%{assigns: %{state: %{landing: %{commit: id, at: at} = landing} = state}} = scene) do
+    case state.diff do
+      %{state: :ready, path: path, right: %{revision: %{id: ^id}}} when path == landing.path ->
+        go_to_change(scene, at)
+        assign(scene, state: %{state | landing: nil})
+
+      _on_its_way ->
+        scene
+    end
+  end
+
   # To a line of a commit. Until it is there the same file is on show from
   # another comparison.
   defp land(%{assigns: %{state: %{landing: %{commit: id} = landing} = state}} = scene) do
@@ -5778,6 +5792,20 @@ defmodule Quillex.RootScene do
 
       true ->
         assign(scene, state: %{state | landing: nil})
+    end
+  end
+
+  # A commit of the bisect is compared from now on, and its first file selected: it
+  # is what it changed that is asked about.
+  defp land_on_step(%{assigns: %{state: %{vcs: vcs} = state}} = scene, old_state) do
+    with :going <- state.bisect.phase,
+         %{id: id} when id != nil <- vcs.comparison.right,
+         true <- vcs.comparison.right != old_state.vcs.comparison.right,
+         %{status: status, path: path} when status != :deleted <-
+           Enum.find(vcs.changes, &(&1.path == vcs.selected)) do
+      land(assign(scene, state: %{state | landing: %{path: path, at: :first, commit: id}}))
+    else
+      _nothing_to_go_to -> scene
     end
   end
 

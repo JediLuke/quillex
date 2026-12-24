@@ -99,7 +99,7 @@ defmodule Quillex.VcsBisectSpex do
         assert mark(context.ids, "c16") == ["bad"]
         assert mark(context.ids, in_question()) == ["testing"]
         assert mark(context.ids, "c2") == []
-        assert row_of(context.ids, "c2").sublabel =~ "Scratch Author"
+        assert row_of(context.ids, "c2").sublabel =~ " · Scratch Aut"
         assert %{good: true, bad: true, skip: true, undo: false, stop: true} = actions()
         assert root_state().keyboard_owner == :bisect_pane
         {:ok, context}

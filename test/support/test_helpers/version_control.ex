@@ -209,6 +209,8 @@ defmodule Quillex.TestHelpers.VersionControl do
 
   @doc "From the menu, between HEAD and v1, as the dialogs suggest."
   def start_bisect! do
+    # Its log is kept when it is stopped: here, no longer than the run.
+    ExUnit.after_suite(fn _result -> ScratchRepo.cleanup_bisects() end)
     Quillex.VCS.Trust.trust(scratch_root!())
     open_menu()
     click_name("icon_menu_vcs_vcs_bisect")

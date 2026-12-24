@@ -69,6 +69,10 @@ defmodule Quillex.GUI.BisectPanelModelTest do
            ]
 
     assert hd(model.rows).sublabel == "s9 · Ann · 9 days ago"
+    # What was passed over is not marked as what is broken is.
+    tones = for %{trailing: [mark]} <- model.rows, into: %{}, do: {mark.text, mark.tone}
+    refute tones["skipped"] == tones["bad"]
+    assert tones["skipped"] == :changed
     assert model.selected_id == "id5"
   end
 
@@ -103,6 +107,20 @@ defmodule Quillex.GUI.BisectPanelModelTest do
     assert said(model) =~ "s5 c5"
     assert %{good: false, copy_id: true, undo: true, stop: true} = actions(model)
     assert Enum.find(model.rows, &(&1.id == "id5")).trailing == [%{text: "first bad", tone: :bad}]
+  end
+
+  test "where there is no room for the whole name, the id and the age are still there" do
+    named =
+      put_in(
+        session([{9, :bad}]).commits,
+        [Access.at(0), :revision, Access.key(:author)],
+        "Bartholomew Longname"
+      )
+
+    session = %{session([{9, :bad}]) | commits: named}
+    [row] = build(%{phase: :going, session: session}, 30).rows
+    assert row.sublabel == "s9 · Bartholome… · 9 days ago"
+    assert String.length(row.sublabel) == 30 - 1
   end
 
   test "one of several, when the others were skipped" do
