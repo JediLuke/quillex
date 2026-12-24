@@ -13,7 +13,14 @@ defmodule Quillex.UserCommandTest do
 
   defp run(folder, command, env \\ %{}) do
     test = self()
-    status = UserCommand.run(folder, command, env: env, output: &send(test, {:output, &1}))
+
+    status =
+      UserCommand.run(folder, command,
+        env: env,
+        output: &send(test, {:output, &1}),
+        started: & &1
+      )
+
     {status, heard("")}
   end
 
@@ -57,7 +64,11 @@ defmodule Quillex.UserCommandTest do
 
     task =
       Task.async(fn ->
-        UserCommand.run(c.folder, command, env: %{}, output: &send(test, {:output, &1}))
+        UserCommand.run(c.folder, command,
+          env: %{},
+          output: &send(test, {:output, &1}),
+          started: &send(test, {:started, &1})
+        )
       end)
 
     assert_receive {:output, "first\n"}, 2_000
@@ -72,13 +83,21 @@ defmodule Quillex.UserCommandTest do
 
     {:ok, asked} =
       Task.start(fn ->
-        UserCommand.run(c.folder, command, env: %{}, output: &send(test, {:output, &1}))
+        UserCommand.run(c.folder, command,
+          env: %{},
+          output: &send(test, {:output, &1}),
+          started: &send(test, {:started, &1})
+        )
       end)
 
     assert_receive {:output, "up\n"}, 2_000
     child = Path.join(c.folder, "child")
     assert Enum.any?(1..200, fn _ -> File.exists?(child) or !Process.sleep(10) end)
     Process.exit(asked, :kill)
+    # Whoever has to know when it is over can.
+    assert_receive {:started, runner}
+    ref = Process.monitor(runner)
+    assert_receive {:DOWN, ^ref, _, _, _}, 3_000
     assert gone?(child)
     assert gone?(Path.join(c.folder, "parent"))
   end

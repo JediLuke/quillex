@@ -21,19 +21,26 @@ defmodule Quillex.UserCommand do
 
     * `:env` - variables to give it, beside the user's own
     * `:output` - called with each piece of what it prints, by another process
+    * `:started` - called with that process, by itself, before the command is run.
+      It ends when the command has: for whoever cancels, and has to know when
   """
   @spec run(Path.t(), String.t(),
           env: %{String.t() => String.t()},
-          output: (binary() -> term())
+          output: (binary() -> term()),
+          started: (pid() -> term())
         ) :: non_neg_integer()
   def run(folder, command, opts) when is_binary(command) do
     caller = self()
     env = Keyword.fetch!(opts, :env)
     output = Keyword.fetch!(opts, :output)
+    started = Keyword.fetch!(opts, :started)
 
     # Not linked: it has to outlive a cancelled caller for as long as stopping takes.
     Quillex.VCS.TaskSupervisor
-    |> Task.Supervisor.async_nolink(fn -> own_port(caller, folder, command, env, output) end)
+    |> Task.Supervisor.async_nolink(fn ->
+      started.(self())
+      own_port(caller, folder, command, env, output)
+    end)
     |> Task.await(:infinity)
   end
 

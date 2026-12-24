@@ -275,6 +275,17 @@ defmodule Quillex.RadixCache.VcsStore do
   def back, do: GenServer.cast(__MODULE__, :back)
 
   @doc """
+  What a bisect is at: compare these two directly, and show the first file of it.
+  With nil that is over, and what the user compared before the first of them is
+  compared again, unless they have chosen something else since.
+  """
+  def follow_step(%{base: base, target: target} = step)
+      when is_binary(base) and is_binary(target),
+      do: GenServer.cast(__MODULE__, {:follow_step, step})
+
+  def follow_step(nil), do: GenServer.cast(__MODULE__, {:follow_step, nil})
+
+  @doc """
   Show a file's comparison, by its path in the repository. nil shows none.
   Where what is staged is listed apart, `area` says which of the two.
   """
@@ -384,7 +395,9 @@ defmodule Quillex.RadixCache.VcsStore do
        # compared before each one that was opened, the latest first.
        opening: nil,
        before: [],
-       # {path, area} to select once the list it is in is here.
+       # What was compared before a bisect's first step, while one is shown.
+       before_steps: nil,
+       # {path, area} to select once the list it is in is here, or :first.
        select_then: nil,
        # What the running task was asked, and what the list on show answers.
        request: nil,
@@ -454,6 +467,10 @@ defmodule Quillex.RadixCache.VcsStore do
      |> publish()
      |> notify_waiters()}
   end
+
+  # It is chosen instead of what a bisect is at, too, and stays when that ends.
+  def handle_cast({:compare, chosen}, %{before_steps: %{}} = state),
+    do: handle_cast({:compare, chosen}, %{state | before_steps: nil})
 
   # Whoever chooses what to compare is not on the way back from a commit any more.
   def handle_cast({:compare, chosen}, %{before: [_ | _]} = state),
@@ -570,6 +587,30 @@ defmodule Quillex.RadixCache.VcsStore do
   def handle_cast(:back, %{before: [last | before]} = state) do
     state = cancel_opening(state)
     {:noreply, %{state | before: before} |> compare_as(last) |> run()}
+  end
+
+  def handle_cast({:follow_step, nil}, %{before_steps: nil} = state), do: {:noreply, state}
+
+  def handle_cast({:follow_step, nil}, state),
+    do: {:noreply, state |> cancel_opening() |> to_the_first() |> run_or_publish()}
+
+  def handle_cast({:follow_step, _step}, %{view: %{active?: false}} = state),
+    do: {:noreply, state}
+
+  def handle_cast({:follow_step, step}, state) do
+    state = state |> cancel_opening() |> remember()
+    before_steps = state.before_steps || List.last(state.before)
+
+    as = %{
+      base: step.base,
+      target: step.target,
+      mode: :direct,
+      select: :first,
+      blame: state.view.blame.pane,
+      back: nil
+    }
+
+    {:noreply, %{state | before: [], before_steps: before_steps} |> compare_as(as) |> run()}
   end
 
   def handle_cast({:select, path, area}, state) do
@@ -795,7 +836,12 @@ defmodule Quillex.RadixCache.VcsStore do
   # opened as files, so none are left of the commit's.
   defp compare_as(state, as) do
     comparison = %{state.view.comparison | base: as.base, target: as.target, mode: as.mode}
-    changes = if as.target == :working_copy, do: %{changes: [], totals: @no_totals}, else: %{}
+
+    {comparison, changes} =
+      if as.target == :working_copy,
+        do:
+          {%{comparison | left: nil, right: nil, note: nil}, %{changes: [], totals: @no_totals}},
+        else: {comparison, %{}}
 
     %{state | mode: as.mode, select_then: as.select}
     |> put_view(changes)
@@ -808,6 +854,9 @@ defmodule Quillex.RadixCache.VcsStore do
 
   # Left while a commit is on show, it is what the user had chosen that is
   # compared the next time.
+  defp to_the_first(%{before_steps: %{} = first} = state),
+    do: to_the_first(%{state | before_steps: nil, before: [first]})
+
   defp to_the_first(%{before: []} = state), do: state
 
   defp to_the_first(%{before: before} = state) do
@@ -1219,6 +1268,17 @@ defmodule Quillex.RadixCache.VcsStore do
 
   # ── Taking the answer ──
 
+  defp put_answer(%{select_then: :first} = state, {:ok, found, _fingerprint} = answer) do
+    first =
+      case found.changes do
+        [change | _] -> {change.path, nil}
+        # A merge can have done nothing itself.
+        [] -> {nil, nil}
+      end
+
+    put_answer(%{state | select_then: first}, answer)
+  end
+
   defp put_answer(%{select_then: {path, area}} = state, {:ok, _found, _fingerprint} = answer) do
     %{state | select_then: nil}
     |> put_view(%{selected: path, area: area})
@@ -1350,6 +1410,7 @@ defmodule Quillex.RadixCache.VcsStore do
         discards: [],
         draft: "",
         before: [],
+        before_steps: nil,
         select_then: nil
     }
     |> put_view(%{@initial | options: state.view.options, view: state.view.view})
