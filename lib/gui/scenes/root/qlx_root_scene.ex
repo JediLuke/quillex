@@ -5619,7 +5619,7 @@ defmodule Quillex.RootScene do
     end
   end
 
-  # `at` is where to go in it: its first change, or its last.
+  # `at` is where to go in it: its first change, its last, or nowhere (:as_it_was).
   defp open_change(scene, id, keyboard, at \\ :first) do
     vcs = scene.assigns.state.vcs
 
@@ -5646,15 +5646,31 @@ defmodule Quillex.RootScene do
   end
 
   # There is a list where there was none. If one was selected before, the target
-  # has just become the working copy, and that file may be in no tab.
-  defp open_working_file(%{assigns: %{state: %{vcs: vcs}}} = scene) do
+  # has just become the working copy, and that file may be in no tab. In one, it is
+  # at the place where the user left it, and stays there.
+  defp open_working_file(%{assigns: %{state: %{vcs: vcs} = state}} = scene) do
     change =
       vcs.selected &&
         Enum.find(vcs.changes, &(Change.key(&1) == {vcs.area, vcs.selected}))
 
     if vcs.active? and vcs.comparison.target == :working_copy and change != nil,
-      do: open_change(scene, ChangesPaneModel.row_id(change), :side_pane),
+      do:
+        open_change(
+          scene,
+          ChangesPaneModel.row_id(change),
+          :side_pane,
+          if(in_a_tab?(state, change), do: :as_it_was, else: :first)
+        ),
       else: scene
+  end
+
+  defp in_a_tab?(%{buffers: buffers, vcs: %{repo: repo}}, change) do
+    path = Path.join(repo.root, change.path)
+
+    Enum.any?(
+      buffers,
+      &(is_binary(&1.path) and Quillex.Buffer.PathIdentity.same_file?(&1.path, path))
+    )
   end
 
   # There is no file to open: DiffStore reads both sides, and has a tab for this.
@@ -5669,7 +5685,8 @@ defmodule Quillex.RootScene do
   defp open_changed_file(scene, path, keyboard, at) do
     case Quillex.API.FileAPI.open(Path.join(scene.assigns.state.vcs.repo.root, path)) do
       {:ok, _opened} ->
-        scene = assign(scene, state: %{scene.assigns.state | landing: %{path: path, at: at}})
+        landing = if at != :as_it_was, do: %{path: path, at: at}
+        scene = assign(scene, state: %{scene.assigns.state | landing: landing})
         scene = if keyboard == :buffer, do: grant_keyboard(scene, :buffer), else: scene
         # On show already, nothing more will be said about it.
         land(scene)
