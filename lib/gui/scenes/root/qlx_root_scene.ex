@@ -5313,7 +5313,7 @@ defmodule Quillex.RootScene do
     scene
     |> assign(state: %{state | vcs_picker: nil, base_asked: asked_still(state)}, graph: graph)
     |> push_graph(graph)
-    |> grant_keyboard(owner)
+    |> give_back(owner)
   end
 
   # The two ends of a bisect: the second begins it, and the dialog waits for what
@@ -6147,7 +6147,15 @@ defmodule Quillex.RootScene do
     scene
     |> assign(state: %{state | vcs_prompt: nil}, graph: graph)
     |> push_graph(graph)
-    |> grant_keyboard(owner)
+    |> give_back(owner)
+  end
+
+  # A dialog has closed. The panes beside the document take the keyboard without
+  # touching its gate, which the dialog shut: a click in it would be lost.
+  defp give_back(scene, owner) do
+    scene = grant_keyboard(scene, owner)
+    gate_editors(scene, pane_overlay(scene.assigns.state))
+    scene
   end
 
   defp step_file(scene, step, at) do
