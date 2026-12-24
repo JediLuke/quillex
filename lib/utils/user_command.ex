@@ -9,7 +9,7 @@ defmodule Quillex.UserCommand do
 
   ## Cancelling
 
-  As with git (`Quillex.VCS.Git.Exec`), there is nothing to call: when the process
+  There is nothing to call: when the process
   that asked goes, the command is told to stop, and so is all that it started.
   """
 

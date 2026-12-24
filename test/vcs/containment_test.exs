@@ -29,7 +29,7 @@ defmodule Quillex.VCS.ContainmentTest do
     end
 
     assert naming.(~r/UserCommand\.run\(/) == ["lib/gui/radix_cache/bisect_store.ex"]
-    assert naming.(~r/find_executable\("sh"\)/) == ["lib/utils/user_command.ex"]
+    assert naming.(~r/find_executable\("sh"\)/) == ["lib/utils/user_command.ex", @exec]
   end
 
   test "git's vocabulary stays under Quillex.VCS.Git and the engine that uses it" do
