@@ -57,10 +57,20 @@ defmodule Quillex.Utils.FileTree do
     end
   end
 
+  # A directory we may not read (a container's data volume, say) or one deleted
+  # mid-walk is shown as empty. Raising here would take down the root scene,
+  # which restarts into the same directory and crashes again, forever.
+  defp list_dir(path) do
+    case File.ls(path) do
+      {:ok, entries} -> entries
+      {:error, _reason} -> []
+    end
+  end
+
   defp build_tree(path, _name) do
     entries =
       path
-      |> File.ls!()
+      |> list_dir()
       |> Enum.filter(&should_show?(&1, path))
       |> Enum.sort_by(fn entry ->
         full_path = Path.join(path, entry)
