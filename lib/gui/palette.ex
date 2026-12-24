@@ -586,20 +586,18 @@ defmodule Quillex.GUI.Palette do
     }
   end
 
-  @doc "The buttons between the sides of a comparison: a `ScenicWidgets.MarginActions`."
-  def margin_colors(p) do
+  @doc """
+  The buttons over each change of a comparison: `button_styles` of a
+  `ScenicWidgets.TextField`. What is staged says so in a word as well.
+  """
+  def button_styles(p) do
     %{
+      labels: %{stage: {"Stage", "+"}, unstage: {"Unstage", "−"}, discard: {"Discard", "↺"}},
+      tags: %{staged: "Staged"},
       background: p.pane_bg,
-      border: p.pane_border,
-      button: p.pane_bg,
       hover: p.pane_hover_bg,
       text: p.pane_fg,
-      marks: %{
-        added: p.diff_added_bg,
-        removed: p.diff_removed_bg,
-        changed: p.diff_changed_bg,
-        staged: p.diff_staged_bg
-      }
+      kinds: overview_colors(p).marks
     }
   end
 

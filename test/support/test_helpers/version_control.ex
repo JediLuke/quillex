@@ -142,29 +142,22 @@ defmodule Quillex.TestHelpers.VersionControl do
   def click_action(action, path, area),
     do: click_name("row_pane_action_#{action}_#{row_name(path, area)}")
 
-  @doc "The button between the two sides for the change that starts at `line` of the right one."
-  def click_margin(action, line) do
+  @doc "The button over the change that starts at `line` of the right side."
+  def click_section(action, line) do
     {:ok, viewport} = Scenic.ViewPort.info(:main_viewport)
 
     %{key: key} =
       Enum.find(
-        margin().placed,
-        &(&1.value == line and action in Enum.map(&1.actions, fn a -> a.id end))
+        section_buttons(),
+        &(&1.value == line and action in Enum.map(&1.buttons, fn a -> a.id end))
       )
 
-    {:ok, _point} =
-      Scenic.ViewPort.Semantic.click_element(viewport, {:margin_action, action, key})
-
+    {:ok, _point} = Scenic.ViewPort.Semantic.click_element(viewport, {:row_button, action, key})
     :ok
   end
 
-  @doc "The buttons between the two sides, `nil` when there is no such strip."
-  def margin do
-    case Scenic.Scene.child(root_scene(), :margin_actions) do
-      {:ok, [pid]} -> :sys.get_state(pid, 30_000).assigns
-      _none -> nil
-    end
-  end
+  @doc "The changes in sight that have buttons over them, with those."
+  def section_buttons, do: ScenicWidgets.TextField.RowButtons.placed(working())
 
   defp row_name(path, nil),
     do: if(VcsStore.get_state().staging, do: "unstaged_#{path}", else: path)

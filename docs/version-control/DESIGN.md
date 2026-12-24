@@ -494,16 +494,18 @@ In Uncommitted, and nowhere else, the list has two places, **always both**:
   of its own on both sides, with a `✓` in the margin where the others have `+ − ~`, and a
   narrower mark in the strip at the right. Staging and unstaging change the colour and
   nothing else: no line moves, and the caret stays.
-- Between the panes each change has its buttons, level with its first line: `+` and `↺`
-  while it is not staged, `−` when it is.
+- Each change has its buttons over the text, at its top right: **Stage** and **Discard**
+  while it is not staged, the word "Staged" and **Unstage** when it is. They float on the
+  line above the change, or on its first where another change ends there, and stay in
+  sight while any of it is. Where they would take half the pane they are `+`, `↺`, `−`.
 - **What is staged is worked out from the three texts** (commit, index, file) each time, never
   from a note of what was clicked. So `git add -p` in a terminal is seen as it is. Changes
   beside each other are separate, each with its kind. Where a staged line was edited
   again the two cannot be separated: it is one change, "partly staged", in which each line
-  still has its own colour and sign, with both `+` and `−` beside it. It can be discarded
+  still has its own colour and sign, with both Stage and Unstage. It can be discarded
   by its key.
 - Text that was staged and is no longer in the file or the commit has no line to be shown
-  on: a blank row marks its place, with a `−`.
+  on: a blank row marks its place, with Unstage.
 - **The row under Staged shows exactly what will be committed**, the last commit against
   the index, read-only, and its header says "What will be committed · a.ex". The row
   under Changes is the view to work in. The two answer different questions and each says

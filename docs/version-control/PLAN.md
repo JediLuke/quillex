@@ -1005,6 +1005,22 @@ in Uncommitted and in Branches. Spex 377, written first.
 **Mended on the way.** With the box to commit from on screen, the sidebar's own pill was
 drawn higher than where a press on it was looked for, so it could not be dragged.
 
-**Known limits.** The pill lies over a change's `+` or `↺` that is at just its height:
-scroll a little. A jump of some hundred pixels at once shows a black gap for a moment; at
+**Known limits.** A jump of some hundred pixels at once shows a black gap for a moment; at
 the speed of a hand there was none in the pictures taken. Not tested: a real mouse.
+
+### 2026-12-24: staging a section, where it is looked for
+
+The `+` of a change was in a strip between the panes, and was not found. It is a button
+with a word on it now, over the change and at its top right; the strip is gone, and both
+panes are wider for it. `MarginActions` was taken out of the widget library, which has
+`TextField.RowButtons` in its place.
+
+**Known limits.** The buttons lie over the end of a line, where that is long: scroll
+sideways, or make the pane wider. They are in Uncommitted alone, as staging is.
+
+**How it was tested.** The unit tests of `RowButtons` and the words in 373 came after the
+code. 341, 342, 373, 376 and 377 press the new buttons where they pressed the old.
+
+**Mended on the way.** A press on the pill between the sides, or on the sidebar's, also
+put the caret of the text under it there: a `TextField` hears of every press. It is told
+now what lies over it (`covers`). Found by 377.

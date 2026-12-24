@@ -126,7 +126,7 @@ defmodule Quillex.VcsDiscardSpex do
       end
 
       then_ "the button between the sides asks the same", context do
-        click_margin(:discard, 21)
+        click_section(:discard, 21)
         asked!(["Discard 1 line in story.txt?"])
         answer(:cancel)
         assert on_disk(context, "story.txt") == text(@now)

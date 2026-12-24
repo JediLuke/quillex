@@ -45,7 +45,7 @@ defmodule Quillex.VcsStagingPartsSpex do
   end
 
   # Of each change in sight.
-  defp buttons, do: for(mark <- margin().placed, do: Enum.map(mark.actions, & &1.id))
+  defp buttons, do: for(mark <- section_buttons(), do: Enum.map(mark.buttons, & &1.id))
 
   defp press(key), do: Probes.send_keys(key, ["ctrl", "alt"])
 
@@ -82,19 +82,18 @@ defmodule Quillex.VcsStagingPartsSpex do
         {:ok, context}
       end
 
-      then_ "there is a strip, and the sides are still equally wide", context do
+      then_ "each change has its buttons, in words, and the sides are equally wide", context do
         layout = Renderizer.editor_layout(root_state())
-        assert margin().frame == layout.margin
-        assert layout.margin.pin.x == layout.base_pane.pin.x + layout.base_pane.size.width
-        assert layout.buffer_pane.pin.x == layout.margin.pin.x + layout.margin.size.width
+        assert layout.buffer_pane.pin.x == layout.base_pane.pin.x + layout.base_pane.size.width
+        assert [%{buttons: [%{label: "Stage"}, %{label: "Discard"}]} | _] = section_buttons()
         assert abs(layout.base_pane.size.width - layout.buffer_pane.size.width) <= 1
         assert Enum.uniq(buttons()) == [[:stage, :discard]]
         {:ok, context}
       end
 
-      then_ "its buttons are beside the changes, wherever they are scrolled to", context do
+      then_ "the buttons are over the changes, wherever they are scrolled to", context do
         level = fn ->
-          for %{top: top, value: line} <- margin().placed do
+          for %{top: top, value: line} <- section_buttons() do
             pane = working()
             row = ScenicWidgets.TextField.Renderer.row_top(pane, display_row(pane, line))
             assert top == row - pane.scroll.offset_y
@@ -115,7 +114,7 @@ defmodule Quillex.VcsStagingPartsSpex do
 
       then_ "one stages its change and no other", context do
         only = List.insert_at(@story, 30, ["a", "b", "c"]) |> List.flatten()
-        staged!(context, only, fn -> click_margin(:stage, 31) end)
+        staged!(context, only, fn -> click_section(:stage, 31) end)
         # It keeps its place, as what is staged.
         assert wait_until(fn -> areas() == [:unstaged, :staged, :unstaged, :unstaged] end)
         assert "story.txt" in listed(:staged) and "story.txt" in listed(:unstaged)
@@ -130,7 +129,7 @@ defmodule Quillex.VcsStagingPartsSpex do
         assert wait_until(fn -> working().read_only end)
         settle()
         assert buttons() == [[:unstage]]
-        staged!(context, @story, fn -> click_margin(:unstage, 31) end)
+        staged!(context, @story, fn -> click_section(:unstage, 31) end)
         {:ok, context}
       end
     end
@@ -227,11 +226,11 @@ defmodule Quillex.VcsStagingPartsSpex do
       then_ "the buttons are beside the same changes", context do
         afresh(context)
         VcsStore.set_option(:collapse_unchanged, true)
-        assert wait_until(fn -> length(margin().placed) == 4 end)
+        assert wait_until(fn -> length(section_buttons()) == 4 end)
         settle()
 
         staged!(context, List.delete_at(@story, 99), fn ->
-          click_margin(:stage, List.last(margin().placed).value)
+          click_section(:stage, List.last(section_buttons()).value)
         end)
 
         VcsStore.set_option(:collapse_unchanged, false)
@@ -318,11 +317,11 @@ defmodule Quillex.VcsStagingPartsSpex do
         {:ok, context}
       end
 
-      then_ "against another base there is no strip, and nothing to stage", context do
+      then_ "against another base there are no buttons, and nothing to stage", context do
         VcsStore.set_base("main")
         settle()
         await_split!("story.txt")
-        assert margin() == nil
+        assert section_buttons() == []
         press("s")
         says!("Staging is under Uncommitted")
         refute menu_item(:vcs, "vcs_stage").enabled?
@@ -331,7 +330,7 @@ defmodule Quillex.VcsStagingPartsSpex do
 
       then_ "outside the mode there is neither, and the keys do nothing", context do
         leave!()
-        assert margin() == nil
+        assert section_buttons() == []
         before = {working().lines, staged(context)}
         for key <- ["s", "u", "k"], do: press(key)
         settle()

@@ -39,7 +39,9 @@ defmodule Quillex.VcsStagedSectionsSpex do
   defp message, do: root_state().status_message
 
   defp buttons(line),
-    do: Enum.find(margin().placed, &(&1.value == line)).actions |> Enum.map(& &1.id)
+    do: Enum.find(section_buttons(), &(&1.value == line)).buttons |> Enum.map(& &1.id)
+
+  defp labels(placed), do: Enum.map(placed.buttons, & &1.label)
 
   # What the index holds, and the sections of the view after it.
   defp becomes(context, lines, areas, fun) do
@@ -88,10 +90,17 @@ defmodule Quillex.VcsStagedSectionsSpex do
         only = List.insert_at(@story, 20, ["a", "b", "c"]) |> List.flatten()
 
         becomes(context, only, [:unstaged, :staged, :unstaged], fn ->
-          click_margin(:stage, 21)
+          click_section(:stage, 21)
         end)
 
         assert place() == before
+
+        # It says so in a word too, and the others still offer to be.
+        said =
+          for b <- section_buttons(), into: %{}, do: {b.value, {b.tag && b.tag.label, labels(b)}}
+
+        assert said[21] == {"Staged", ["Unstage"]}
+        assert said[10] == {nil, ["Stage", "Discard"]}
 
         assert Map.take(right().line_bg, [10, 21, 22, 23]) ==
                  %{10 => :changed, 21 => :staged, 22 => :staged, 23 => :staged}
@@ -107,7 +116,7 @@ defmodule Quillex.VcsStagedSectionsSpex do
 
       then_ "unstaged it is as it was, and the keys do the same", context do
         becomes(context, @story, [:unstaged, :unstaged, :unstaged], fn ->
-          click_margin(:unstage, 21)
+          click_section(:unstage, 21)
         end)
 
         assert right().line_bg[21] == :added
@@ -134,7 +143,7 @@ defmodule Quillex.VcsStagedSectionsSpex do
         only = List.replace_at(@story, 9, "line ten")
 
         becomes(context, only, [:staged, :unstaged, :unstaged], fn ->
-          click_margin(:stage, 10)
+          click_section(:stage, 10)
         end)
 
         press("c")
@@ -257,7 +266,7 @@ defmodule Quillex.VcsStagedSectionsSpex do
         assert buttons(6) == [:stage, :unstage]
 
         becomes(context, @story, [:unstaged, :unstaged, :unstaged], fn ->
-          click_margin(:unstage, 6)
+          click_section(:unstage, 6)
         end)
 
         leave!()

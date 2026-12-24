@@ -30,7 +30,6 @@ defmodule Quillex.RootScene.Renderizer do
   @comparison_header_height 26
   @overview_width 14
   # Of the buttons between the two sides: one or two, the strip is as wide.
-  @margin_width 44
 
   # Height of the transient status notification bar
   @status_bar_height 24
@@ -72,6 +71,7 @@ defmodule Quillex.RootScene.Renderizer do
     hovered?: :file_nav_resize_hovered,
     dragging?: :file_nav_resizing
   }
+  @pill_size {32, 28}
   @split_pill %{
     group: :split_handle_group,
     handle: :split_handle,
@@ -338,8 +338,7 @@ defmodule Quillex.RootScene.Renderizer do
         editor,
         state.diff_split,
         scaled(@comparison_header_height, state),
-        scaled(@overview_width, state),
-        if(margin_actions(state) == [], do: 0, else: scaled(@margin_width, state))
+        scaled(@overview_width, state)
       )
     )
   end
@@ -364,19 +363,18 @@ defmodule Quillex.RootScene.Renderizer do
     base_pane: nil,
     base_header: nil,
     working_header: nil,
-    margin: nil,
     overview: nil,
     cover: nil
   }
 
-  defp editor_sides(:off, editor, _split, _header, _strip, _margin),
+  defp editor_sides(:off, editor, _split, _header, _strip),
     do: Map.put(@no_sides, :buffer_pane, editor)
 
-  # What stands beside the two sides or between them is taken off first: the
-  # left one has `split` thousandths of the rest.
-  defp editor_sides(compare, editor, split, header, strip, margin) do
+  # What stands beside the two sides is taken off first: the left one has
+  # `split` thousandths of the rest.
+  defp editor_sides(compare, editor, split, header, strip) do
     strip = if compare == :both, do: strip, else: 0
-    left = left_width(trunc(editor.size.width) - strip - margin, split)
+    left = left_width(trunc(editor.size.width) - strip, split)
     [headers, panes] = Widgex.Frame.v_split(editor, px: header)
     [base_header, working_header] = Widgex.Frame.h_split(headers, px: left)
     [base_pane, buffer_pane] = Widgex.Frame.h_split(panes, px: left)
@@ -386,7 +384,6 @@ defmodule Quillex.RootScene.Renderizer do
       buffer_pane: buffer_pane,
       base_header: base_header,
       working_header: working_header,
-      margin: nil,
       overview: nil,
       cover: nil
     }
@@ -396,12 +393,7 @@ defmodule Quillex.RootScene.Renderizer do
         [buffer_pane, overview] =
           Widgex.Frame.h_split(buffer_pane, px: buffer_pane.size.width - strip)
 
-        {margin, buffer_pane} =
-          if margin == 0,
-            do: {nil, buffer_pane},
-            else: buffer_pane |> Widgex.Frame.h_split(px: margin) |> List.to_tuple()
-
-        %{sides | buffer_pane: buffer_pane, margin: margin, overview: overview}
+        %{sides | buffer_pane: buffer_pane, overview: overview}
 
       :base_only ->
         %{sides | cover: buffer_pane}
@@ -426,8 +418,7 @@ defmodule Quillex.RootScene.Renderizer do
   def split_at(state, x) do
     %{editor: editor, base_pane: left, buffer_pane: right} = editor_layout(state)
     range = Quillex.RadixCache.ViewStore.diff_split_range()
-    between = right.pin.x - left.pin.x - left.size.width
-    share = (x - between / 2 - editor.pin.x) * 1000 / (left.size.width + right.size.width)
+    share = (x - editor.pin.x) * 1000 / (left.size.width + right.size.width)
     share |> round() |> max(range.first) |> min(range.last)
   end
 
@@ -482,8 +473,25 @@ defmodule Quillex.RootScene.Renderizer do
       highlight_styles: highlight_styles(state),
       font: Quillex.GUI.Theme.editor_font(state.text_size),
       decoration_styles: Quillex.GUI.Palette.decoration_styles(palette(state)),
-      annotation_styles: Quillex.GUI.Palette.annotation_styles(palette(state))
+      annotation_styles: Quillex.GUI.Palette.annotation_styles(palette(state)),
+      button_styles: Quillex.GUI.Palette.button_styles(palette(state)),
+      covers: pills_over(state, frame)
     }
+  end
+
+  # The pills on the edges lie half over the text beside them, and a press on one put
+  # the caret there as well.
+  defp pills_over(state, %{pin: pin}) do
+    layout = editor_layout(state)
+    {width, height} = @pill_size
+
+    for {x, y} <- [file_nav_pill_at(state, layout.side_pane), split_pill_at(layout)] -- [nil, nil],
+        do: %{
+          x: x - width / 2 - pin.x,
+          y: y - height / 2 - pin.y,
+          width: width,
+          height: height
+        }
   end
 
   # Side by side, a line must be one row on each side, or they are not level.
@@ -598,27 +606,26 @@ defmodule Quillex.RootScene.Renderizer do
     |> render_side_header(scene, :base_header, :base, state, layout.base_header)
     |> render_side_header(scene, :working_header, :working, state, layout.working_header)
     |> render_base_pane(scene, old_state, state, layout.base_pane)
-    |> render_margin(scene, state, layout.margin)
     |> render_overview(scene, state, layout.overview)
     |> render_cover(state, layout.cover)
     |> render_split_pill(state, layout)
   end
 
-  # Last in the layer, so over both sides and what is between them, and under
+  # Last in the layer, so over both sides, and under
   # every menu and dialog. As high as the sidebar's pill.
   defp render_split_pill(graph, state, layout) do
     graph = Scenic.Graph.delete(graph, @split_pill.group)
 
-    if layout.base_pane == nil do
-      graph
-    else
-      %{base_pane: left, buffer_pane: pane, cover: cover} = layout
-      right = cover || pane
-      x = (left.pin.x + left.size.width + right.pin.x) / 2
-      at = {x, pill_height(layout.side_pane || layout.editor)}
-      Scenic.Graph.add_to(graph, @comparison_layer, &draw_pill(&1, @split_pill, at, state))
+    case split_pill_at(layout) do
+      nil -> graph
+      at -> Scenic.Graph.add_to(graph, @comparison_layer, &draw_pill(&1, @split_pill, at, state))
     end
   end
+
+  defp split_pill_at(%{base_pane: nil}), do: nil
+
+  defp split_pill_at(%{base_pane: left} = layout),
+    do: {left.pin.x + left.size.width, pill_height(layout.side_pane || layout.editor)}
 
   defp render_commit_box(graph, _scene, _state, nil), do: Scenic.Graph.delete(graph, :commit_box)
 
@@ -682,51 +689,6 @@ defmodule Quillex.RootScene.Renderizer do
       shown: state.vcs.comparison.target,
       now: DateTime.utc_now()
     )
-  end
-
-  @doc """
-  The buttons there can be between the two sides, where there is anything to
-  stage or unstage. Which of them a change has comes with it, from `DiffStore`.
-  """
-  def margin_actions(%{compare: :both, diff: %{area: area}}) when area != nil,
-    do: [
-      %{id: :stage, label: "+"},
-      %{id: :unstage, label: "−"},
-      %{id: :discard, label: "↺"}
-    ]
-
-  def margin_actions(_state), do: []
-
-  defp render_margin(graph, _scene, _state, nil), do: Scenic.Graph.delete(graph, :margin_actions)
-
-  # It follows the comparison by itself, and is told of scrolling by the scene.
-  defp render_margin(graph, scene, state, frame) do
-    data = %{
-      frame: frame,
-      row_height: Quillex.GUI.Theme.editor_font(state.text_size).size,
-      top: ScenicWidgets.TextField.Renderer.rows_top(),
-      font: Quillex.GUI.Theme.editor_font(state.text_size).name,
-      actions: margin_actions(state),
-      # No change has more than two.
-      columns: 2,
-      colors: Quillex.GUI.Palette.margin_colors(palette(state))
-    }
-
-    if Scenic.Graph.get(graph, :margin_actions) == [] do
-      data = Map.put(data, :source, Quillex.RadixCache.Sources.overview())
-
-      Scenic.Graph.add_to(
-        graph,
-        @comparison_layer,
-        &ScenicWidgets.MarginActions.add_to_graph(&1, data,
-          id: :margin_actions,
-          translate: frame.pin.point
-        )
-      )
-    else
-      Scenic.Scene.put_child(scene, :margin_actions, {:update, data})
-      move_component(graph, :margin_actions, frame)
-    end
   end
 
   defp render_overview(graph, _scene, _state, nil), do: Scenic.Graph.delete(graph, :overview)
@@ -1421,19 +1383,18 @@ defmodule Quillex.RootScene.Renderizer do
     }
   end
 
-  defp maybe_create_file_nav_resize_handle(graph, _state, nil), do: graph
-
-  defp maybe_create_file_nav_resize_handle(
-         graph,
-         %{project_search_settings_open?: true},
-         _frame
-       ),
-       do: graph
-
-  defp maybe_create_file_nav_resize_handle(graph, state, %Widgex.Frame{} = frame) do
-    at = {frame.pin.x + frame.size.width, pill_height(frame)}
-    draw_pill(graph, @file_nav_pill, at, state)
+  defp maybe_create_file_nav_resize_handle(graph, state, frame) do
+    case file_nav_pill_at(state, frame) do
+      nil -> graph
+      at -> draw_pill(graph, @file_nav_pill, at, state)
+    end
   end
+
+  defp file_nav_pill_at(_state, nil), do: nil
+  defp file_nav_pill_at(%{project_search_settings_open?: true}, _frame), do: nil
+
+  defp file_nav_pill_at(_state, frame),
+    do: {frame.pin.x + frame.size.width, pill_height(frame)}
 
   @doc "How far down the window the sidebar's pill is."
   def file_nav_pill_height(state), do: pill_height(editor_layout(state).side_pane)
@@ -1446,7 +1407,7 @@ defmodule Quillex.RootScene.Renderizer do
     # No taller than the drawn bubble (28 while dragged): the pill sits on the
     # tree's scrollbar column, and an invisible margin above and below it took
     # presses on the visible thumb, so the drag resized the sidebar (QA B-250).
-    {hit_width, hit_height} = {32, 28}
+    {hit_width, hit_height} = @pill_size
     dragging? = Map.fetch!(state, ids.dragging?)
     bubble_size = if dragging?, do: 28, else: 24
 
@@ -2503,6 +2464,8 @@ defmodule Quillex.RootScene.Renderizer do
         decoration_source: Quillex.RadixCache.Sources.decorations(:main),
         # And until blame is asked for.
         annotation_source: Quillex.RadixCache.Sources.annotations(:main),
+        # Stage, Unstage and Discard, over each change that can be.
+        button_source: Quillex.RadixCache.Sources.overview(),
         # QA A5: a thin line either side of the text pane, none on top/bottom
         # (top would double the tab bar's edge; bottom hugs the window edge)
         border_sides: [:left, :right],

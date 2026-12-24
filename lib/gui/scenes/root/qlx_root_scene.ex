@@ -1321,12 +1321,11 @@ defmodule Quillex.RootScene do
     state = %{old_state | diff: shown}
 
     # Of the same two sides it may be another pair now, the index and the file or
-    # HEAD and the index: the pane is told whether it can be typed in, the menu what
-    # can be done, and there are other buttons between them. Never drawn with a
-    # layout that is not this diff's.
+    # HEAD and the index: the pane is told whether it can be typed in, and the menu
+    # what can be done. Never drawn with a layout that is not this diff's.
     other_pair? =
       Renderizer.working_copy?(state) != Renderizer.working_copy?(old_state) or
-        Renderizer.margin_actions(state) != Renderizer.margin_actions(old_state)
+        state.diff.area != old_state.diff.area
 
     scene =
       if other_pair? and compare_layout(state) == state.compare do
@@ -2819,13 +2818,11 @@ defmodule Quillex.RootScene do
   # a scroll costs this scene.
   def handle_event({:scrolled, :buffer_pane, offsets}, _from, scene) do
     Scenic.Scene.put_child(scene, :base_pane, {:scroll_to, offsets})
-    Scenic.Scene.put_child(scene, :margin_actions, {:scroll_to, offsets})
     {:noreply, scene}
   end
 
   def handle_event({:scrolled, :base_pane, offsets}, _from, scene) do
     Scenic.Scene.put_child(scene, :buffer_pane, {:scroll_to, offsets})
-    Scenic.Scene.put_child(scene, :margin_actions, {:scroll_to, offsets})
     {:noreply, scene}
   end
 
@@ -2835,16 +2832,12 @@ defmodule Quillex.RootScene do
     {:noreply, grant_keyboard(scene, :buffer)}
   end
 
-  # A button between the two sides: about the change it is beside. Of what a commit
-  # would take that is the one at a line of the right side.
-  def handle_event(
-        {:margin_action, :margin_actions, action, {:section, _} = change},
-        _from,
-        scene
-      ),
-      do: {:noreply, act_on(scene, action, change)}
+  # A button over a change: about that one. Of what a commit would take that is the
+  # one at a line of the right side.
+  def handle_event({:row_button, :buffer_pane, action, {:section, _} = change}, _from, scene),
+    do: {:noreply, act_on(scene, action, change)}
 
-  def handle_event({:margin_action, :margin_actions, action, line}, _from, scene),
+  def handle_event({:row_button, :buffer_pane, action, line}, _from, scene),
     do: {:noreply, act_on(scene, action, {:line, :right, line})}
 
   def handle_event({:commit_box, :escape}, _from, scene),
