@@ -1,9 +1,28 @@
 defmodule Quillex.RootScene do
   use Scenic.Scene
   alias Quillex.RootScene
-  alias Quillex.GUI.{BasePickerModel, ChangesPaneModel, Comparison, QueryEdit, Staging}
+
+  alias Quillex.GUI.{
+    BasePickerModel,
+    BisectCommandModel,
+    ChangesPaneModel,
+    Comparison,
+    QueryEdit,
+    Staging
+  }
+
   alias Quillex.VCS.Change
-  alias Quillex.RadixCache.{BlameStore, DiffStore, PaneStore, Sources, VcsStore, ViewStore}
+
+  alias Quillex.RadixCache.{
+    BisectStore,
+    BlameStore,
+    DiffStore,
+    PaneStore,
+    Sources,
+    VcsStore,
+    ViewStore
+  }
+
   require Logger
 
   # Layout constants — must stay in sync with qlx_root_scene_renderizer.ex
@@ -104,6 +123,7 @@ defmodule Quillex.RootScene do
     Scenic.PubSub.subscribe(Quillex.RadixCache.Sources.project_search())
     Scenic.PubSub.subscribe(Quillex.RadixCache.Sources.vcs())
     Scenic.PubSub.subscribe(Sources.diff_shown())
+    Scenic.PubSub.subscribe(Sources.bisect())
 
     # Request input types for the root scene:
     # - :viewport  — resize/reshape events
@@ -487,7 +507,8 @@ defmodule Quillex.RootScene do
          _context,
          %{assigns: %{state: %{keyboard_owner: owner}}} = scene
        )
-       when owner in [:side_pane, :commit_box] and key in [:key_f, :key_h, :key_g, :key_s] do
+       when owner in [:side_pane, :commit_box, :bisect_pane] and
+              key in [:key_f, :key_h, :key_g, :key_s] do
     case key do
       :key_f -> show_search_bar(scene)
       :key_h -> show_search_bar(scene, replace_mode: true)
@@ -512,6 +533,27 @@ defmodule Quillex.RootScene do
       {:noreply, scene}
     end
   end
+
+  # Of the commit a bisect is at. Letters while its panel has the keyboard, for
+  # there is nothing to type in it; and from anywhere with Mod and Alt.
+  @bisect_letters %{key_g: :good, key_b: :bad, key_s: :skip, key_u: :undo}
+  @bisect_keys %{key_g: :good, key_x: :bad, key_j: :skip, key_z: :undo}
+
+  defp route_input(
+         {:key, {key, 1, []}},
+         _context,
+         %{assigns: %{state: %{keyboard_owner: :bisect_pane}}} = scene
+       )
+       when is_map_key(@bisect_letters, key),
+       do: {:noreply, answer_bisect(scene, Map.fetch!(@bisect_letters, key))}
+
+  defp route_input(
+         {:key, {key, 1, [_, _] = mods}},
+         _context,
+         %{assigns: %{state: %{bisect: %{phase: :going}}}} = scene
+       )
+       when is_map_key(@bisect_keys, key) and is_staging_chord(mods),
+       do: {:noreply, unless_overlaid(scene, &answer_bisect(&1, Map.fetch!(@bisect_keys, key)))}
 
   # Mod+Shift+G — into Version Control, and out again. The one shortcut of its
   # that is live outside the mode.
@@ -1033,7 +1075,8 @@ defmodule Quillex.RootScene do
     # case it survives the re-render rather than being recreated.
     new_state =
       case merge_view(old_state, view) do
-        %{keyboard_owner: owner} = merged when owner in [:side_pane, :commit_box] ->
+        %{keyboard_owner: owner} = merged
+        when owner in [:side_pane, :commit_box, :bisect_pane] ->
           if side_pane_open?(old_state) and not side_pane_open?(merged),
             do: %{merged | keyboard_owner: :buffer},
             else: merged
@@ -1172,12 +1215,36 @@ defmodule Quillex.RootScene do
          scene
          |> select_if_new(old_state)
          |> put_changes()
+         |> put_bisect()
          |> put_picker()
          |> settle_commit_box()
          |> tell_outcome(old_state)
          |> tell_review_news(old_state)
          |> put_trust_prompt()}
     end
+  end
+
+  # The search for a bad commit (:radix_bisect). Its panel comes with the first
+  # snapshot that has one, and takes the keyboard when the user has begun it or
+  # taken it up again.
+  def handle_info({{Scenic.PubSub, :data}, {:radix_bisect, bisect, _ts}}, scene) do
+    alias Quillex.RootScene.Renderizer
+    old_state = scene.assigns.state
+    scene = scene |> assign(state: %{old_state | bisect: bisect}) |> put_bisect_picker()
+    begun? = bisect.phase == :going and old_state.bisect.phase != :going
+    there? = Renderizer.bisect_pane?(scene.assigns.state)
+
+    scene =
+      if there? != Renderizer.bisect_pane?(old_state) or begun?,
+        do: show_bisect(scene, there? and begun?),
+        else: put_bisect(scene)
+
+    replace_menus(scene, old_state)
+
+    if bisect.news != nil and bisect.news != old_state.bisect.news,
+      do: ViewStore.show_status(bisect.news.message, if(bisect.news.ok?, do: :info, else: :error))
+
+    {:noreply, put_bisect_trust(scene)}
   end
 
   # Which file is compared, and what there is of it to show
@@ -1442,6 +1509,7 @@ defmodule Quillex.RootScene do
     :ok = Scenic.Scene.put_child(scene, :tab_bar, :clear_hover)
     :ok = Scenic.Scene.put_child(scene, :file_nav, :clear_hover)
     :ok = Scenic.Scene.put_child(scene, :changes_pane, :clear_hover)
+    :ok = Scenic.Scene.put_child(scene, :bisect_pane, :clear_hover)
     idle_resize_pill_under_modal(scene)
   end
 
@@ -2379,6 +2447,21 @@ defmodule Quillex.RootScene do
         VcsStore.back()
         {:noreply, scene}
 
+      "vcs_bisect" ->
+        {:noreply, open_bisect(scene)}
+
+      "vcs_bisect_good" ->
+        {:noreply, answer_bisect(scene, :good)}
+
+      "vcs_bisect_bad" ->
+        {:noreply, answer_bisect(scene, :bad)}
+
+      "vcs_bisect_skip" ->
+        {:noreply, answer_bisect(scene, :skip)}
+
+      "vcs_bisect_undo" ->
+        {:noreply, answer_bisect(scene, :undo)}
+
       "vcs_revert_change" ->
         {:noreply, revert_change(scene)}
 
@@ -2643,6 +2726,9 @@ defmodule Quillex.RootScene do
   def handle_event({:focus_taken, :commit_box}, _from, scene),
     do: {:noreply, grant_keyboard(scene, :commit_box)}
 
+  def handle_event({:focus_taken, :bisect_pane}, _from, scene),
+    do: {:noreply, grant_keyboard(scene, :bisect_pane)}
+
   def handle_event({:focus_taken, _other}, _from, scene), do: {:noreply, scene}
 
   # ── The two sides of a comparison ──
@@ -2734,7 +2820,12 @@ defmodule Quillex.RootScene do
         {:noreply, change_picker(scene, BasePickerModel.toggle(picker, section))}
 
       {:row_pane, :filter_changed, text} ->
+        BisectStore.stop_choosing()
         {:noreply, change_picker(scene, %{picker | filter: text})}
+
+      {:row_pane, :header, :bad} ->
+        BisectStore.stop_choosing()
+        {:noreply, ask_next(scene, BasePickerModel.new(:bad))}
 
       {:row_pane, :clipboard_error, operation, reason} ->
         clipboard_failed(scene, operation, reason)
@@ -2742,6 +2833,63 @@ defmodule Quillex.RootScene do
       {:row_pane, leave} when leave in [:close, :escape] ->
         {:noreply, close_picker(scene)}
     end
+  end
+
+  # ── The panel of a bisect ──
+
+  def handle_event({:bisect_pane, :header, action}, _from, scene)
+      when action in [:good, :bad, :skip, :undo],
+      do: {:noreply, answer_bisect(scene, action)}
+
+  def handle_event({:bisect_pane, :header, action}, _from, scene) do
+    case action do
+      :resume -> BisectStore.resume()
+      :stop -> BisectStore.stop()
+      :cancel_run -> BisectStore.cancel_run()
+      :output -> BisectStore.show_output()
+      _another -> :ok
+    end
+
+    case action do
+      :run -> {:noreply, ask_command(scene)}
+      :copy_id -> copy_of_bisect(scene, :id)
+      :copy_folder -> copy_of_bisect(scene, :folder)
+      _another -> {:noreply, scene}
+    end
+  end
+
+  # What a commit of the list changed. The one in question is a row like any other,
+  # and the way back.
+  def handle_event({:bisect_pane, open, id}, _from, scene) when open in [:activate, :preview] do
+    case Quillex.VCS.Bisect.commit(scene.assigns.state.bisect.session, id) do
+      # Gone between the click and here.
+      nil ->
+        :ok
+
+      %{revision: %{short: short}} ->
+        VcsStore.follow_step(%{base: short <> "^", target: short})
+    end
+
+    {:noreply, scene}
+  end
+
+  def handle_event({:bisect_pane, :escape}, _from, scene),
+    do: {:noreply, grant_keyboard(scene, :side_pane)}
+
+  def handle_event({:bisect_pane, :close}, _from, scene) do
+    BisectStore.close_panel()
+    {:noreply, scene}
+  end
+
+  def handle_event({:confirm_dialog_response, :bisect_trust_prompt, action}, _from, scene) do
+    BisectStore.answer_trust(action == :discard)
+    {:noreply, close_prompt(scene)}
+  end
+
+  def handle_event({:confirm_dialog_response, :bisect_run_prompt, action}, _from, scene) do
+    %{vcs_prompt: %{about: {:bisect_run, command, prepare}}} = scene.assigns.state
+    if action == :discard, do: BisectStore.run(command, prepare)
+    {:noreply, close_prompt(scene)}
   end
 
   # ── The list of changed files ──
@@ -5129,7 +5277,10 @@ defmodule Quillex.RootScene do
 
   # ── What to compare, and against what ──
 
-  defp open_picker(scene, side) do
+  defp open_picker(scene, side) when is_atom(side),
+    do: open_picker(scene, BasePickerModel.new(side))
+
+  defp open_picker(scene, picker) do
     state = scene.assigns.state
 
     if state.vcs.repo == nil or Quillex.RootScene.Renderizer.modal_open?(state) do
@@ -5137,12 +5288,14 @@ defmodule Quillex.RootScene do
     else
       VcsStore.load_refs()
       blur_editors(scene)
-      Scenic.Scene.put_child(scene, :changes_pane, :blur)
-      Scenic.Scene.put_child(scene, :search_bar, :blur)
+
+      for id <- [:changes_pane, :bisect_pane, :search_bar],
+          do: Scenic.Scene.put_child(scene, id, :blur)
+
       gate_editors(scene, true)
       scene = clear_hover_under_modal(scene)
 
-      picker = Map.put(BasePickerModel.new(side), :back_to, state.keyboard_owner)
+      picker = Map.put(picker, :back_to, state.keyboard_owner)
       state = %{scene.assigns.state | vcs_picker: picker, keyboard_owner: :base_picker}
       graph = Quillex.RootScene.Renderizer.add_base_picker(scene.assigns.graph, state)
       scene |> assign(state: state, graph: graph) |> push_graph(graph)
@@ -5153,6 +5306,7 @@ defmodule Quillex.RootScene do
 
   defp close_picker(scene) do
     VcsStore.stop_choosing()
+    BisectStore.stop_choosing()
     %{vcs_picker: %{back_to: owner}} = state = scene.assigns.state
     graph = Scenic.Graph.delete(scene.assigns.graph, :base_picker_dialog)
 
@@ -5160,6 +5314,37 @@ defmodule Quillex.RootScene do
     |> assign(state: %{state | vcs_picker: nil, base_asked: asked_still(state)}, graph: graph)
     |> push_graph(graph)
     |> grant_keyboard(owner)
+  end
+
+  # The two ends of a bisect: the second begins it, and the dialog waits for what
+  # comes of that. See put_bisect_picker/1.
+  defp choose(scene, %{side: :bad}, id) do
+    bad = BasePickerModel.revision(scene.assigns.state.vcs, id)
+    ask_next(scene, Map.put(BasePickerModel.new(:good), :bad, bad))
+  end
+
+  defp choose(scene, %{side: :good, bad: bad}, id) do
+    BisectStore.start(bad, BasePickerModel.revision(scene.assigns.state.vcs, id))
+    scene
+  end
+
+  defp choose(scene, %{side: :command}, id) do
+    last = scene.assigns.state.bisect.run
+    picker = BisectCommandModel.new(:prepare, last && last.prepare)
+    ask_next(scene, Map.put(picker, :command, BisectCommandModel.command(id)))
+  end
+
+  # Shown in full, and agreed to, before it is run.
+  defp choose(scene, %{side: :prepare, command: command}, id) do
+    prepare = BisectCommandModel.command(id)
+    scene = close_picker(scene)
+    folder = scene.assigns.state.bisect.session.folder
+
+    prompt(
+      scene,
+      {:bisect_run, command, prepare},
+      BisectCommandModel.consent(command, prepare, folder)
+    )
   end
 
   # A name from the list is there. What was typed is looked up first, and the
@@ -5173,6 +5358,13 @@ defmodule Quillex.RootScene do
     revision = BasePickerModel.revision(scene.assigns.state.vcs, id)
     if side == :base, do: VcsStore.set_base(revision), else: VcsStore.set_target(revision)
     close_picker(scene)
+  end
+
+  # The next question, in the same dialog: its filter is empty again.
+  defp ask_next(scene, picker) do
+    picker = Map.put(picker, :back_to, scene.assigns.state.vcs_picker.back_to)
+    Scenic.Scene.put_child(scene, :base_picker, {:set_filter, ""})
+    change_picker(scene, picker)
   end
 
   # Asked and closed, it is not asked again until there has been a base.
@@ -5203,6 +5395,11 @@ defmodule Quillex.RootScene do
     end
   end
 
+  # Whoever asks something else is not told of the comparison but by the names.
+  defp put_picker(%{assigns: %{state: %{vcs_picker: %{side: side} = picker}}} = scene)
+       when side not in [:base, :target],
+       do: change_picker(scene, picker)
+
   # What was typed is in use, or is refused and can be corrected. A dialog that
   # opened by itself goes when there is a base after all.
   defp put_picker(%{assigns: %{state: %{vcs_picker: picker, vcs: vcs} = state}} = scene) do
@@ -5220,6 +5417,109 @@ defmodule Quillex.RootScene do
 
       true ->
         change_picker(scene, picker)
+    end
+  end
+
+  # ── A bisect ──
+
+  # From the menu: to the panel of the one there is, or to the questions.
+  defp open_bisect(scene) do
+    state = scene.assigns.state
+
+    cond do
+      state.bisect.phase == :none ->
+        open_picker(scene, :bad)
+
+      Quillex.RootScene.Renderizer.bisect_pane?(state) ->
+        grant_keyboard(scene, :bisect_pane)
+
+      true ->
+        ViewStore.open_changes()
+        BisectStore.open_panel()
+        scene
+    end
+  end
+
+  defp answer_bisect(scene, :undo) do
+    BisectStore.undo()
+    scene
+  end
+
+  defp answer_bisect(scene, answer) do
+    BisectStore.mark(answer)
+    scene
+  end
+
+  # The panel comes or goes, or was there already and now has the keyboard. A new
+  # one is drawn with it: it cannot be told before it is there.
+  defp show_bisect(scene, take_keyboard?) do
+    state = scene.assigns.state
+    there? = Quillex.RootScene.Renderizer.bisect_pane?(state)
+    lost? = state.keyboard_owner == :bisect_pane and not there?
+    take? = take_keyboard? and not keyboard_overlay_open?(state)
+    drawn = if take?, do: %{state | keyboard_owner: :bisect_pane}, else: state
+    scene = scene |> render_snapshot(drawn) |> put_bisect()
+
+    cond do
+      take? ->
+        grant_keyboard(scene, :bisect_pane)
+
+      lost? ->
+        grant_keyboard(scene, if(state.side_mode == :changes, do: :side_pane, else: :buffer))
+
+      true ->
+        scene
+    end
+  end
+
+  defp put_bisect(%{assigns: %{state: state}} = scene) do
+    if Quillex.RootScene.Renderizer.bisect_pane?(state) do
+      model = Quillex.RootScene.Renderizer.bisect_pane_model(state)
+      Scenic.Scene.put_child(scene, :bisect_pane, {:set_model, model})
+    end
+
+    scene
+  end
+
+  # It has begun, or has to be allowed first; or it was refused, and that is said
+  # where the other name can be chosen.
+  defp put_bisect_picker(
+         %{assigns: %{state: %{vcs_picker: %{side: side} = picker, bisect: bisect}}} = scene
+       )
+       when side in [:bad, :good] do
+    if bisect.phase != :none or bisect.asking?,
+      do: close_picker(scene),
+      else: change_picker(scene, picker)
+  end
+
+  defp put_bisect_picker(scene), do: scene
+
+  # As put_trust_prompt/1.
+  defp put_bisect_trust(%{assigns: %{state: %{bisect: %{asking?: false}} = state}} = scene) do
+    if match?(%{about: :bisect_trust}, state.vcs_prompt), do: close_prompt(scene), else: scene
+  end
+
+  defp put_bisect_trust(%{assigns: %{state: %{vcs: vcs} = state}} = scene) do
+    if Quillex.RootScene.Renderizer.modal_open?(state),
+      do: scene,
+      else: prompt(scene, :bisect_trust, Staging.bisect_trust_question(vcs.repo.root))
+  end
+
+  defp ask_command(scene) do
+    last = scene.assigns.state.bisect.run
+    open_picker(scene, BisectCommandModel.new(:command, last && last.command))
+  end
+
+  defp copy_of_bisect(%{assigns: %{state: %{bisect: %{session: session}}}} = scene, what) do
+    {text, name} =
+      case {what, session.result} do
+        {:id, {:found, id}} -> {id, "the commit's id"}
+        {:folder, _} -> {session.folder, "the path of the copy"}
+      end
+
+    case Quillex.Buffer.ClipboardAdapter.copy_result(text) do
+      :ok -> {:noreply, say(scene, "Copied #{name}")}
+      {:error, reason} -> clipboard_failed(scene, :copy, reason)
     end
   end
 
@@ -5804,9 +6104,12 @@ defmodule Quillex.RootScene do
     state = scene.assigns.state
 
     {id, yes} =
-      if about == :trust,
-        do: {:vcs_trust_prompt, "Allow"},
-        else: {:vcs_discard_prompt, "Discard"}
+      case about do
+        :trust -> {:vcs_trust_prompt, "Allow"}
+        :bisect_trust -> {:bisect_trust_prompt, "Allow"}
+        {:discard, _what} -> {:vcs_discard_prompt, "Discard"}
+        {:bisect_run, _command, _prepare} -> {:bisect_run_prompt, "Run"}
+      end
 
     graph =
       ScenicWidgets.ConfirmDialog.add_to_graph(
@@ -5828,7 +6131,8 @@ defmodule Quillex.RootScene do
     scene = scene |> assign(state: state, graph: graph) |> push_graph(graph)
     blur_editors(scene)
 
-    for id <- [:changes_pane, :search_bar], do: Scenic.Scene.put_child(scene, id, :blur)
+    for id <- [:changes_pane, :bisect_pane, :search_bar],
+        do: Scenic.Scene.put_child(scene, id, :blur)
 
     gate_editors(scene, true)
     clear_hover_under_modal(scene)
@@ -5902,7 +6206,7 @@ defmodule Quillex.RootScene do
   # corner of the whole area: each pane is given it as it lies over that pane.
   # And the message of a commit, which is typed in as they are.
   defp blur_editors(scene) do
-    for id <- [:buffer_pane, :base_pane, :commit_box],
+    for id <- [:buffer_pane, :base_pane, :commit_box, :bisect_pane],
         do: Scenic.Scene.put_child(scene, id, :blur)
 
     :ok
@@ -5991,7 +6295,7 @@ defmodule Quillex.RootScene do
   end
 
   defp grant_keyboard(scene, owner)
-       when owner in [:buffer, :base_pane, :side_pane, :commit_box, :search_bar] do
+       when owner in [:buffer, :base_pane, :side_pane, :commit_box, :bisect_pane, :search_bar] do
     scene = give_keyboard(scene, owner)
     assign(scene, state: %{scene.assigns.state | keyboard_due?: false})
   end
@@ -6000,6 +6304,7 @@ defmodule Quillex.RootScene do
     buffer: :buffer_pane,
     base_pane: :base_pane,
     commit_box: :commit_box,
+    bisect_pane: :bisect_pane,
     search_bar: :search_bar
   }
 
@@ -6020,7 +6325,7 @@ defmodule Quillex.RootScene do
     # the newly opened document despite its focus flag. The find bar is over
     # the document, and its clicks are its own.
     case owner do
-      sidebar when sidebar in [:side_pane, :commit_box] ->
+      sidebar when sidebar in [:side_pane, :commit_box, :bisect_pane] ->
         :ok
 
       :search_bar ->

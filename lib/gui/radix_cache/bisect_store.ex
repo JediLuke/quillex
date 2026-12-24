@@ -361,7 +361,7 @@ defmodule Quillex.RadixCache.BisectStore do
 
     cond do
       # Ended in a terminal.
-      before.phase == :going and phase != :going ->
+      before.phase != :none and phase == :none ->
         tap(state, fn _ -> VcsStore.follow_step(nil) end)
 
       session != before.session ->

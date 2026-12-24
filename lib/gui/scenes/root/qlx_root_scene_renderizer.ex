@@ -204,6 +204,7 @@ defmodule Quillex.RootScene.Renderizer do
       |> maybe_update_file_nav(state, file_nav_frame)
       |> maybe_move_side_pane(old_state, state, file_nav_frame)
       |> render_commit_box(scene, state, layout.commit_box)
+      |> render_bisect_pane(scene, state, layout.bisect_pane)
       |> maybe_create_status_bar(state, status_bar_frame)
       |> then(fn graph ->
         if recreate_search_bar?,
@@ -246,6 +247,7 @@ defmodule Quillex.RootScene.Renderizer do
       |> maybe_update_file_nav(state, file_nav_frame)
       |> maybe_move_side_pane(old_state, state, file_nav_frame)
       |> render_commit_box(scene, state, layout.commit_box)
+      |> render_bisect_pane(scene, state, layout.bisect_pane)
       |> maybe_update_status_bar(state, status_bar_frame)
       |> maybe_update_search_bar(scene, state, search_bar_frame)
       |> update_base_picker(scene, old_state, state)
@@ -280,6 +282,13 @@ defmodule Quillex.RootScene.Renderizer do
         {content, nil}
       end
 
+    # A bisect has the upper half: the lower has what the commit changed.
+    {bisect_pane, side_pane} =
+      if bisect_pane?(state),
+        do:
+          side_pane |> Widgex.Frame.v_split(px: div(side_pane.size.height, 2)) |> List.to_tuple(),
+        else: {nil, side_pane}
+
     {side_pane, commit_box} =
       if commit_box?(state),
         do: split_off_commit_box(side_pane, changes_pane_theme(state)),
@@ -288,6 +297,7 @@ defmodule Quillex.RootScene.Renderizer do
     %{
       top_bar: top_bar,
       side_pane: side_pane,
+      bisect_pane: bisect_pane,
       commit_box: commit_box,
       status_bar: status_bar,
       editor: editor
@@ -306,6 +316,12 @@ defmodule Quillex.RootScene.Renderizer do
   @doc "Is there a box to commit from, at the foot of the list of changes?"
   def commit_box?(state),
     do: state.side_mode == :changes and state.vcs.active? and state.vcs.staging != nil
+
+  @doc "Is the panel of a bisect there, over the list of changes?"
+  def bisect_pane?(state),
+    do:
+      state.side_mode == :changes and state.vcs.active? and state.bisect.panel? and
+        state.bisect.session != nil
 
   # In a window too low for both the list keeps a third.
   defp split_off_commit_box(slot, theme) do
@@ -482,8 +498,17 @@ defmodule Quillex.RootScene.Renderizer do
   end
 
   @doc "What the dialog lists now."
-  def base_picker_model(state),
-    do: Quillex.GUI.BasePickerModel.build(state.vcs, state.vcs_picker, now: DateTime.utc_now())
+  def base_picker_model(%{vcs_picker: %{side: side}} = state) when side in [:command, :prepare],
+    do: Quillex.GUI.BisectCommandModel.build(state.vcs_picker, mix?: mix?(state))
+
+  def base_picker_model(state) do
+    Quillex.GUI.BasePickerModel.build(state.vcs, state.vcs_picker,
+      now: DateTime.utc_now(),
+      refused: state.bisect.refused
+    )
+  end
+
+  defp mix?(%{vcs: %{repo: %{root: root}}}), do: File.exists?(Path.join(root, "mix.exs"))
 
   defp base_picker_frame(state) do
     %{width: width, height: height} = state.frame.size
@@ -548,6 +573,46 @@ defmodule Quillex.RootScene.Renderizer do
       Scenic.Scene.put_child(scene, :commit_box, {:update, data})
       move_component(graph, :commit_box, frame)
     end
+  end
+
+  defp render_bisect_pane(graph, _scene, _state, nil),
+    do: Scenic.Graph.delete(graph, :bisect_pane)
+
+  defp render_bisect_pane(graph, scene, state, frame) do
+    theme = changes_pane_theme(state)
+
+    if Scenic.Graph.get(graph, :bisect_pane) == [] do
+      Scenic.Graph.add_to(
+        graph,
+        @comparison_layer,
+        &ScenicWidgets.RowPane.add_to_graph(
+          &1,
+          %{
+            id: :bisect_pane,
+            tag: :bisect_pane,
+            frame: frame,
+            model: bisect_pane_model(state),
+            theme: theme,
+            focused: state.keyboard_owner == :bisect_pane
+          },
+          id: :bisect_pane,
+          translate: frame.pin.point
+        )
+      )
+    else
+      Scenic.Scene.put_child(scene, :bisect_pane, {:update_frame, frame})
+      Scenic.Scene.put_child(scene, :bisect_pane, {:set_theme, theme})
+      move_component(graph, :bisect_pane, frame)
+    end
+  end
+
+  @doc "The bisect as its panel shows it now."
+  def bisect_pane_model(state) do
+    Quillex.GUI.BisectPanelModel.build(state.bisect,
+      columns: sidebar_columns(state),
+      shown: state.vcs.comparison.target,
+      now: DateTime.utc_now()
+    )
   end
 
   @doc """
@@ -832,7 +897,9 @@ defmodule Quillex.RootScene.Renderizer do
 
   defp side_pane_geometry_changed?(old_state, state) do
     old_state.file_nav_width != state.file_nav_width or old_state.frame != state.frame or
-      old_state.chrome_zoom != state.chrome_zoom or commit_box?(old_state) != commit_box?(state)
+      old_state.chrome_zoom != state.chrome_zoom or
+      commit_box?(old_state) != commit_box?(state) or
+      bisect_pane?(old_state) != bisect_pane?(state)
   end
 
   defp apply_file_nav_frame(_scene, _old_state, _state, nil), do: :ok
@@ -844,7 +911,8 @@ defmodule Quillex.RootScene.Renderizer do
     if old_state.file_nav_width != state.file_nav_width or old_state.frame != state.frame or
          old_state.file_nav_path != state.file_nav_path or old_state.theme != state.theme or
          old_state.chrome_zoom != state.chrome_zoom or
-         commit_box?(old_state) != commit_box?(state) do
+         commit_box?(old_state) != commit_box?(state) or
+         bisect_pane?(old_state) != bisect_pane?(state) do
       if state.side_mode != :files do
         Scenic.Scene.put_child(scene, side_pane_id(state), {:update_frame, frame})
       else
@@ -1090,15 +1158,17 @@ defmodule Quillex.RootScene.Renderizer do
 
   @doc "The changed files as the sidebar shows them now."
   def changes_pane_model(state) do
-    theme = changes_pane_theme(state)
-    padding = 2 * theme.padding
-
     Quillex.GUI.ChangesPaneModel.build(state.vcs,
       folder: state.file_nav_path || File.cwd!(),
-      # The font is monospaced: every character is 0.6 of its size.
-      columns: trunc((state.file_nav_width - padding) / (theme.small_font_size * 0.6)),
+      columns: sidebar_columns(state),
       now: DateTime.utc_now()
     )
+  end
+
+  # The font is monospaced: every character is 0.6 of its size.
+  defp sidebar_columns(state) do
+    theme = changes_pane_theme(state)
+    trunc((state.file_nav_width - 2 * theme.padding) / (theme.small_font_size * 0.6))
   end
 
   defp file_nav_frames(state, frame) do
@@ -1865,6 +1935,8 @@ defmodule Quillex.RootScene.Renderizer do
             %Divider{id: "vcs_blame_divider"}
           ] ++
           blame_rows(vcs, state) ++
+          [%Divider{id: "vcs_bisect_divider"}] ++
+          bisect_rows(vcs, state.bisect) ++
           [
             %Divider{id: "vcs_change_divider"},
             %Item{
@@ -1939,6 +2011,39 @@ defmodule Quillex.RootScene.Renderizer do
 
     [%{toggle | enabled?: toggle.enabled? and not covered?(state)}] ++
       if(on?, do: options, else: []) ++ before ++ back
+  end
+
+  # As with blame, the answers are there while there is something to answer.
+  defp bisect_rows(vcs, bisect) do
+    item = command_item(:vcs_bisect)
+
+    label =
+      case bisect.phase do
+        :none -> item.label
+        :offered -> "Resume Bisect (step #{Quillex.VCS.Bisect.step(bisect.session)})…"
+        :going -> "Bisect (step #{Quillex.VCS.Bisect.step(bisect.session)})"
+        :watching -> "Bisect in a Terminal"
+      end
+
+    able? = vcs.active? and vcs.repo != nil and MapSet.member?(vcs.capabilities, :bisect)
+    free? = bisect.doing == nil and not match?(%{state: :running}, bisect.run)
+
+    answers =
+      for id <- [:vcs_bisect_good, :vcs_bisect_bad, :vcs_bisect_skip],
+          bisect.phase == :going,
+          do: %Item{command_item(id) | enabled?: free? and bisect.session.result == nil}
+
+    undo =
+      if bisect.phase == :going,
+        do: [
+          %Item{
+            command_item(:vcs_bisect_undo)
+            | enabled?: free? and bisect.session.answers != []
+          }
+        ],
+        else: []
+
+    [%Item{item | label: label, enabled?: able?}] ++ answers ++ undo
   end
 
   defp covered?(state), do: Quillex.GUI.Comparison.covered?(state.compare)

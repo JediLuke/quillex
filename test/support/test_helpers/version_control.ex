@@ -7,7 +7,7 @@ defmodule Quillex.TestHelpers.VersionControl do
   Nothing here waits by sleeping: each step waits for the state it causes.
   """
 
-  alias Quillex.RadixCache.{DiffStore, VcsStore, ViewStore}
+  alias Quillex.RadixCache.{BisectStore, DiffStore, VcsStore, ViewStore}
   alias Quillex.RootScene.Renderizer
   alias Quillex.TestHelpers.{AppReset, ScratchRepo}
   alias ScenicMcp.Probes
@@ -159,6 +159,88 @@ defmodule Quillex.TestHelpers.VersionControl do
     {:ok, _point} = Scenic.ViewPort.Semantic.click_element(viewport, id)
     :ok
   end
+
+  # ── Bisecting ──
+
+  @doc """
+  A repository of sixteen commits, c1 to c16, with a fault from c11 on: there
+  `answer.txt` says "wrong". c1 has the tag v1. `n.txt` is being edited. Returns
+  it, with the commits' ids by name.
+  """
+  def bisect_fixture! do
+    scratch = ScratchRepo.create!()
+
+    ids =
+      for i <- 1..16, into: %{} do
+        says = if i >= 11, do: "wrong\n", else: "right\n"
+
+        files = %{
+          "answer.txt" => says,
+          "n.txt" => "#{i}\n",
+          "lib/part_#{rem(i, 3)}.ex" => "#{i}\n"
+        }
+
+        id = ScratchRepo.commit_files(scratch, files, "c#{i}")
+        if i == 1, do: ScratchRepo.git!(scratch, ["tag", "v1"])
+        {"c#{i}", id}
+      end
+
+    ScratchRepo.write(scratch, "n.txt", "being edited\n")
+    {scratch, ids}
+  end
+
+  @doc "Nothing of a bisect is being done or run, and what it did is on screen."
+  def settle_bisect do
+    for _ <- 1..2 do
+      settle()
+      BisectStore.await_idle(30_000)
+    end
+
+    settle()
+    child_state(:bisect_pane)
+    BisectStore.get_state()
+  end
+
+  @doc "Wait until the bisect is in this phase, and settle."
+  def await_bisect!(phase) do
+    true = wait_until(fn -> BisectStore.get_state().phase == phase end, 20_000)
+    settle_bisect()
+  end
+
+  @doc "From the menu, between HEAD and v1, as the dialogs suggest."
+  def start_bisect! do
+    Quillex.VCS.Trust.trust(scratch_root!())
+    open_menu()
+    click_name("icon_menu_vcs_vcs_bisect")
+
+    for side <- [:bad, :good] do
+      await_picker!(side)
+      Probes.send_keys("enter", [])
+    end
+
+    await_bisect!(:going)
+  end
+
+  @doc "The dialog that asks for `side` is up, and has its rows."
+  def await_picker!(side) do
+    true =
+      wait_until(fn ->
+        match?(%{side: ^side}, root_state().vcs_picker) and
+          match?(%{rows: rows} when rows != {}, child_state(:base_picker))
+      end)
+
+    settle()
+    true
+  end
+
+  @doc "The subject of the commit in question."
+  def in_question do
+    %{session: %{current: id, commits: commits}} = BisectStore.get_state()
+    Enum.find(commits, &(&1.revision.id == id)).revision.subject
+  end
+
+  @doc "What the bisect's panel says above its rows, a line each."
+  def bisect_header, do: Enum.map(child_state(:bisect_pane).header.lines, & &1.text)
 
   # ── Staging and committing ──
 

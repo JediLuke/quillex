@@ -70,6 +70,7 @@ defmodule Quillex do
       RadixCache.PaneStore,
       RadixCache.VcsStore,
       RadixCache.DiffStore,
+      RadixCache.BisectStore,
       GUI.Palette,
       GUI.Theme,
       GUI.SearchPaneModel,
