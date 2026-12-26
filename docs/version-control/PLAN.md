@@ -1196,3 +1196,8 @@ a lighter one, on the right; and every difference is marked, however much of the
 - Not lit: a selection of more than one line, of blanks, or of one letter of a word; and
   nothing in lines of more than 10,000 bytes.
 - 08 and 151 fail now and then when run after certain others, before this too.
+- **It can be turned off**: "Highlight Matching Words" in the View menu, on at first and
+  saved with the other settings. 385.
+- **Enter in an indented line, before spaces, deleted them**: they were taken for
+  indentation. They are text, and stay. Inside the indentation it was right, and the
+  model that 25 compares the editor with was wrong: its text moved to the right.

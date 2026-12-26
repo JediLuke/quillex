@@ -94,6 +94,13 @@ defmodule Quillex.OtherPlacesOfAWordSpex do
     Probes.click(x + next.x + next.w / 2, y + next.y + next.h / 2)
   end
 
+  defp toggle_matching_words do
+    open_menu("view")
+    Probes.click_element("icon_menu_view_matching_words")
+    Probes.send_keys("escape", [])
+    settle()
+  end
+
   spex "Other places of a selected word" do
     scenario "a file by itself" do
       then_ "a double click on a word lights the others, whole words only", context do
@@ -107,7 +114,16 @@ defmodule Quillex.OtherPlacesOfAWordSpex do
         {:ok, context}
       end
 
-      then_ "typing over it or a click elsewhere puts them out", context do
+      then_ "the View menu turns that off and on", context do
+        toggle_matching_words()
+        assert wait_until(fn -> lit(:buffer_pane) == [] end)
+        refute Quillex.RadixCache.ViewStore.get_state().highlight_matching_words
+        toggle_matching_words()
+        assert wait_until(fn -> lit(:buffer_pane) == [{1, 12}, {4, 10}] end)
+        {:ok, context}
+      end
+
+      then_ "a click elsewhere puts them out", context do
         {x, y} = at(:buffer_pane, 2, 10)
         Probes.click(x, y)
         assert wait_until(fn -> lit(:buffer_pane) == [] end)

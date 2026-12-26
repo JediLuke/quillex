@@ -26,6 +26,7 @@ defmodule Quillex.RootScene.State do
             show_matching_brace: true,
             highlight_current_line: false,
             highlight_current_column: false,
+            highlight_matching_words: true,
             word_wrap: false,
             auto_indent: true,
             tab_width: 4,

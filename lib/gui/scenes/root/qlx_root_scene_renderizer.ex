@@ -481,7 +481,7 @@ defmodule Quillex.RootScene.Renderizer do
       annotation_styles: Quillex.GUI.Palette.annotation_styles(palette(state)),
       button_styles: Quillex.GUI.Palette.button_styles(palette(state)),
       show_marks: state.vcs.options.change_marks,
-      mark_occurrences: true,
+      mark_occurrences: state.highlight_matching_words,
       covers: pills_over(state, frame) ++ search_bar_over(state, frame)
     }
   end
@@ -2274,6 +2274,12 @@ defmodule Quillex.RootScene.Renderizer do
               label: "Highlight Current Column",
               checked?: state.highlight_current_column,
               tooltip: "Draw a subtle vertical guide beneath the current column."
+            },
+            %Toggle{
+              id: "matching_words",
+              label: "Highlight Matching Words",
+              checked?: state.highlight_matching_words,
+              tooltip: "Select a word to faintly mark it wherever else it is on the screen."
             },
             %Toggle{
               id: "syntax_highlighting",

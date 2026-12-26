@@ -40,6 +40,8 @@ defmodule Quillex.RadixCache.ViewStore do
     show_matching_brace: true,
     highlight_current_line: false,
     highlight_current_column: false,
+    # The other places of a word that is selected.
+    highlight_matching_words: true,
     word_wrap: false,
     # Does Enter carry the current line's indentation down to the new line?
     # On by default — it is what the editor has always done, and what you want
@@ -132,6 +134,8 @@ defmodule Quillex.RadixCache.ViewStore do
   # Set rather than flip. A caller that wants a guide OFF has to read the
   # current value first to know whether to toggle, and then it is racing every
   # other thing that can change it.
+  def toggle_matching_words, do: GenServer.cast(__MODULE__, :toggle_matching_words)
+
   def set_current_line_highlight(on?) when is_boolean(on?),
     do: GenServer.cast(__MODULE__, {:set_current_line_highlight, on?})
 
@@ -340,6 +344,11 @@ defmodule Quillex.RadixCache.ViewStore do
        state.view
        | highlight_current_column: not state.view.highlight_current_column
      })}
+  end
+
+  def handle_cast(:toggle_matching_words, state) do
+    on? = not state.view.highlight_matching_words
+    {:noreply, publish(state, %{state.view | highlight_matching_words: on?})}
   end
 
   def handle_cast(:toggle_word_wrap, state) do

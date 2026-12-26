@@ -72,6 +72,9 @@ defmodule Quillex.TestHelpers.Oracle do
     current = current_line(document)
     {left, right} = String.split_at(current, document.col - 1)
     indent = Regex.run(~r/^\s*/, current) |> hd()
+    # Broken inside its indentation, a line keeps its text in the same column.
+    inside? = document.col <= String.length(indent)
+    right = if inside?, do: String.trim_leading(right), else: right
 
     lines =
       document.lines

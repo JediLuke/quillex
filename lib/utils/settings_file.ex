@@ -43,6 +43,7 @@ defmodule Quillex.SettingsFile do
     :show_matching_brace,
     :highlight_current_line,
     :highlight_current_column,
+    :highlight_matching_words,
     :word_wrap,
     :auto_indent,
     :tab_width,
