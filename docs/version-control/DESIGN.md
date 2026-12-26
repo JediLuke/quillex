@@ -421,6 +421,9 @@ threshold is a setting in advanced settings, not in the menu.
   model per wrapped row; that is deferred (see `PLAN.md`, not doing in phase 1).
   The View ▸ Word Wrap toggle shows as off-and-disabled with the tooltip "Not
   available while comparing side by side".
+- **The middle button held down** scrolls either side towards the pointer, from four
+  arrows drawn where it was pressed, and the other side goes along. It is the same
+  without a comparison.
 - **Folding** works as it does without a comparison: the triangle beside a line's
   number, the keys, the View menu, the menu of the gutter. A block is folded on both
   sides at once, whichever was asked, with the rows that face it, so the sides stay
