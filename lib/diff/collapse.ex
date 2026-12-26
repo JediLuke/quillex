@@ -7,11 +7,15 @@ defmodule Quillex.Diff.Collapse do
   that differ in a way the user asked not to see count as unchanged, and then a
   run may be more lines on one side than on the other.
 
+  Blocks that the user has folded (`Quillex.Diff.Folds`) are hidden in the same way,
+  changes and all, and what is beside a folded header stays: it has to be seen.
+
   What the user has opened is given as `{from, to}` ranges of LEFT lines: those
   keep their numbers while the right side is edited.
   """
 
-  alias Quillex.Diff.{Alignment, Decorations}
+  alias Quillex.Diff.{Alignment, Decorations, Folds}
+  import Quillex.Diff.Rows
 
   @context 3
   @shown_whole 8
@@ -20,23 +24,30 @@ defmodule Quillex.Diff.Collapse do
 
   @type opened :: {pos_integer(), pos_integer()}
 
-  @doc "The alignment with what may be hidden collapsed, on both sides."
-  @spec apply(Alignment.t(), [opened()]) :: Alignment.t()
-  def apply(%Alignment{} = aligned, opened) do
+  @doc """
+  The alignment with what may be hidden collapsed, on both sides. `opened` is
+  `:everything` where no unchanged line is to be hidden, but only what is folded.
+  """
+  @spec apply(Alignment.t(), [opened()] | :everything, [Folds.run()]) :: Alignment.t()
+  def apply(%Alignment{} = aligned, opened, folds \\ []) do
     {left, right} = {index(aligned.left), index(aligned.right)}
+    folded = for %{from: from, to: to} <- folds, do: {from, to}
+    unchanged = aligned |> hidden(opened, left, right, folded) |> Enum.map(&{&1, :unchanged})
 
-    case hidden(aligned, opened, left, right) do
+    case Enum.sort(unchanged ++ Enum.zip(folded, folds)) do
       [] ->
         aligned
 
-      hidden ->
+      runs ->
+        hidden = Enum.map(runs, &elem(&1, 0))
+
         %{
           aligned
-          | left: collapse(aligned.left, left, hidden),
-            right: collapse(aligned.right, right, hidden),
+          | left: aligned.left |> collapse(left, runs) |> folded(left, folds),
+            right: aligned.right |> collapse(right, runs) |> folded(right, folds),
             rows: drawn_row(aligned.rows, hidden),
-            change_rows:
-              for({row, rows} <- aligned.change_rows, do: {drawn_row(row, hidden), rows})
+            change_rows: for({row, rows} <- aligned.change_rows, do: drawn(row, rows, hidden)),
+            hidden_changes: hidden_changes(aligned.change_rows, folded)
         }
     end
   end
@@ -51,7 +62,7 @@ defmodule Quillex.Diff.Collapse do
     {left, right} = {index(aligned.left), index(aligned.right)}
     row = row_of(if(side == :left, do: left, else: right), line)
 
-    case Enum.find(hidden(aligned, opened, left, right), &within?(row, &1)) do
+    case Enum.find(hidden(aligned, opened, left, right, []), &within?(row, &1)) do
       nil -> :shown
       run -> {:ok, opening(left, run, row, how)}
     end
@@ -71,10 +82,13 @@ defmodule Quillex.Diff.Collapse do
 
   # ── Which rows ──
 
-  defp hidden(%Alignment{change_rows: []}, _opened, _left, _right), do: []
+  defp hidden(_aligned, :everything, _left, _right, _folded), do: []
+  defp hidden(%Alignment{change_rows: []}, _opened, _left, _right, _folded), do: []
 
-  defp hidden(aligned, opened, left, right) do
-    opened = for {from, to} <- opened, do: {row_of(left, from), row_of(left, to)}
+  defp hidden(aligned, opened, left, right, folded) do
+    opened =
+      for({from, to} <- opened, do: {row_of(left, from), row_of(left, to)}) ++
+        for {from, to} <- folded, do: {from - 1, to}
 
     aligned.change_rows
     |> unchanged(aligned.rows)
@@ -108,92 +122,66 @@ defmodule Quillex.Diff.Collapse do
   end
 
   defp drawn_row(row, hidden),
-    do: row - Enum.sum(for {from, to} <- hidden, to <= row, do: to - from)
+    do: row - Enum.sum(for {from, to} <- hidden, from <= row, do: min(to, row) - from)
+
+  # A change that is partly under a fold ends on the row that says so.
+  defp drawn(row, rows, hidden) do
+    first = drawn_row(row, hidden)
+    {first, drawn_row(row + rows - 1, hidden) - first + 1}
+  end
+
+  defp hidden_changes(change_rows, folded) do
+    for {{row, rows}, at} <- Enum.with_index(change_rows),
+        Enum.any?(folded, fn {from, to} -> row >= from and row + rows - 1 <= to end),
+        into: MapSet.new(),
+        do: at
+  end
 
   # ── One side ──
 
-  defp collapse(%Decorations{} = side, index, hidden) do
+  defp collapse(%Decorations{} = side, index, runs) do
     collapsed =
-      Map.new(hidden, fn run ->
-        {first, last} = lines_in(index, run)
+      for {run, why} <- runs, {first, last} <- [lines_in(index, run)], into: %{} do
         count = last - first + 1
-        {first, %{count: count, label: label(count)}}
-      end)
+        {first, %{count: count, label: label(count, why)}}
+      end
 
-    %{side | collapsed: collapsed, fill: fill(side.fill, index, hidden)}
+    %{side | collapsed: collapsed, fill: fill(side.fill, index, Enum.map(runs, &elem(&1, 0)))}
   end
 
-  defp label(1), do: "… 1 unchanged line"
-  defp label(count), do: "… #{count} unchanged lines"
+  defp label(count, :unchanged), do: "… #{lines(count, "unchanged line")}"
+  defp label(count, %{indent: indent, changes: 0}), do: "#{indent}… #{lines(count, "line")}"
 
-  # Blank rows among the hidden ones are hidden with them.
+  defp label(count, %{indent: indent, changes: changes}),
+    do: "#{indent}… #{lines(count, "line")}, #{lines(changes, "change")}"
+
+  defp lines(1, what), do: "1 #{what}"
+  defp lines(count, what), do: "#{count} #{what}s"
+
+  defp folded(%Decorations{} = side, index, folds) do
+    headers =
+      for %{from: from} <- folds,
+          {line, line} <- [lines_in(index, {from - 1, from - 1})],
+          do: line
+
+    %{side | folded: Map.new(headers, &{&1, true})}
+  end
+
+  # Blank rows among the hidden ones are hidden with them. Where a side has nothing
+  # but blank ones, one is left to face the row that stands for the other's.
   defp fill(fill, index, hidden) do
     for {line, rows} <- fill,
         last = row_of(index, line) - 1,
-        rows = rows - overlap({last - rows + 1, last}, hidden),
+        span = {last - rows + 1, last},
+        rows = rows - overlap(span, hidden) + Enum.count(hidden, &inside?(&1, span)),
         rows > 0,
         into: %{},
         do: {line, rows}
   end
 
+  defp inside?({from, to}, {first, last}), do: from >= first and to <= last
+
   defp overlap({from, to}, hidden) do
     Enum.sum(for {first, last} <- hidden, do: max(min(to, last) - max(from, first) + 1, 0))
-  end
-
-  # ── Rows and lines ──
-  #
-  # A side's lines in stretches that no blank row interrupts, as a tuple of
-  # `{first_line, its_row, last_line}` in order, to be searched by halving.
-
-  defp index(%Decorations{fill: fill, line_count: line_count}) do
-    {stretches, _blank} =
-      fill
-      |> Map.put_new(1, 0)
-      |> Enum.sort()
-      |> Enum.map_reduce(0, fn {line, rows}, blank ->
-        {{line, line + blank + rows}, blank + rows}
-      end)
-
-    ends = Enum.map(tl(stretches), fn {line, _row} -> line - 1 end) ++ [line_count]
-
-    stretches
-    |> Enum.zip_with(ends, fn {line, row}, last -> {line, row, last} end)
-    |> List.to_tuple()
-  end
-
-  defp row_of(index, line) do
-    {first, row, _last} = stretch(index, 0, line)
-    row + line - first
-  end
-
-  # The first and last of the lines on these rows, or nil when all are blank.
-  defp lines_in(index, {from, to}) do
-    first =
-      case stretch(index, 1, from) do
-        nil -> 1
-        {line, row, last} -> min(line + from - row, last + 1)
-      end
-
-    last =
-      case stretch(index, 1, to) do
-        nil -> 0
-        {line, row, last} -> min(line + to - row, last)
-      end
-
-    if first <= last, do: {first, last}
-  end
-
-  # The last stretch whose line (0) or row (1) is not after `at`.
-  defp stretch(index, field, at), do: stretch(index, field, at, 0, tuple_size(index) - 1, nil)
-
-  defp stretch(_index, _field, _at, low, high, found) when low > high, do: found
-
-  defp stretch(index, field, at, low, high, found) do
-    middle = div(low + high, 2)
-    candidate = elem(index, middle)
-
-    if elem(candidate, field) <= at,
-      do: stretch(index, field, at, middle + 1, high, candidate),
-      else: stretch(index, field, at, low, middle - 1, found)
   end
 end

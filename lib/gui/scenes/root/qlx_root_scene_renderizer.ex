@@ -480,6 +480,7 @@ defmodule Quillex.RootScene.Renderizer do
       decoration_styles: Quillex.GUI.Palette.decoration_styles(palette(state), :new),
       annotation_styles: Quillex.GUI.Palette.annotation_styles(palette(state)),
       button_styles: Quillex.GUI.Palette.button_styles(palette(state)),
+      show_marks: state.vcs.options.change_marks,
       covers: pills_over(state, frame) ++ search_bar_over(state, frame)
     }
   end
@@ -516,7 +517,8 @@ defmodule Quillex.RootScene.Renderizer do
 
     Map.merge(text_pane_settings(state, frame), %{
       wrap_mode: if(state.word_wrap and alone?, do: :word, else: :none),
-      folding: alone?,
+      # Side by side a block is folded on both, by who knows what is beside it.
+      folding: if(alone?, do: true, else: :host),
       scroll_link: not alone?,
       # Another revision's text is not to be changed.
       read_only: (state.compare == :both and not working_copy?(state)) or revision_alone?(state),
@@ -534,7 +536,8 @@ defmodule Quillex.RootScene.Renderizer do
   defp base_pane_settings(state, frame) do
     Map.merge(text_pane_settings(state, frame), %{
       wrap_mode: :none,
-      folding: false,
+      # There may be nothing beside it, and then it is a document like another.
+      folding: if(state.compare == :base_only, do: true, else: :host),
       scroll_link: true,
       decoration_styles: Quillex.GUI.Palette.decoration_styles(palette(state), :old),
       host_keys: @base_pane_keys
@@ -1983,6 +1986,12 @@ defmodule Quillex.RootScene.Renderizer do
               checked?: vcs.options.collapse_unchanged,
               tooltip: "Hide long runs of lines that are the same. A click shows them again."
             },
+            %Toggle{
+              id: "vcs_change_marks",
+              label: "+ and − beside changed lines",
+              checked?: vcs.options.change_marks,
+              tooltip: "Say in the gutter, too, what the colour says of a line."
+            },
             %Divider{id: "vcs_move_divider"}
           ] ++
           for id <- @vcs_moves do
@@ -2142,14 +2151,17 @@ defmodule Quillex.RootScene.Renderizer do
 
   @not_side_by_side "Not available while comparing side by side."
 
+  # Where a sentence stands in the place of the text.
+  defp unless_textless(row, %{compare: {:message, _}}),
+    do: %{row | enabled?: false, tooltip: "There is no text of this file to fold."}
+
+  defp unless_textless(row, _state), do: row
+
   # The rows that would put a line in another row than its other half.
   defp unless_comparing(row, %{compare: :off}), do: row
 
   defp unless_comparing(%Toggle{} = row, _state),
     do: %{row | enabled?: false, checked?: false, tooltip: @not_side_by_side}
-
-  defp unless_comparing(row, _state),
-    do: %{row | enabled?: false, tooltip: @not_side_by_side}
 
   defp editor_menus(state) do
     [
@@ -2274,8 +2286,8 @@ defmodule Quillex.RootScene.Renderizer do
             # which made "Set Fold Level" look like an afterthought rather than
             # the third member of a group.
             %Divider{id: "view_folding_divider"},
-            unless_comparing(%{command_item(:toggle_fold) | flush_left?: true}, state),
-            unless_comparing(%{command_item(:unfold_all) | flush_left?: true}, state),
+            unless_textless(%{command_item(:toggle_fold) | flush_left?: true}, state),
+            unless_textless(%{command_item(:unfold_all) | flush_left?: true}, state),
             %Select{
               id: "fold_level",
               label: "Set Fold Level",
@@ -2284,7 +2296,7 @@ defmodule Quillex.RootScene.Renderizer do
               closed_caret: :left,
               tooltip: "Collapse all code blocks at the selected nesting level or deeper."
             }
-            |> unless_comparing(state),
+            |> unless_textless(state),
             %Divider{id: "view_display_divider"},
             %Slider{
               id: "text_size",

@@ -11,7 +11,15 @@ defmodule Quillex.Diff.Alignment do
   alias Quillex.Diff.{Decorations, Hunk}
 
   @enforce_keys [:hunks, :left, :right, :change_starts, :rows, :change_rows]
-  defstruct [:hunks, :left, :right, :change_starts, :rows, :change_rows]
+  defstruct [
+    :hunks,
+    :left,
+    :right,
+    :change_starts,
+    :rows,
+    :change_rows,
+    hidden_changes: MapSet.new()
+  ]
 
   @type t :: %__MODULE__{
           hunks: [Hunk.t()],
@@ -19,7 +27,8 @@ defmodule Quillex.Diff.Alignment do
           right: Decorations.t(),
           change_starts: [{pos_integer(), pos_integer()}],
           rows: non_neg_integer(),
-          change_rows: [{row :: pos_integer(), rows :: pos_integer()}]
+          change_rows: [{row :: pos_integer(), rows :: pos_integer()}],
+          hidden_changes: MapSet.t(non_neg_integer())
         }
 
   @doc """
@@ -35,6 +44,8 @@ defmodule Quillex.Diff.Alignment do
 
   `change_starts` has a line that exists on both sides for each hunk, and
   `change_rows` the rows it takes up, of the `rows` there are on either side.
+  `hidden_changes` are those, counted from 0, that a fold hides all of
+  (`Quillex.Diff.Collapse`): none yet.
   """
   @spec build([Hunk.t()], non_neg_integer(), non_neg_integer(), MapSet.t(Hunk.t())) :: t()
   def build(hunks, left_count, right_count, ignored \\ MapSet.new()) do

@@ -733,20 +733,13 @@ defmodule Quillex.RootScene do
   # when focus has just moved between editor children.
   defp route_input({:key, {:key_leftbrace, 1, mods}}, _context, scene)
        when mods in [[:ctrl, :alt], [:alt, :ctrl]] do
-    if keyboard_overlay_open?(scene.assigns.state) or scene.assigns.state.compare != :off do
-      {:noreply, scene}
-    else
-      {line, _col} = get_buffer_cursor(scene) || {1, 1}
-      Scenic.Scene.put_child(scene, :buffer_pane, {:action, {:toggle_fold, line}})
-      {:noreply, scene}
-    end
+    unless keyboard_overlay_open?(scene.assigns.state), do: toggle_fold(scene)
+    {:noreply, scene}
   end
 
   defp route_input({:key, {:key_rightbrace, 1, mods}}, _context, scene)
        when mods in [[:ctrl, :alt], [:alt, :ctrl]] do
-    unless keyboard_overlay_open?(scene.assigns.state) do
-      Scenic.Scene.put_child(scene, :buffer_pane, {:action, :unfold_all})
-    end
+    unless keyboard_overlay_open?(scene.assigns.state), do: put_fold(scene, :unfold_all)
 
     {:noreply, scene}
   end
@@ -1260,9 +1253,11 @@ defmodule Quillex.RootScene do
     # Blame has the line numbers with it.
     blame_changed? = vcs.blame.pane != old_state.vcs.blame.pane
 
+    marks_changed? = vcs.options.change_marks != old_state.vcs.options.change_marks
+
     scene =
       if vcs.active? != old_state.vcs.active? or target_changed? or box_changed? or
-           blame_changed?,
+           blame_changed? or marks_changed?,
          do: render_snapshot(scene, %{old_state | vcs: vcs}),
          else: assign(scene, state: %{old_state | vcs: vcs})
 
@@ -1742,6 +1737,28 @@ defmodule Quillex.RootScene do
   end
 
   # Get the cursor position from the active buffer (Buffer.Process is source of truth)
+  # Folding is done in the text that is in use.
+  defp put_fold(scene, action),
+    do: Scenic.Scene.put_child(scene, fold_pane(scene.assigns.state), {:action, action})
+
+  defp toggle_fold(scene) do
+    {line, _col} =
+      case fold_pane(scene.assigns.state) do
+        :base_pane ->
+          %{cursor: %{line: line, col: col}} = Scenic.PubSub.get!(PaneStore.source(:base))
+          {line, col}
+
+        :buffer_pane ->
+          get_buffer_cursor(scene) || {1, 1}
+      end
+
+    put_fold(scene, {:toggle_fold, line})
+  end
+
+  defp fold_pane(%{compare: :base_only}), do: :base_pane
+  defp fold_pane(%{compare: :both, keyboard_owner: :base_pane}), do: :base_pane
+  defp fold_pane(_state), do: :buffer_pane
+
   defp get_buffer_cursor(scene) do
     with buf_ref when not is_nil(buf_ref) <- scene.assigns.state.active_buf,
          {:ok, buf_state} <- Quillex.Buffer.Process.fetch_buf(buf_ref),
@@ -2308,7 +2325,7 @@ defmodule Quillex.RootScene do
   def handle_event({:menu_value_changed, "fold_level", value}, _from, scene) do
     level = round(value)
     Quillex.RadixCache.ViewStore.set_fold_level(level)
-    Scenic.Scene.put_child(scene, :buffer_pane, {:action, {:fold_to_level, level}})
+    put_fold(scene, {:fold_to_level, level})
     {:noreply, scene}
   end
 
@@ -2408,7 +2425,8 @@ defmodule Quillex.RootScene do
     "vcs_whitespace" => :whitespace,
     "vcs_ignore_blank_lines" => :ignore_blank_lines,
     "vcs_intraline" => :intraline,
-    "vcs_collapse_unchanged" => :collapse_unchanged
+    "vcs_collapse_unchanged" => :collapse_unchanged,
+    "vcs_change_marks" => :change_marks
   }
 
   def handle_event({:menu_value_changed, row, value}, _from, scene)
@@ -2606,21 +2624,15 @@ defmodule Quillex.RootScene do
         {:noreply, scene}
 
       "toggle_fold" ->
-        {line, _col} = get_buffer_cursor(scene) || {1, 1}
-        Scenic.Scene.put_child(scene, :buffer_pane, {:action, {:toggle_fold, line}})
+        toggle_fold(scene)
         {:noreply, scene}
 
       "unfold_all" ->
-        Scenic.Scene.put_child(scene, :buffer_pane, {:action, :unfold_all})
+        put_fold(scene, :unfold_all)
         {:noreply, scene}
 
       "fold_level_" <> level when level in ["1", "2", "3", "4", "5"] ->
-        Scenic.Scene.put_child(
-          scene,
-          :buffer_pane,
-          {:action, {:fold_to_level, String.to_integer(level)}}
-        )
-
+        put_fold(scene, {:fold_to_level, String.to_integer(level)})
         {:noreply, scene}
 
       "save_default_settings" ->
@@ -2862,6 +2874,12 @@ defmodule Quillex.RootScene do
 
   def handle_event({:hidden_line_reached, pane, line}, _from, scene) do
     DiffStore.show_lines(side(pane), line, :around)
+    {:noreply, scene}
+  end
+
+  # Side by side: a block is folded on both sides or on neither.
+  def handle_event({:fold_requested, pane, action}, _from, scene) do
+    DiffStore.fold(side(pane), action)
     {:noreply, scene}
   end
 

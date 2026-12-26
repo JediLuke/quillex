@@ -30,7 +30,7 @@ defmodule Quillex.RadixCache.VcsStore do
           note: nil | {:no_common_ancestor | :shallow | :base_gone | :base_moved, map}
         },
         options: %{algorithm:, whitespace:, ignore_blank_lines:, intraline:,
-                   collapse_unchanged:, renames:, include_untracked:},
+                   collapse_unchanged:, change_marks:, renames:, include_untracked:},
         view: %{layout: :list | :tree, filter:, collapsed: MapSet,
                 filter?: boolean,          # is there a field to filter with
                 commit?: boolean,          # is the box to commit from always there
@@ -138,6 +138,8 @@ defmodule Quillex.RadixCache.VcsStore do
       ignore_blank_lines: false,
       intraline: true,
       collapse_unchanged: false,
+      # A character beside the number of each line that is different.
+      change_marks: false,
       renames: true,
       include_untracked: true
     },
@@ -190,6 +192,7 @@ defmodule Quillex.RadixCache.VcsStore do
     vcs_ignore_blank_lines: [:options, :ignore_blank_lines],
     vcs_intraline: [:options, :intraline],
     vcs_collapse_unchanged: [:options, :collapse_unchanged],
+    vcs_change_marks: [:options, :change_marks],
     vcs_include_untracked: [:options, :include_untracked],
     vcs_show_files_as: [:view, :layout],
     vcs_filter_files: [:view, :filter?],
@@ -270,8 +273,8 @@ defmodule Quillex.RadixCache.VcsStore do
     do: GenServer.cast(__MODULE__, {:compare, %{mode: mode}})
 
   @doc """
-  Set one of the snapshot's `options`. All but `:intraline` and
-  `:collapse_unchanged`, which are how a file is drawn, compare again.
+  Set one of the snapshot's `options`. All but `:intraline`, `:collapse_unchanged`
+  and `:change_marks`, which are how a file is drawn, compare again.
   """
   def set_option(option, value) do
     if not valid_option?(option, value),
@@ -288,6 +291,7 @@ defmodule Quillex.RadixCache.VcsStore do
               :ignore_blank_lines,
               :intraline,
               :collapse_unchanged,
+              :change_marks,
               :renames,
               :include_untracked
             ],
@@ -625,7 +629,7 @@ defmodule Quillex.RadixCache.VcsStore do
     cond do
       unchanged? -> {:noreply, state}
       # Drawn differently, compared the same.
-      option in [:intraline, :collapse_unchanged] -> {:noreply, publish(state)}
+      option in [:intraline, :collapse_unchanged, :change_marks] -> {:noreply, publish(state)}
       true -> {:noreply, run_or_publish(state)}
     end
   end
@@ -1489,8 +1493,10 @@ defmodule Quillex.RadixCache.VcsStore do
   end
 
   defp put_answer(state, {:ok, found, fingerprint}) do
-    # How a line's words are marked is no part of the question.
-    options = Map.delete(state.request.options, :intraline)
+    # How a file is drawn is no part of the question.
+    options =
+      Map.drop(state.request.options, [:intraline, :collapse_unchanged, :change_marks])
+
     answered = {found.comparison.left, found.comparison.right, options}
 
     # Only the same question asked again can say that a file has changed.

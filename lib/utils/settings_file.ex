@@ -62,6 +62,7 @@ defmodule Quillex.SettingsFile do
     :vcs_ignore_blank_lines,
     :vcs_intraline,
     :vcs_collapse_unchanged,
+    :vcs_change_marks,
     :vcs_show_files_as,
     :vcs_filter_files,
     :vcs_show_commit,

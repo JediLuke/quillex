@@ -103,7 +103,7 @@ defmodule Quillex.MixProject do
         :scenic_widget_contrib,
         "../scenic-widget-contrib",
         "https://github.com/JediLuke/scenic-widget-contrib.git",
-        "46afa2d46bd3669de27c0ee681723f96be278e6b"
+        "c5f8f9e0d8a6145fdbe7b90b6c7808d948a65e0a"
       ),
       {:elixir_uuid, "~> 1.2"},
       {:font_metrics, "~> 0.5"},
