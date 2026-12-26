@@ -1156,3 +1156,16 @@ a lighter one, on the right; and every difference is marked, however much of the
 - Not so: folds in a comparison are not kept when another file is chosen. Where a change
   makes a block of one side face lines after the block on the other, those are hidden
   too, for the two would not be level otherwise.
+
+## 2026-12-25: free scroll with the middle button
+
+- **The middle button held down scrolls the text towards the pointer**, up, down and
+  sideways, in a file by itself and on either side of a comparison, where the other side
+  goes along (`ScenicWidgets.TextField.FreeScroll`). Four arrows are drawn where it was
+  pressed; within 12 pixels of them nothing moves, and further away it is faster. The
+  caret, the selection and the keyboard stay where they were. 383.
+- The pointer is the field's alone meanwhile, so it may leave the pane, and nothing it
+  passes lights up.
+- The arrows were in the graph and not on the screen at first: what is drawn after the
+  text is clipped as the text was, unless it has a clip of its own.
+- Not so: the sidebar's lists have no free scroll, only text has.
