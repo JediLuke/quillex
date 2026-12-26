@@ -540,6 +540,8 @@ defmodule Quillex.GUI.Palette do
       border: p.border,
       focused_border: p.focused_border,
       selection: p.selection,
+      occurrence: occurrence(p),
+      occurrence_border: occurrence_border(p),
       search_match: p.search_match,
       search_current_match: p.search_current_match,
       matching_brace: p.matching_brace,
@@ -547,6 +549,15 @@ defmodule Quillex.GUI.Palette do
       scrollbar_track: p.scrollbar_track,
       scrollbar_thumb: p.scrollbar_thumb
     }
+  end
+
+  # The other places of a word that is selected: the selection's colour, much fainter,
+  # and a thin line around it, to be found on the colours of a change too.
+  defp occurrence(%{selection: {r, g, b, a}}), do: {r, g, b, round(a * 0.4)}
+
+  defp occurrence_border(%{editor_fg: colour}) do
+    {:color_rgba, {r, g, b, _a}} = Scenic.Color.to_rgba(colour)
+    {r, g, b, 90}
   end
 
   @doc """

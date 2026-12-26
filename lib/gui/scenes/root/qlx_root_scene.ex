@@ -2831,6 +2831,17 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
+  # A word selected on one side is lit on the other too.
+  def handle_event({:occurrence, :buffer_pane, wanted}, _from, scene) do
+    Scenic.Scene.put_child(scene, :base_pane, {:show_occurrence, wanted})
+    {:noreply, scene}
+  end
+
+  def handle_event({:occurrence, :base_pane, wanted}, _from, scene) do
+    Scenic.Scene.put_child(scene, :buffer_pane, {:show_occurrence, wanted})
+    {:noreply, scene}
+  end
+
   # The strip beside the scrollbar was clicked: to the change nearest to there.
   def handle_event({:overview_clicked, :overview, line}, _from, scene) do
     Scenic.Scene.put_child(scene, :buffer_pane, {:go_to, {line, 1}})
