@@ -126,6 +126,8 @@ defmodule Quillex.VcsCommitSpex do
         assert box().label == "Commit"
         click_action(:stage, "README.md", :unstaged)
         assert wait_until(fn -> box().label == "Commit 1 file" end)
+        # The rows move up as the first one goes: not until they have.
+        settle()
         click_action(:stage, "notes.txt", :unstaged)
         assert wait_until(fn -> box().label == "Commit 2 files" end)
         settle()

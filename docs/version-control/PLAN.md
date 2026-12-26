@@ -1169,3 +1169,16 @@ a lighter one, on the right; and every difference is marked, however much of the
 - The arrows were in the graph and not on the screen at first: what is drawn after the
   text is clipped as the text was, unless it has a clip of its own.
 - Not so: the sidebar's lists have no free scroll, only text has.
+
+## 2026-12-25: a search result's line, read sideways
+
+- **Shift and the wheel over a result moves its line in the row**, back to its start and
+  on to its end; a wheel that goes sideways does without Shift
+  (`ScenicWidgets.SearchPane.Sideways`). Its number stays. One row at a time is moved,
+  and it shows its match again when the pointer goes to another row or off the pane. 384.
+- The model sends all of the line (`whole`) beside the piece the row shows. A line of a
+  megabyte takes 0.2 s to be moved the first time, and under 1 ms after that.
+- Rows end before the scrollbar: a line's last letter was under it. A row is no longer
+  lit once the pointer has left the pane.
+- 343 clicked the second file's button while the list was still moving; it waits now.
+- Not so: names of files and folders that are too long for the pane are not moved.
