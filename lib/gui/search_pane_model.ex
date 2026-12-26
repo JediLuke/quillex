@@ -97,8 +97,8 @@ defmodule Quillex.GUI.SearchPaneModel do
           navigable?: false,
           matches:
             Enum.map(Enum.with_index(rows, 1), fn {row, idx} ->
-              {text, match_start} =
-                filename_text(DisplayText.visible(row.label), row.match_start)
+              label = DisplayText.visible(row.label)
+              {text, match_start} = filename_text(label, row.match_start)
 
               %{
                 line: idx,
@@ -106,6 +106,7 @@ defmodule Quillex.GUI.SearchPaneModel do
                 text: text,
                 match_start: match_start,
                 match_len: row.match_len,
+                whole: %{text: label, match_start: row.match_start},
                 current?: false,
                 skipped?: MapSet.member?(dismissed, {path, idx, 1})
               }
@@ -257,9 +258,19 @@ defmodule Quillex.GUI.SearchPaneModel do
       text: excerpt,
       match_start: offset,
       match_len: String.length(matched),
+      whole: whole(text, col),
       current?: Map.get(snapshot, :active_match) == {path, line, col},
       skipped?: MapSet.member?(Map.get(snapshot, :dismissed, MapSet.new()), {path, line, col})
     }
+  end
+
+  # The line itself, for the row to be moved along (Shift+scroll), and where the match
+  # is in it. As it is in the file but for its indentation: a line can be a megabyte,
+  # and this way it is not copied for each match in it.
+  defp whole(text, col) do
+    trimmed = String.trim_leading(text)
+    indentation = String.length(text) - String.length(trimmed)
+    %{text: trimmed, match_start: max(col - 1 - indentation, 0)}
   end
 
   @doc """
@@ -270,9 +281,7 @@ defmodule Quillex.GUI.SearchPaneModel do
   the unit the pane measures its highlight rectangle in.
   """
   def excerpt(text, col) do
-    trimmed = String.trim_leading(text)
-    lead_dropped = String.length(text) - String.length(trimmed)
-    match_idx = max(col - 1 - lead_dropped, 0)
+    %{text: trimmed, match_start: match_idx} = whole(text, col)
 
     # Measured in cells, not graphemes: a zero-width character draws nothing,
     # and counting it cut a line that fits behind a "…" (QA B-376).
