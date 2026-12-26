@@ -126,6 +126,7 @@ defmodule Quillex.VcsModeEnterLeaveSpex do
       when_ "the mode is entered, and left with Escape in the list", context do
         enter_branches!()
         assert child_state(:file_nav) == nil
+        assert root_state().file_nav_width == context.width
         Probes.send_keys("escape", [])
         assert wait_until(fn -> child_state(:file_nav) != nil end)
         settle()

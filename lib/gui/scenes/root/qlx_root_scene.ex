@@ -3067,7 +3067,7 @@ defmodule Quillex.RootScene do
     {:noreply, scene}
   end
 
-  def handle_event({:row_pane, :header, :swap}, _from, scene) do
+  def handle_event({:row_pane, :setting, :swap, :activate}, _from, scene) do
     VcsStore.swap_sides()
     {:noreply, scene}
   end

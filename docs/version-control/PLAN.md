@@ -1116,3 +1116,14 @@ a lighter one, on the right; and every difference is marked, however much of the
 - Not so: a staged line has one shade on both sides. Lines are still paired by position, so
   a line edited beside one that was added may be compared with its neighbour.
 - Solarized Light's shades lie close (1.17), for its text is dim and has to be read on them.
+
+## 2026-12-25: three small things from use
+
+- **Shift and the wheel** went sideways only over the side with the keyboard: a wheel
+  event says nothing of Shift, and a `TextField` without the keyboard dropped every key.
+  It hears Shift now (`State.hear_shift/2`). 311 has it for both sides, typing in either.
+- **The list opens as wide as the sidebar is**, and leaving changes no width. It used to be
+  made 360 px wide at least; a search still is.
+- **From and To are equally wide.** The button to swap them could not be used beside
+  "Your files now", and looked like a gap. It is "Swap From and To" behind the gear, and
+  there only when both sides are revisions.

@@ -235,7 +235,8 @@ defmodule Quillex.VcsSidebarLikeSearchSpex do
         click_name("row_pane_header_show_branches")
         settle()
         ids = for w <- RowPane.State.header_widgets(pane()), do: w.id
-        assert {:picker, :base} in ids and {:picker, :target} in ids and {:button, :swap} in ids
+        [from, to] = for side <- [:base, :target], do: place(part({:picker, side}))
+        assert Map.take(from, [:x, :w, :h]) == Map.take(to, [:x, :w, :h])
         refute Enum.any?(ids, &match?({:line, _}, &1))
         assert [%{id: {:section, :changes}, label: "Changes"} | _] = rows()
         assert count(:changes) == Integer.to_string(length(VcsStore.get_state().changes))

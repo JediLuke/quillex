@@ -81,6 +81,8 @@ defmodule Quillex.VcsBisectSpex do
     scenario "from beginning to end" do
       given_ "the first step, between the two the dialogs suggest", context do
         before = trace(context.scratch)
+        # Wide enough for who made a commit to be beside it.
+        Quillex.RadixCache.ViewStore.set_file_nav_width(360)
         view = start_bisect!()
         assert view.session.bad.id == context.ids["c16"]
         assert view.session.good.id == context.ids["c1"]

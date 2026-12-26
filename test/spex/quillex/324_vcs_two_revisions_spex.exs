@@ -65,7 +65,7 @@ defmodule Quillex.VcsTwoRevisionsSpex do
       then_ "the button names the target, and its own dialog has the working copy first",
             context do
         assert side(:target).label == "Your files now"
-        refute side(:target).beside.enabled?
+        assert side(:target).beside == nil
         Probes.click_element("row_pane_header_target")
 
         assert wait_until(fn ->
@@ -137,8 +137,7 @@ defmodule Quillex.VcsTwoRevisionsSpex do
 
     scenario "swapping the sides" do
       then_ "what was added is removed, and what was gone is there", context do
-        assert side(:target).beside.enabled?
-        Probes.click_element("row_pane_header_swap")
+        setting(:swap)
         assert wait_until(fn -> VcsStore.get_state().comparison.target == "one" end)
         settle()
         assert {side(:base).label, side(:target).label} == {"two", "one"}

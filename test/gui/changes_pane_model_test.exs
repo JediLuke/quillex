@@ -171,8 +171,9 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
                control(model, :show_uncommitted)
 
       assert %{label: "main", caption: "From"} = control(model, :base)
-      assert %{label: "Your files now", beside: swap} = control(model, :target)
-      assert %{id: :swap, enabled?: false} = swap
+      assert %{label: "Your files now", beside: nil} = control(model, :target)
+      # Your files are no side to start from.
+      assert setting(model, :swap) == nil
       assert %{checked?: false, enabled?: true} = setting(model, :everything)
 
       direct = build(put_in(vcs(changes).comparison.mode, :direct))
@@ -181,7 +182,8 @@ defmodule Quillex.GUI.ChangesPaneModelTest do
 
       two = build(put_in(vcs(changes).comparison.target, "feature"))
       assert hd(compared(two)) == "What feature added since it left main"
-      assert control(two, :target).beside.enabled?
+      assert control(two, :target).beside == nil
+      assert %{label: "Swap From and To", enabled?: true} = setting(two, :swap)
     end
 
     test "of what is not committed: the branch, and the commit as git has it" do

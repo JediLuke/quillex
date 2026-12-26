@@ -170,7 +170,7 @@ defmodule Quillex.RadixCache.ViewStore do
   @doc "Show version control's changed files, remembering what the sidebar held."
   def open_changes, do: GenServer.cast(__MODULE__, :open_changes)
 
-  @doc "Give the sidebar back what it held before `open_changes/0`, and its width."
+  @doc "Give the sidebar back what it held before `open_changes/0`."
   def close_changes, do: GenServer.cast(__MODULE__, :close_changes)
 
   @doc "Match Case and Regex, as the find bar's toggles set them."
@@ -404,28 +404,17 @@ defmodule Quillex.RadixCache.ViewStore do
       nil ->
         {:noreply, publish(state, put_side(state.view, :files))}
 
-      before ->
-        state = %{state | side_before: %{before | side_mode: :files}}
-        {:noreply, publish(state, put_side(state.view, :changes))}
+      _before ->
+        {:noreply, publish(%{state | side_before: :files}, put_side(state.view, :changes))}
     end
   end
 
   def handle_cast(:close_project_search, state), do: {:noreply, state}
 
+  # As wide as what it takes the place of: the same tree, with something over it.
   def handle_cast(:open_changes, %{side_before: nil} = state) do
-    width = max(state.view.file_nav_width, @rows_min_width)
-
-    before = %{
-      side_mode: state.view.side_mode,
-      width: state.view.file_nav_width,
-      widened_to: width
-    }
-
-    {:noreply,
-     publish(
-       %{state | side_before: before},
-       %{put_side(state.view, :changes) | file_nav_width: width}
-     )}
+    state = %{state | side_before: state.view.side_mode}
+    {:noreply, publish(state, put_side(state.view, :changes))}
   end
 
   def handle_cast(:open_changes, state),
@@ -433,17 +422,8 @@ defmodule Quillex.RadixCache.ViewStore do
 
   def handle_cast(:close_changes, %{side_before: nil} = state), do: {:noreply, state}
 
-  # A width the user chose meanwhile is kept.
-  def handle_cast(:close_changes, %{side_before: before, view: view} = state) do
-    width =
-      if view.file_nav_width == before.widened_to, do: before.width, else: view.file_nav_width
-
-    {:noreply,
-     publish(
-       %{state | side_before: nil},
-       %{put_side(view, before.side_mode) | file_nav_width: width}
-     )}
-  end
+  def handle_cast(:close_changes, %{side_before: before, view: view} = state),
+    do: {:noreply, publish(%{state | side_before: nil}, put_side(view, before))}
 
   def handle_cast({:set_search_opts, opts}, state) do
     {:noreply, publish(state, %{state.view | search_opts: opts})}
