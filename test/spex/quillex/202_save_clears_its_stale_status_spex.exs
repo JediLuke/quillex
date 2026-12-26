@@ -88,8 +88,9 @@ defmodule Quillex.SaveClearsItsStaleStatusSpex do
   end
 
   defp assert_written_and_warning_gone(context) do
-    assert wait_until(fn -> File.exists?(context.path) end, 15), "the save wrote nothing"
-    assert File.read!(context.path) == "kept\n"
+    # A file being written is there before its text is.
+    assert wait_until(fn -> File.read(context.path) == {:ok, "kept\n"} end, 15),
+           "the save did not write the text back: #{inspect(File.read(context.path))}"
 
     # Well inside the warning's own eight seconds.
     assert wait_until(fn -> not deleted_warning_up?() end, 15),
