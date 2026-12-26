@@ -191,6 +191,8 @@ defmodule Quillex.RootScene.State do
             # digits, so a full editable field would be more machinery than the
             # interaction deserves.
             show_goto_line: false,
+            # The pointer is on the close of this prompt, or of the one below.
+            prompt_close_lit?: false,
             goto_line_input: "",
             # Ctrl+A selected the whole number: the next digit replaces it (QA B-334).
             goto_line_all_selected: false,

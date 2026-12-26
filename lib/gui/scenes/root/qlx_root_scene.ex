@@ -846,6 +846,13 @@ defmodule Quillex.RootScene do
     end
   end
 
+  # Go to Line and Search Files by Name are drawn by this scene, and so is their
+  # close with the pointer on it.
+  defp route_input({moved, _}, close, scene)
+       when moved in [:cursor_enter, :cursor_leave] and
+              close in [:goto_line_close, :file_finder_close],
+       do: {:noreply, light_close(scene, moved == :cursor_enter)}
+
   # File navigator resize drag. The root scene owns this short-lived gesture;
   # ViewStore remains authoritative for the committed width and visibility.
   defp route_input({:cursor_pos, {x, _y} = coords}, _context, scene)
@@ -3678,6 +3685,7 @@ defmodule Quillex.RootScene do
     new_state = %{
       state
       | show_goto_line: true,
+        prompt_close_lit?: false,
         goto_line_input: "",
         goto_line_caret: 0,
         goto_line_all_selected: false,
@@ -3730,7 +3738,8 @@ defmodule Quillex.RootScene do
           "×",
           {width - 34, 8},
           {24, 24},
-          palette
+          palette,
+          close_style(state)
         )
         |> Scenic.Primitives.text("Choose a line from 1 to #{total}",
           translate: {14, 43},
@@ -3842,6 +3851,22 @@ defmodule Quillex.RootScene do
     )
   end
 
+  # A leave can arrive after the prompt was shut.
+  defp light_close(scene, lit?) do
+    state = %{scene.assigns.state | prompt_close_lit?: lit?}
+
+    graph =
+      cond do
+        state.show_goto_line -> goto_line_graph(scene.assigns.graph, state)
+        state.show_file_finder -> file_finder_graph(scene.assigns.graph, state)
+        true -> scene.assigns.graph
+      end
+
+    scene |> assign(state: state, graph: graph) |> push_graph(graph)
+  end
+
+  defp close_style(%{prompt_close_lit?: lit?}), do: if(lit?, do: :primary, else: :normal)
+
   defp goto_line_button(graph, id, label, {x, y}, {w, h}, palette, style \\ :normal) do
     fill = if style == :primary, do: palette.accent, else: palette.pane_hover_bg
     text = if style == :primary, do: palette.accent_fg, else: palette.pane_fg
@@ -3852,7 +3877,7 @@ defmodule Quillex.RootScene do
       translate: {x, y},
       fill: fill,
       stroke: {1, palette.pane_border},
-      input: :cursor_button
+      input: [:cursor_button, :cursor_enter]
     )
     |> Scenic.Primitives.text(label,
       translate: {x + w / 2, y + h - 8},
@@ -4006,6 +4031,7 @@ defmodule Quillex.RootScene do
     new_state = %{
       state
       | show_file_finder: true,
+        prompt_close_lit?: false,
         file_finder_input: "",
         file_finder_caret: 0,
         file_finder_all_selected: false,
@@ -4166,7 +4192,14 @@ defmodule Quillex.RootScene do
           fill: palette.pane_fg,
           font_size: 15
         )
-        |> goto_line_button(:file_finder_close, "×", {width - 34, 8}, {24, 24}, palette)
+        |> goto_line_button(
+          :file_finder_close,
+          "×",
+          {width - 34, 8},
+          {24, 24},
+          palette,
+          close_style(state)
+        )
         |> Scenic.Primitives.text(file_finder_summary(state),
           translate: {14, 43},
           fill: palette.pane_dim,

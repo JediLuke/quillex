@@ -1127,3 +1127,15 @@ a lighter one, on the right; and every difference is marked, however much of the
 - **From and To are equally wide.** The button to swap them could not be used beside
   "Your files now", and looked like a gap. It is "Swap From and To" behind the gear, and
   there only when both sides are revisions.
+
+## 2026-12-25: the find bar's clicks, and the close of a dialog
+
+- **Next went on from the wrong line.** The gate over the text is there while the find bar
+  has the keyboard. A click in the text, or on another file, takes the keyboard and leaves
+  the bar, and from then on a press on Next was also a press on the line behind it: matches
+  were skipped, or the same one was found for ever. The bar is one of the text's `covers`
+  now, whoever has the keyboard. It was so in every file, not only in a comparison. 380.
+- **A close lights up as a menu's row does**, in every panel and dialog (`PaneLook.close/4`).
+  It was lit with `row_hover`, which on a dialog's header is the header's own colour. Go to
+  Line and Search Files by Name had no light at all. 381.
+- Not so: there is no colour for the press itself, for the press shuts the dialog.
