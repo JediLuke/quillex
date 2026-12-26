@@ -1182,3 +1182,17 @@ a lighter one, on the right; and every difference is marked, however much of the
   lit once the pointer has left the pane.
 - 343 clicked the second file's button while the list was still moving; it waits now.
 - Not so: names of files and folders that are too long for the pane are not moved.
+
+## 2026-12-25: Shift and the wheel with Find open; the other places of a selected word
+
+- **With the find bar open, Shift and the wheel scrolled down and not sideways**, until
+  the text was clicked: a field with something over it heard no keys at all, and so not
+  Shift. It hears that one now, on both sides of a comparison. 385 failed first.
+- **A word that is selected is lit faintly wherever else it is on the screen**, in a file
+  by itself and on both sides of a comparison (`ScenicWidgets.TextField.Occurrences`).
+  A whole word is lit where it is a whole word, a piece of one wherever it is; capitals
+  count. Only the lines that are drawn are looked at. The colours come from each theme's
+  selection and text. 385.
+- Not lit: a selection of more than one line, of blanks, or of one letter of a word; and
+  nothing in lines of more than 10,000 bytes.
+- 08 and 151 fail now and then when run after certain others, before this too.
