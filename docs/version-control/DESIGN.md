@@ -421,8 +421,16 @@ threshold is a setting in advanced settings, not in the menu.
   model per wrapped row; that is deferred (see `PLAN.md`, not doing in phase 1).
   The View ▸ Word Wrap toggle shows as off-and-disabled with the tooltip "Not
   available while comparing side by side".
-- **Folds are opened** on entering the diff and manual folding is disabled in
-  both panes. In its place, phase 1c adds **Collapse Unchanged**: runs of more
+- **Folding** works as it does without a comparison: the triangle beside a line's
+  number, the keys, the View menu, the menu of the gutter. A block is folded on both
+  sides at once, whichever was asked, with the rows that face it, so the sides stay
+  level and scroll as one. The row under the header says how many lines are hidden on
+  its side, and how many changes: "… 12 lines, 2 changes". A block that only one side
+  has faces a blank row. What sends the caret into a fold (a change, a match, a line
+  gone to) opens it. These folds are the comparison's: the document's own are put
+  aside on entering and are there again after. A deleted file, shown by itself, folds
+  by itself.
+- Phase 1c adds **Collapse Unchanged**: runs of more
   than eight unchanged lines fold to one row ("… 212 unchanged lines") on both
   sides at once, with three lines of context kept around each change. Off until
   chosen. A click on the row shows its lines; a caret that is sent to a hidden

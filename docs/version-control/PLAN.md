@@ -179,7 +179,7 @@ push last, each with its own safety design.
 | Not doing | Why |
 |---|---|
 | Word wrap inside the side-by-side view | Each wrapped row would need its own filler accounting on the other side. Wrap is switched off while comparing. Revisit with inline layout |
-| Manual folding inside the diff | Replaced by Collapse Unchanged (1c), which folds both sides together |
+| Manual folding inside the diff | Was replaced by Collapse Unchanged (1c); it is there since 2026-12-25, on both sides together |
 | A pure-Elixir diff engine, or a NIF | `ARCHITECTURE.md` section 11 |
 | Structural (syntax-tree) diff as a layout | `DIFFING.md` 7.4: the modest version ("formatting only" detection) is phase 3; a difftastic-style view is not planned |
 | Moved-code detection | `DIFFING.md` 7.2: git offers it only as colour. Revisit in phase 3 with our own detection if wanted |
@@ -1139,3 +1139,20 @@ a lighter one, on the right; and every difference is marked, however much of the
   It was lit with `row_hover`, which on a dialog's header is the header's own colour. Go to
   Line and Search Files by Name had no light at all. 381.
 - Not so: there is no colour for the press itself, for the press shuts the dialog.
+
+## 2026-12-25: folding in a comparison, and no + and − unless asked for
+
+- **Code folds in a comparison as it does without one**, on both sides at once
+  (`Quillex.Diff.Folds`, `DiffStore.fold/2`). A `TextField` with `folding: :host` looks
+  and is used as ever, and asks for each fold; the answer is a collapsed run and
+  `folded` in the decorations of both sides. The rows of a block are hidden with
+  whatever faces them. 382, and a property: both sides have as many rows, whatever is
+  folded.
+- A change that is all in a fold has no buttons, and is counted on the row that stands
+  for it. Going to it opens the fold.
+- **The + and − in the gutter are an option**, off at first: "+ and − beside changed
+  lines" in the Version Control menu, saved with the other settings. The gutter is
+  then as wide as it is without a comparison.
+- Not so: folds in a comparison are not kept when another file is chosen. Where a change
+  makes a block of one side face lines after the block on the other, those are hidden
+  too, for the two would not be level otherwise.

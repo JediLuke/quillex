@@ -84,6 +84,14 @@ defmodule Quillex.RadixCache.DiffStore do
   base or the option changes: a run must not shut under a caret that has only
   just left it.
 
+  ## Folded blocks
+
+  A side by itself cannot fold: it would be out of level with the other. A block that
+  is folded on either (`fold/2`) is so on both, `Quillex.Diff.Folds`, with the
+  changes in it, whatever `:collapse_unchanged` is. Folds last as long as what was
+  opened, and follow the edits. The caret is brought out of one that is made, and one
+  that it comes to is opened.
+
   ## The target document
 
   When the target is a revision, not the working copy, there is no document for
@@ -97,7 +105,7 @@ defmodule Quillex.RadixCache.DiffStore do
   alias Quillex.Buffer.{BufferManager, PathIdentity}
   alias Quillex.BufferSupervisor
   alias Quillex.Diff
-  alias Quillex.Diff.{Alignment, Collapse, Decorations, Hunk, Pick, Revert, Staged}
+  alias Quillex.Diff.{Alignment, Collapse, Decorations, Folds, Hunk, Pick, Revert, Staged}
   alias Quillex.Files.TextFile
   alias Quillex.RadixCache.{PaneStore, Sources, VcsStore}
   alias Quillex.Structs.BufState
@@ -150,6 +158,14 @@ defmodule Quillex.RadixCache.DiffStore do
   def show_lines(side, line, how)
       when side in [:left, :right] and is_integer(line) and how in [:run, :around],
       do: GenServer.cast(__MODULE__, {:show_lines, side, line, how})
+
+  @doc """
+  Fold or unfold on both sides, as a side was asked to in the words of
+  `ScenicWidgets.TextField`: `{:toggle_fold, line}`, `{:fold_to_level, 1..5}` or
+  `:unfold_all`. Of text edited a moment ago it is done when that has been compared.
+  """
+  def fold(side, action) when side in [:left, :right],
+    do: GenServer.cast(__MODULE__, {:fold, side, action})
 
   @doc """
   The buffer action that puts the base's text back for the change that `line` of
@@ -221,6 +237,11 @@ defmodule Quillex.RadixCache.DiffStore do
        staged: nil,
        collapse?: false,
        opened: [],
+       # The folded blocks, Quillex.Diff.Folds; `{uuid, lines}` of the right side
+       # they were last true of; and what was asked of a text not yet compared.
+       folds: MapSet.new(),
+       fold_text: nil,
+       fold_later: [],
        # {uuid, source, wanted path} => is it the wanted file; see showing?/2.
        identity: nil,
        loading: nil,
@@ -260,14 +281,22 @@ defmodule Quillex.RadixCache.DiffStore do
   # The one asked for is on its way, or it is no revision.
   def handle_cast({:show_target, _path}, state), do: {:noreply, state}
 
-  def handle_cast({:show_lines, side, line, how}, %{collapse?: true, aligned: %{}} = state) do
-    case Collapse.open(state.aligned, state.opened, side, line, how) do
-      :shown -> {:noreply, state}
-      {:ok, lines} -> {:noreply, redraw_if_current(%{state | opened: [lines | state.opened]})}
+  def handle_cast({:show_lines, side, line, how}, %{aligned: %{}, live: %{}} = state) do
+    case show(state, side, line, how) do
+      ^state -> {:noreply, state}
+      state -> {:noreply, redraw_if_current(state)}
     end
   end
 
   def handle_cast({:show_lines, _side, _line, _how}, state), do: {:noreply, state}
+
+  def handle_cast({:fold, _side, _action}, %{wanted: nil} = state), do: {:noreply, state}
+
+  def handle_cast({:fold, side, action}, state) do
+    if current?(state),
+      do: {:noreply, state |> fold(side, action) |> redraw()},
+      else: {:noreply, %{state | fold_later: state.fold_later ++ [{side, action}]}}
+  end
 
   # The comparison, the selection or an option changed; or nothing we follow did.
   @impl true
@@ -314,10 +343,10 @@ defmodule Quillex.RadixCache.DiffStore do
 
       # Another document came or went: there is no flicker to avoid by waiting.
       live == nil or state.live == nil or live.uuid != state.live.uuid ->
-        {:noreply, %{state | live: live} |> next_generation() |> compare()}
+        {:noreply, state |> live_now(live) |> next_generation() |> compare()}
 
       true ->
-        {:noreply, %{state | live: live} |> next_generation() |> debounce()}
+        {:noreply, state |> live_now(live) |> next_generation() |> debounce()}
     end
   end
 
@@ -632,7 +661,7 @@ defmodule Quillex.RadixCache.DiffStore do
       else
         # What was opened is counted in the lines of the one before.
         replace_base(
-          %{state | opened: []},
+          %{state | opened: [], folds: MapSet.new()},
           Map.put(base, :uuid, start_base(wanted, lines, line_ending))
         )
       end
@@ -809,7 +838,12 @@ defmodule Quillex.RadixCache.DiffStore do
   defp compared(state, {:error, %Error{} = error}), do: failed(state, error)
 
   defp compared(state, %Alignment{} = aligned) do
-    %{state | aligned: aligned}
+    state = %{state | aligned: aligned}
+
+    state.fold_later
+    |> Enum.reduce(%{state | fold_later: []}, fn {side, action}, acc ->
+      fold(acc, side, action)
+    end)
     |> redraw()
     |> publish(%{
       path: state.wanted.path,
@@ -837,14 +871,27 @@ defmodule Quillex.RadixCache.DiffStore do
 
   # What the two panes are given of the comparison there is.
   defp redraw(%{aligned: aligned} = state) do
-    {drawn, state} = if state.collapse?, do: collapsed(state), else: {aligned, state}
+    # The caret is never among the lines that are hidden, and where it has been
+    # stays open.
+    state = show(state, :right, state.caret, :around)
+    opened = if state.collapse?, do: state.opened, else: :everything
+    drawn = Collapse.apply(aligned, opened, Folds.runs(aligned, state.folds, texts(state)))
 
     decorate(
       state,
       payload(drawn.left, state.base),
       payload(drawn.right, state.live),
-      drawn |> Alignment.overview() |> with_buttons(state)
+      drawn |> Alignment.overview() |> with_buttons(state) |> without_hidden(drawn.hidden_changes)
     )
+  end
+
+  # Nothing is done with a change that cannot be seen.
+  defp without_hidden(%{marks: marks} = overview, hidden) do
+    marks =
+      for {mark, at} <- Enum.with_index(marks),
+          do: if(MapSet.member?(hidden, at), do: %{mark | actions: []}, else: mark)
+
+    %{overview | marks: marks}
   end
 
   # What can be done with a change goes with it, by its kind. Of what a commit
@@ -874,16 +921,64 @@ defmodule Quillex.RadixCache.DiffStore do
   defp actions(:staged), do: [:unstage]
   defp actions(:partly), do: [:stage, :unstage]
 
-  # The caret is never among the lines that are hidden, and where it has been
-  # stays open.
-  defp collapsed(%{aligned: aligned, opened: opened} = state) do
-    opened =
-      case Collapse.open(aligned, opened, :right, state.caret, :around) do
-        :shown -> opened
-        {:ok, lines} -> [lines | opened]
+  # A line that is hidden is shown, whatever hides it.
+  defp show(%{aligned: aligned, opened: opened} = state, side, line, how) do
+    case Folds.open(aligned, state.folds, texts(state), side, line, how) do
+      {:ok, folds} ->
+        %{state | folds: folds}
+
+      :shown ->
+        opened =
+          with true <- state.collapse?,
+               {:ok, lines} <- Collapse.open(aligned, opened, side, line, how) do
+            [lines | opened]
+          else
+            _not_hidden -> opened
+          end
+
+        %{state | opened: opened}
+    end
+  end
+
+  defp texts(%{base: base, live: live}), do: {base.lines, live.lines}
+
+  defp fold(%{aligned: aligned} = state, side, action) do
+    folds =
+      case action do
+        {:toggle_fold, line} -> Folds.toggle(aligned, state.folds, texts(state), side, line)
+        {:fold_to_level, level} -> Folds.to_level(aligned, texts(state), level)
+        :unfold_all -> MapSet.new()
       end
 
-    {Collapse.apply(aligned, opened), %{state | opened: opened}}
+    runs = Folds.runs(aligned, folds, texts(state))
+    base = Scenic.PubSub.get!(Sources.pane(:base))
+    lead_out(state, runs, :left, base.cursor.line, PaneStore.Base)
+
+    case lead_out(state, runs, :right, state.caret, PaneStore) do
+      # What it says of itself is on its way, and would be too late: the fold that it
+      # is in is opened.
+      {line, _col} -> %{state | folds: folds, caret: line}
+      nil -> %{state | folds: folds}
+    end
+  end
+
+  defp lead_out(state, runs, side, line, pane) do
+    way_out = Folds.way_out(state.aligned, runs, texts(state), side, line)
+    if way_out, do: GenServer.cast(pane, {:action, [{:set_cursor, way_out}]})
+    way_out
+  end
+
+  # The folds go with the text on the right.
+  defp live_now(state, nil), do: %{state | live: nil}
+
+  defp live_now(state, %{uuid: uuid, lines: lines} = live) do
+    folds =
+      case state.fold_text do
+        {^uuid, before} -> Folds.shift(state.folds, before, lines)
+        _another -> Folds.of_left(state.folds)
+      end
+
+    %{state | live: live, folds: folds, fold_text: {uuid, lines}}
   end
 
   defp collapse(%{collapse?: same} = state, same), do: state
@@ -1047,6 +1142,9 @@ defmodule Quillex.RadixCache.DiffStore do
         sections: nil,
         staged: nil,
         opened: [],
+        folds: MapSet.new(),
+        fold_text: nil,
+        fold_later: [],
         identity: nil,
         view: view
     }

@@ -111,6 +111,7 @@ defmodule Quillex.SettingsFileTest do
              vcs_ignore_blank_lines: false,
              vcs_intraline: true,
              vcs_collapse_unchanged: true,
+             vcs_change_marks: false,
              vcs_include_untracked: false,
              vcs_show_files_as: :tree,
              vcs_filter_files: false,

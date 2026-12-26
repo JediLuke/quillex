@@ -82,7 +82,8 @@ defmodule Quillex.VcsSplitSpex do
         wrap = menu_item(:view, "word_wrap")
         refute wrap.enabled?
         assert wrap.tooltip == "Not available while comparing side by side."
-        refute menu_item(:view, "toggle_fold").enabled?
+        # Folding is, on both sides at once: 382.
+        assert menu_item(:view, "toggle_fold").enabled?
         {:ok, context}
       end
 

@@ -134,7 +134,8 @@ defmodule Quillex.RadixCache.DiffStoreTest do
              line_bg: %{2 => :changed},
              marks: %{2 => "~"},
              ranges: %{},
-             collapsed: %{}
+             collapsed: %{},
+             folded: %{}
            }
 
     assert decorations(:main) == %{
@@ -144,7 +145,8 @@ defmodule Quillex.RadixCache.DiffStoreTest do
              line_bg: %{2 => :changed, 4 => :added},
              marks: %{2 => "~", 4 => "+"},
              ranges: %{},
-             collapsed: %{}
+             collapsed: %{},
+             folded: %{}
            }
 
     assert %{uuid: ^base_uuid, data: ["one", "two", "three", ""], read_only?: true} =
@@ -405,6 +407,48 @@ defmodule Quillex.RadixCache.DiffStoreTest do
 
   defp hidden(pane),
     do: Map.new(decorations(pane).collapsed, fn {at, run} -> {at, run.count} end)
+
+  defp folded(pane), do: decorations(pane).folded |> Map.keys() |> Enum.sort()
+
+  test "a block is folded on both sides, follows an edit, and opens for the caret", %{
+    scratch: scratch
+  } do
+    ScratchRepo.write(scratch, "a.txt", "one\n  TWO\n  2\nthree\nhead\n  body\nfour\n")
+    {ref, _view} = show(scratch, "a.txt")
+    {:ok, _} = edit(ref, [{:set_cursor, {3, 1}}])
+    eventually(fn -> :sys.get_state(DiffStore).caret == 3 end)
+
+    DiffStore.fold(:right, {:toggle_fold, 1})
+    eventually(fn -> hidden(:main) == %{2 => 2} end)
+    assert hidden(:base) == %{2 => 1}
+    assert {folded(:main), folded(:base)} == {[1], [1]}
+    # The caret was in it.
+    eventually(fn -> Scenic.PubSub.get!(Sources.pane(:main)).cursor.line == 1 end)
+
+    # A header that faces nothing, moved by a line above it that is typed just before.
+    DiffStore.fold(:right, {:toggle_fold, 5})
+    eventually(fn -> hidden(:main) == %{2 => 2, 6 => 1} end)
+    {:ok, _} = edit(ref, [{:set_cursor, {4, 1}}, {:insert, "zero\n", :at_cursor}])
+    eventually(fn -> hidden(:main) == %{2 => 2, 7 => 1} end)
+
+    {:ok, _} = edit(ref, [{:set_cursor, {7, 1}}])
+    DiffStore.show_lines(:right, 7, :around)
+    eventually(fn -> hidden(:main) == %{2 => 2} end)
+
+    # Asked for before the text is compared, done after.
+    {:ok, _} = edit(ref, [{:insert, "x", :at_cursor}])
+    DiffStore.fold(:right, :unfold_all)
+    eventually(fn -> hidden(:main) == %{} end)
+    DiffStore.await_idle()
+    assert hidden(:base) == %{}
+
+    # Another file starts open, and so does this one when it is back.
+    DiffStore.fold(:left, {:toggle_fold, 1})
+    eventually(fn -> hidden(:main) != %{} end)
+    show(scratch, "crlf.txt")
+    show(scratch, "a.txt")
+    assert hidden(:main) == %{}
+  end
 
   test "unchanged lines are collapsed on both sides without a new comparison", %{
     scratch: scratch

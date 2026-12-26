@@ -24,7 +24,7 @@ command runs.
 | **Patience** is the default method | On `qlx_root_scene.ex` it is within two lines of the minimal diff; Myers reports 800 extra lines and histogram 440. Rests on this repository only |
 | The base is a read-only buffer process with no tab | Cursor, selection, copy and search for free; cannot be saved |
 | A dedicated, windowed changes pane, not the file tree widget | The tree widget rebuilds every row: 50 ms per key press at 531 files. A windowed pane: 6–8 ms |
-| Word wrap and manual folds are off while comparing | A line that wraps differently on each side breaks alignment. "Collapse unchanged" replaces folding |
+| Word wrap is off while comparing, and a fold is made on both sides | A line that wraps differently, or a block folded on one side, breaks alignment |
 | The comparison is always named over the two sides, and spelled out when the pointer rests on the switch over the list, and no base is ever guessed silently | The brief's traps 1 and 2 |
 | An interface built from what git, Jujutsu and Mercurial share, with capabilities for the rest; Quillex, not the backend, supplies the working copy | Removes git's unsaved-buffer problem and jj's "reads write" problem with one rule |
 | Blame is of a commit, and what is typed is laid over it by the diff | `git blame --contents` would read the history again after each pause: 2 s for 10,000 lines and 2,000 commits, against 0.2 s, most of it the wait |
