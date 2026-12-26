@@ -164,7 +164,7 @@ that needed HEAD as the base.
 │ VERSION CONTROL                 ⚙  ✕ │   │ VERSION CONTROL                 ⚙  ✕ │
 │ [ UNCOMMITTED ▏     Branches       ] │   │ [  Uncommitted    ▏   BRANCHES     ] │
 ├──────────────────────────────────────┤   │ [ From main                       ▾ ] │
-│ Staged 0                          ▾  │   │ [ To   Your files now       ▾ ] [⇅]  │
+│ Staged 0                          ▾  │   │ [ To   Your files now             ▾ ] │
 ├──────────────────────────────────────┤   ├──────────────────────────────────────┤
 │ Changes 4                      +  ▾  │   │ Changes 36                        ▾  │
 │ ▾ lib                         ↺  +   │   │ ▾ lib                                │
@@ -186,9 +186,9 @@ work, since its last commit                What work added since it left main,
   With no branch it is "No branch · since commit 6d256cc (HEAD)", and before the first
   commit "main · no commits yet".
 - **Branches** is any two revisions, or one and the working copy. Both sides are bordered
-  buttons with an arrow and open the picker; ⇅ swaps two revisions. The other question,
-  all that differs and not only what was added since the two parted, is "Everything that
-  differs" behind the gear.
+  buttons with an arrow, one as wide as the other, and open the picker. Behind the gear
+  are "Swap From and To", where both are revisions, and the other question: "Everything
+  that differs", and not only what was added since the two parted.
 - Each of the two is as it was left when it is shown again.
 - **HEAD against the working copy is Uncommitted**, however it is asked for: picked in
   Branches, it switches there and says so. The *name of the current branch* as the base
@@ -277,6 +277,7 @@ of sight until it is asked for.
   the counts where there is room. A folder has a number when it is shut.
 - **Turning it on reads as the same tree.** The folders that are open in the navigator are
   open in the list, and with every file shown it is scrolled to where the navigator was.
+  The list is as wide as the navigator was.
   Turning it off gives the navigator back as it was.
 
 **Behind the gear**, in a panel like Search's, over whatever is beside it:

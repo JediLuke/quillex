@@ -23,7 +23,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   Over the list is the switch between what is not committed yet and two branches,
   whose ids are `:show_uncommitted` and `:show_branches`; and for branches the two
-  sides, `:base` and `:target`, with `:swap`. What exactly is compared, and how much
+  sides, `:base` and `:target`. What exactly is compared, and how much
   of it there is, is said by the switch when the pointer is on it. A line under them
   is there only for what is out of the ordinary: `:back` from a commit that was
   opened, a comparison that could only be made another way, and `:undo_discard`.
@@ -32,7 +32,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
 
   Behind the gear are the settings, whose ids are `:show_unmodified`, `:filter`,
   `:commit`, `:layout`, `:sort`, `:include_untracked`, `:checklist`,
-  `:hide_reviewed`, and of branches `:everything`: all that differs, and not only
+  `:hide_reviewed`, and of branches `:swap` and `:everything`: all that differs, and not only
   what came since they parted.
 
   With the review checklist on a file has a box to tick it as reviewed, neither
@@ -49,7 +49,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
   """
 
   alias ScenicWidgets.DisplayText
-  alias ScenicWidgets.Menu.Model.{Segmented, Select, Toggle}
+  alias ScenicWidgets.Menu.Model.{Item, Segmented, Select, Toggle}
   alias Quillex.RadixCache.TreeStore
   alias Quillex.Utils.FileTree
   alias Quillex.VCS.{Change, Reviews}
@@ -183,7 +183,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
           }
         ],
         else: []
-      ) ++ everything(vcs)
+      ) ++ swap(vcs) ++ everything(vcs)
   end
 
   # Every file there is comes as a tree, and by name: there is nothing to choose.
@@ -207,6 +207,13 @@ defmodule Quillex.GUI.ChangesPaneModel do
       }
     ]
   end
+
+  # Your files are no side to start from, so there it is not offered.
+  defp swap(%{showing: :branches, over: nil, comparison: %{base: base, target: target}})
+       when base != nil and target != :working_copy,
+       do: [%Item{id: :swap, label: "Swap From and To", tooltip: "Compare the other way round"}]
+
+  defp swap(_one_side_is_your_files), do: []
 
   # Where nothing else can be asked of them it is on, and cannot be turned off.
   defp everything(%{showing: :branches, over: nil, comparison: comparison}) do
@@ -478,8 +485,6 @@ defmodule Quillex.GUI.ChangesPaneModel do
   end
 
   defp sides(%{base: base, target: target}) do
-    revision? = target != :working_copy
-
     [
       %{
         kind: :picker,
@@ -495,13 +500,7 @@ defmodule Quillex.GUI.ChangesPaneModel do
         caption: "To",
         label: target_name(target),
         tooltip: "Choose what to see the changes in",
-        beside: %{
-          id: :swap,
-          glyph: "⇅",
-          active?: false,
-          enabled?: revision? and base != nil,
-          tooltip: "Swap the two"
-        }
+        beside: nil
       }
     ]
   end

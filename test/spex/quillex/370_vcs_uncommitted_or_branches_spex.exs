@@ -110,7 +110,7 @@ defmodule Quillex.VcsUncommittedOrBranchesSpex do
         Probes.send_keys("enter", [])
         assert wait_until(fn -> VcsStore.get_state().comparison.target == "origin/work" end)
         settle()
-        click_name("row_pane_header_swap")
+        setting(:swap)
         assert wait_until(fn -> VcsStore.get_state().comparison.target == "origin/main" end)
         settle()
         {:ok, context}

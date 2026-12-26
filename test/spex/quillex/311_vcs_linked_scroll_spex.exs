@@ -4,7 +4,7 @@ defmodule Quillex.VcsLinkedScrollSpex do
 
   import Quillex.TestHelpers.VersionControl
 
-  alias Quillex.TestHelpers.ScratchRepo
+  alias Quillex.TestHelpers.{RealKeys, ScratchRepo}
   alias ScenicMcp.Probes
 
   setup_all do
@@ -103,6 +103,36 @@ defmodule Quillex.VcsLinkedScrollSpex do
         wheel(:base_pane, -6, 0)
         assert working().scroll.offset_x > 0
         assert level?()
+        {:ok, context}
+      end
+
+      then_ "Shift and the wheel go sideways over either side, whichever has the keyboard",
+            context do
+        for typed_in <- [:buffer_pane, :base_pane], over <- [:base_pane, :buffer_pane] do
+          {x, y} = point_in(typed_in)
+          Probes.click(x, y)
+          assert wait_until(fn -> child_state(typed_in).focused end)
+          {x, y} = point_in(over)
+          Probes.send_scroll(60, 0, x, y)
+          assert wait_until(fn -> child_state(over).scroll.offset_x == 0 end)
+          settle()
+
+          RealKeys.send!({:key, {:key_leftshift, 1, []}})
+          Probes.send_scroll(0, -3, x, y)
+
+          assert wait_until(fn -> child_state(over).scroll.offset_x > 0 end, 2_000),
+                 "#{over}, typing in #{typed_in}"
+
+          RealKeys.send!({:key, {:key_leftshift, 0, []}})
+          settle()
+          assert level?()
+        end
+
+        {:ok, context}
+      end
+
+      then_ "and once Shift is up again the wheel goes down, on both", context do
+        for pane <- [:base_pane, :buffer_pane], do: refute(child_state(pane).scroll.shift_held)
         {:ok, context}
       end
     end

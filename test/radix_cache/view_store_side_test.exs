@@ -27,8 +27,8 @@ defmodule Quillex.RadixCache.ViewStoreSideTest do
     {view.side_mode, view.show_file_nav, view.file_nav_width}
   end
 
-  test "the changes list goes over whatever is there and gives it back, width included" do
-    for {open, before} <- [
+  test "the changes list goes over whatever is there, as wide as that is, and gives it back" do
+    for {open, {_, _, width} = before} <- [
           {fn -> :ok end, {:files, false, 250}},
           {&ViewStore.open_file_nav/0, {:files, true, 250}},
           {&ViewStore.open_project_search/0, {:search, true, 360}}
@@ -36,7 +36,7 @@ defmodule Quillex.RadixCache.ViewStoreSideTest do
       open.()
       assert side() == before
       ViewStore.open_changes()
-      assert {:changes, _, 360} = side()
+      assert {:changes, _, ^width} = side()
       ViewStore.close_changes()
       assert side() == before
     end

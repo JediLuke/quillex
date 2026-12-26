@@ -193,7 +193,7 @@ defmodule Quillex.TestHelpers.RealKeys do
     end)
   end
 
-  defp send!(event), do: {:ok, :sent} = Tools.send_input(event)
+  def send!(event), do: {:ok, :sent} = Tools.send_input(event)
 
   defp modifier_key(:shift), do: :key_leftshift
   defp modifier_key(:ctrl), do: :key_leftctrl
