@@ -1372,6 +1372,25 @@ defmodule Quillex.Buffer.Process.ReducerTest do
       assert c.col == 3
     end
 
+    test "spaces after the cursor are text, on an indented line as on another" do
+      for {line, col, new} <- [
+            {"  foo  bar", 6, ["  foo", "    bar"]},
+            {"\tfoo bar", 5, ["\tfoo", "\t bar"]},
+            {"foo  bar", 4, ["foo", "  bar"]}
+          ] do
+        b = buf([line], cursor: Cursor.new(1, col))
+        assert Reducer.process(b, {:newline, :at_cursor}).data == new
+      end
+    end
+
+    test "inside the indentation the text stays in its column" do
+      for {col, first} <- [{1, ""}, {3, "  "}, {5, "    "}] do
+        b2 = Reducer.process(buf(["    foo"], cursor: Cursor.new(1, col)), {:newline, :at_cursor})
+        assert b2.data == [first, "    foo"]
+        assert {b2.cursor.line, b2.cursor.col} == {2, 5}
+      end
+    end
+
     test "pushes an undo snapshot before inserting the new line" do
       b = buf(["hello world"], cursor: Cursor.new(1, 6))
       b2 = Reducer.process(b, {:newline, :at_cursor})

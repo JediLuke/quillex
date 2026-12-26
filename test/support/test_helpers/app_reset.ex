@@ -117,6 +117,9 @@ defmodule Quillex.TestHelpers.AppReset do
     if Quillex.RadixCache.ViewStore.get_state().word_wrap,
       do: Quillex.RadixCache.ViewStore.toggle_word_wrap()
 
+    unless Quillex.RadixCache.ViewStore.get_state().highlight_matching_words,
+      do: Quillex.RadixCache.ViewStore.toggle_matching_words()
+
     Quillex.RadixCache.ViewStore.set_current_line_highlight(false)
     Quillex.RadixCache.ViewStore.set_current_column_highlight(false)
     Quillex.RadixCache.ViewStore.set_file_nav_width(250)

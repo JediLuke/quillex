@@ -2261,6 +2261,7 @@ defmodule Quillex.RootScene do
     :show_matching_brace,
     :highlight_current_line,
     :highlight_current_column,
+    :highlight_matching_words,
     :word_wrap,
     :auto_indent,
     :tab_width,
@@ -2298,6 +2299,7 @@ defmodule Quillex.RootScene do
         :show_matching_brace,
         :highlight_current_line,
         :highlight_current_column,
+        :highlight_matching_words,
         :word_wrap,
         :auto_indent,
         :tab_width,
@@ -2366,6 +2368,11 @@ defmodule Quillex.RootScene do
 
   def handle_event({:menu_value_changed, "matching_brace", _checked?}, _from, scene) do
     Quillex.RadixCache.ViewStore.toggle_matching_brace()
+    {:noreply, scene}
+  end
+
+  def handle_event({:menu_value_changed, "matching_words", _checked?}, _from, scene) do
+    Quillex.RadixCache.ViewStore.toggle_matching_words()
     {:noreply, scene}
   end
 

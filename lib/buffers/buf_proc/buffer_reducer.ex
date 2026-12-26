@@ -302,15 +302,9 @@ defmodule Quillex.Buffer.Process.Reducer do
 
   # here `below_cursor` implies the cursor is in NORMAL mode, though I dunno if it makes any difference really
   def process(%BufState{} = buf, {:newline, :below_cursor}) do
-    c = buf.cursor
-    current_line = Enum.at(buf.data, c.line - 1) || ""
-    indent = extract_leading_whitespace(current_line)
-
     buf
     |> History.push()
-    |> Document.insert_new_line(:at_cursor)
-    |> apply_indent_to_new_line(c.line + 1, indent)
-    |> Navigation.move_cursor({c.line + 1, String.length(indent) + 1})
+    |> insert_newline(:at_cursor)
   end
 
   def process(%BufState{} = buf, {:insert, text, :at_cursor}) do
@@ -614,7 +608,7 @@ defmodule Quillex.Buffer.Process.Reducer do
 
     buf
     |> Document.insert_new_line(:at_cursor)
-    |> apply_indent_to_new_line(c.line + 1, indent)
+    |> apply_indent_to_new_line(c.line + 1, indent, c.col <= String.length(indent))
     |> Navigation.move_cursor({c.line + 1, String.length(indent) + 1})
   end
 
@@ -694,16 +688,13 @@ defmodule Quillex.Buffer.Process.Reducer do
     end
   end
 
-  # Apply an indent prefix to a newly inserted line. If indent is empty, returns
-  # buf unchanged. Otherwise replaces any existing leading whitespace on the
-  # target line with the given indent string.
-  defp apply_indent_to_new_line(buf, _line_number, ""), do: buf
-
-  defp apply_indent_to_new_line(%BufState{} = buf, line_number, indent) do
-    line = Enum.at(buf.data, line_number - 1) || ""
-    stripped = String.replace(line, ~r/^[\t ]+/, "")
-    new_line = indent <> stripped
-    new_data = List.replace_at(buf.data, line_number - 1, new_line)
-    %{buf | data: new_data}
+  # Give a newly made line the indentation of the one it was broken off. Broken
+  # inside the indentation, it has the rest of that already, and the text stays
+  # in its column. Broken after it, what the new line starts with is text, spaces
+  # too: they used to be taken for indentation, and went.
+  defp apply_indent_to_new_line(%BufState{} = buf, line_number, indent, inside_indent?) do
+    line = Enum.at(buf.data, line_number - 1)
+    text = if inside_indent?, do: String.replace(line, ~r/^[\t ]+/, ""), else: line
+    %{buf | data: List.replace_at(buf.data, line_number - 1, indent <> text)}
   end
 end
