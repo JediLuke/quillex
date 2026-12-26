@@ -480,8 +480,19 @@ defmodule Quillex.RootScene.Renderizer do
       decoration_styles: Quillex.GUI.Palette.decoration_styles(palette(state), :new),
       annotation_styles: Quillex.GUI.Palette.annotation_styles(palette(state)),
       button_styles: Quillex.GUI.Palette.button_styles(palette(state)),
-      covers: pills_over(state, frame)
+      covers: pills_over(state, frame) ++ search_bar_over(state, frame)
     }
+  end
+
+  # The find bar stays when the text gets the keyboard, and with it the gate that is
+  # over the text while the bar has it: Next put the caret behind the bar, and went on
+  # from there.
+  defp search_bar_over(%{show_search_bar: false}, _frame), do: []
+
+  defp search_bar_over(state, %{pin: pin}) do
+    %{editor: editor} = editor_layout(state)
+    rect = search_bar_overlay_rect(state)
+    [%{rect | x: editor.pin.x + rect.x - pin.x, y: editor.pin.y + rect.y - pin.y}]
   end
 
   # The pills on the edges lie half over the text beside them, and a press on one put
