@@ -1201,3 +1201,7 @@ a lighter one, on the right; and every difference is marked, however much of the
 - **Enter in an indented line, before spaces, deleted them**: they were taken for
   indentation. They are text, and stay. Inside the indentation it was right, and the
   model that 25 compares the editor with was wrong: its text moved to the right.
+- 09's Save As tests failed now and then because they saved into the project's own folder:
+  the next run was asked whether to replace what the last had left there, and never
+  answered. The editor was right. Each has a folder of its own now, and the one about an
+  existing file answers, and reads what was saved.

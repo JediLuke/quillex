@@ -17,8 +17,6 @@ defmodule Quillex.FileOperationsSpex do
   alias Quillex.TestHelpers.SemanticHelpers
   alias Quillex.TestHelpers.RealKeys
 
-  # Test file path for saving
-  @test_save_dir "/tmp/quillex_test_files"
   @test_save_file "test_save_as.txt"
 
   setup_all do
@@ -29,9 +27,6 @@ defmodule Quillex.FileOperationsSpex do
       {:error, reason} -> raise "Failed to start Quillex: #{inspect(reason)}"
     end
 
-    # Create test directory
-    File.mkdir_p!(@test_save_dir)
-
     # Wait for scene to fully initialize
     Process.sleep(2000)
 
@@ -40,6 +35,28 @@ defmodule Quillex.FileOperationsSpex do
     # editor pane 250px right and makes fixed-x clicks miss it.
     Quillex.TestHelpers.AppReset.reset_layout!()
     :ok
+  end
+
+  # The dialog saves into the working directory. That was the project's, and what
+  # was saved stayed there: the next run was asked whether to replace it, never
+  # answered, and the question was in the way of whichever test came after. Each
+  # test has a folder of its own, and starts with nothing open over the editor.
+  setup do
+    Quillex.TestHelpers.AppReset.reset_layout!()
+    project = File.cwd!()
+
+    dir =
+      Path.join(System.tmp_dir!(), "quillex_save_as_#{System.unique_integer([:positive])}")
+
+    File.mkdir!(dir)
+    File.cd!(dir)
+
+    on_exit(fn ->
+      File.cd!(project)
+      File.rm_rf!(dir)
+    end)
+
+    {:ok, dir: dir}
   end
 
   # ===========================================================================
@@ -104,6 +121,8 @@ defmodule Quillex.FileOperationsSpex do
     # The file picker modal should show "File name:" label in save mode
     Query.text_visible?("File name:")
   end
+
+  defp root_state, do: :sys.get_state(Process.whereis(Quillex.RootScene)).assigns.state
 
   defp filename_field_state do
     root = :sys.get_state(Process.whereis(Quillex.RootScene))
@@ -207,13 +226,9 @@ defmodule Quillex.FileOperationsSpex do
         {:ok, context}
       end
 
-      then_ "no file should have been created" do
-        test_file = Path.join(@test_save_dir, "cancelled_file.txt")
-
-        refute File.exists?(test_file),
-               "File should not exist after cancellation"
-
-        :ok
+      then_ "no file should have been created", context do
+        assert File.ls!(context.dir) == []
+        {:ok, context}
       end
     end
   end
@@ -234,18 +249,8 @@ defmodule Quillex.FileOperationsSpex do
         open_save_as_dialog()
         Process.sleep(300)
 
-        # Navigate to test directory (using keyboard navigation)
-        # First, select all existing filename text and delete
-        Probes.send_keys("a", [:ctrl])
-        Process.sleep(50)
-        Probes.send_keys("backspace", [])
-        Process.sleep(50)
-
-        # Type full path
-        full_path = Path.join(@test_save_dir, @test_save_file)
-        type_filename(Path.basename(full_path))
-
-        {:ok, Map.put(context, :save_path, full_path)}
+        type_filename(@test_save_file)
+        {:ok, Map.put(context, :save_path, Path.join(context.dir, @test_save_file))}
       end
 
       when_ "we press Enter to save", context do
@@ -255,24 +260,16 @@ defmodule Quillex.FileOperationsSpex do
         {:ok, context}
       end
 
-      then_ "the file should exist with correct content" do
-        # Note: This test may need adjustment based on actual file picker behavior
-        # The file picker navigates to a directory, so we might need to type full path
-        # or navigate to the correct directory first
-
-        # For now, check that the dialog closed
+      then_ "the file should exist with correct content", context do
         refute file_picker_visible?(),
                "File picker should close after save"
 
-        :ok
+        assert File.read!(context.save_path) == context.expected_content
+        {:ok, context}
       end
 
       then_ "the buffer tab should update to show the filename" do
-        # After save_as, the tab label should change from "untitled" to the filename
-        label = selected_tab_label()
-        # Note: The exact behavior depends on implementation
-        # The tab might show the filename or the full path
-        assert label != nil, "Tab should have a label"
+        assert selected_tab_label() =~ @test_save_file
         :ok
       end
     end
@@ -283,8 +280,7 @@ defmodule Quillex.FileOperationsSpex do
     tags: [:file_operations, :save_as, :overwrite] do
     scenario "Save As can overwrite an existing file" do
       given_ "we have an existing file", context do
-        # Create a test file
-        existing_file = Path.join(@test_save_dir, "existing_file.txt")
+        existing_file = Path.join(context.dir, "existing_file.txt")
         File.write!(existing_file, "Old content")
         {:ok, Map.put(context, :existing_file, existing_file)}
       end
@@ -301,11 +297,6 @@ defmodule Quillex.FileOperationsSpex do
         open_save_as_dialog()
         Process.sleep(300)
 
-        # Type the existing filename
-        Probes.send_keys("a", [:ctrl])
-        Process.sleep(50)
-        Probes.send_keys("backspace", [])
-        Process.sleep(50)
         type_filename("existing_file.txt")
 
         Probes.send_keys("enter", [])
@@ -313,18 +304,18 @@ defmodule Quillex.FileOperationsSpex do
         {:ok, context}
       end
 
-      then_ "the file should contain the new content" do
-        # The file should be overwritten
-        # This depends on the file picker navigating to the right directory
-        refute file_picker_visible?(),
-               "File picker should close after save"
-
-        :ok
+      then_ "it asks first, and the file is as it was", context do
+        assert root_state().show_save_replace_prompt
+        assert File.read!(context.existing_file) == "Old content"
+        {:ok, context}
       end
 
-      # Cleanup
-      then_ "cleanup test files", context do
-        File.rm(context.existing_file)
+      then_ "told to replace it, the file has the new content", context do
+        Probes.click_element("save_replace_prompt_btn_discard")
+        Process.sleep(500)
+        refute root_state().show_save_replace_prompt
+        refute file_picker_visible?(), "File picker should close after save"
+        assert File.read!(context.existing_file) == context.new_content
         {:ok, context}
       end
     end
@@ -446,8 +437,7 @@ defmodule Quillex.FileOperationsSpex do
         assert file_picker_visible?()
         [name] = filename_field_state().lines
         assert name != ""
-        path = Path.join(File.cwd!(), "stem_probe_q003.txt")
-        File.rm(path)
+        path = Path.join(context.dir, "stem_probe_q003.txt")
         {:ok, Map.merge(context, %{name: name, path: path})}
       end
 
@@ -488,7 +478,6 @@ defmodule Quillex.FileOperationsSpex do
       then_ "cleanup", context do
         Probes.send_keys("escape", [])
         Process.sleep(300)
-        File.rm(context.path)
         {:ok, context}
       end
     end
