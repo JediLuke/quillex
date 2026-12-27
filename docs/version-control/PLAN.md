@@ -1205,3 +1205,6 @@ a lighter one, on the right; and every difference is marked, however much of the
   the next run was asked whether to replace what the last had left there, and never
   answered. The editor was right. Each has a folder of its own now, and the one about an
   existing file answers, and reads what was saved.
+- **A button on the row of the chosen file** looked the same under the pointer as beside it:
+  a lit button and that row were one colour. It is lit in the accent now, as a menu's row
+  is, on every row. 386, and `palette_test` for the six themes.

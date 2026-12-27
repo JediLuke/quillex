@@ -188,6 +188,19 @@ defmodule Quillex.GUI.PaletteTest do
     end
   end
 
+  test "a row's button under the pointer stands out from the row, selected too" do
+    for id <- Palette.ids() do
+      theme = Palette.row_pane_theme(Palette.get(id))
+
+      for under <- [:row_selected, :row_hover, :button_background] do
+        distance = apart(theme.menu_row_hover, theme[under])
+        assert distance >= 15, "#{id}: #{distance} from #{under}"
+      end
+
+      assert contrast(theme.menu_row_hover_text, theme.menu_row_hover) >= 3.0, "#{id}"
+    end
+  end
+
   # How far apart two colours look: the distance in CIELAB, where 2 can just be seen.
   defp apart(a, b) do
     Enum.zip_with(lab(a), lab(b), &((&1 - &2) ** 2)) |> Enum.sum() |> :math.sqrt()
